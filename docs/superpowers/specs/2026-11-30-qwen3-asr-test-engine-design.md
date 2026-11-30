@@ -494,10 +494,38 @@ Where the build differs from the design above:
    tested from the app.
 6. **iOS `-qwenLoadTest` launch argument kept.** The iPhone load test has not been run yet, so the
    debug-only argument is still present.
-7. **Metrics caveats.** The Android peak-memory figure is the process high-water mark and never
-   decreases. The iOS figure is a per-run sampled peak. Decode time on both includes any time spent
-   waiting behind another transcription.
+7. **Metrics.** Decode time is measured at the engine boundary on both platforms: a `TimedEngine`
+   wrapper around the test engine times only the engine's own `transcribe` and hands the figure
+   back per run (a coroutine-context element on Android, a task-local on iOS). Waiting for the model
+   slot or the session queue, and a reload the session makes after an eviction, are outside it; on
+   Android `release()` now also clears the session's loaded model, so a run after an eviction, lock
+   or trim loads again before the clock (and shows "Loading model…"). On iOS the span includes
+   resampling to 16 kHz, which the Qwen engine does inside `transcribe`; Android resamples before
+   its span. Peak memory: Android now resets `VmHWM` (`5` to `/proc/self/clear_refs`) at the start
+   of each run, so it is a per-run peak like iOS's sampled `phys_footprint`, except when the kernel
+   refuses the reset (then it is the process-lifetime peak; the panel does not say which) and when
+   two runs overlap.
 8. **iOS Whisper rows show no size.**
 9. **Error text.** Download failures and engine failures are shown as a small set of fixed
    sentences, never as raw error text.
 10. **Not yet run on a phone.** Both phone checks (iPhone and Android) are open.
+11. **A model that does not load.** An installed model that sherpa-onnx cannot load shows the fixed
+    sentence "The test model could not be loaded on this phone." on both platforms. On iOS the
+    engine creates the recogniser and the VAD through the C API and checks for nil, instead of the
+    Swift wrapper's initialisers, which crash. Missing files still show "This test model is not
+    downloaded."
+12. **iOS downloads keep the screen awake.** While a test model downloads, iOS sets
+    `isIdleTimerDisabled` and restores the earlier value when the download ends, and the Developer
+    screen says "Keep Shroud open until the download finishes." There is no background session and
+    no resume on iOS; Android resumes from its `.part`.
+13. **Keep across Log Out, debug only.** The wipe keeps the `qwen3-asr` directory only in debug
+    builds. Debug and release share the app id, so a release build installed over a debug build
+    deletes the test models at its next Log Out instead of keeping gigabytes no screen can delete.
+14. **What reaches a release build.** The sherpa-onnx library, the engine, the coordinator and the
+    test UI do not. Inert, unreachable support code does: on Android the Qwen model store,
+    catalogue and download-state types and their strings (including the Hugging Face repository
+    names and the menu title), on iOS the Qwen model store and the pinned downloader types, which
+    only the Qwen store uses (normal Whisper downloads do not). The four licence entries of the
+    debug-only components are listed in release builds too.
+15. **Design files.** The `.pen` design files were deliberately not changed for this debug-only
+    feature, including the Developer screen's download line.
