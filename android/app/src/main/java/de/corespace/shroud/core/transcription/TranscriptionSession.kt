@@ -19,12 +19,18 @@ import kotlin.coroutines.coroutineContext
  * are kept across Log Out. A test engine's id is not `whispercpp`, so it cannot mark the real
  * model ready. A session built with its own [modelKey] (a test engine) keeps its selection apart
  * from `transcription.model`. [StorageSeal] drops that write during a wipe. Model ids are not secrets.
+ *
+ * With a [slot] (debug builds only), [prepare] and [transcribe] each run inside
+ * `slot.run(slotOwner)`, so this session never loads or decodes while the other owner does. Without
+ * one the calls run directly, as before.
  */
 class TranscriptionSession(
     engine: TranscriptionEngine,
     private val prefs: SharedPreferences,
     private val seal: StorageSeal,
     private val modelKey: String = MODEL_KEY,
+    private val slot: TranscriptionModelSlot? = null,
+    private val slotOwner: SlotOwner = SlotOwner.Normal,
 ) {
     private val gate = Mutex()
     private val queue = Mutex()
@@ -81,6 +87,10 @@ class TranscriptionSession(
      * Failure clears the flight. Success records the ready marker unless the engine was swapped.
      */
     suspend fun prepare(model: TranscriptionModelId? = null, progress: ((Double) -> Unit)? = null) {
+        if (slot == null) prepareBody(model, progress) else slot.run(slotOwner) { prepareBody(model, progress) }
+    }
+
+    private suspend fun prepareBody(model: TranscriptionModelId?, progress: ((Double) -> Unit)?) {
         val target = model ?: selectedModel
         val flight: InFlight
         val mine: TranscriptionEngine?
@@ -123,8 +133,12 @@ class TranscriptionSession(
     }
 
     /** [prepare], then one decode at a time. Cancelling the caller cancels only its wait. */
-    suspend fun transcribe(pcm16k: FloatArray, request: TranscriptionRequest): TranscriptionOutput {
-        prepare()
+    suspend fun transcribe(pcm16k: FloatArray, request: TranscriptionRequest): TranscriptionOutput =
+        if (slot == null) transcribeBody(pcm16k, request) else slot.run(slotOwner) { transcribeBody(pcm16k, request) }
+
+    /** Calls [prepareBody], not [prepare]: the slot's lock is already held here and is not re-entrant. */
+    private suspend fun transcribeBody(pcm16k: FloatArray, request: TranscriptionRequest): TranscriptionOutput {
+        prepareBody(null, null)
         val current = gate.withLock { engine }
         return queue.withLock {
             coroutineContext.ensureActive()

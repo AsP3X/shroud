@@ -6,11 +6,14 @@ import android.content.Context
 import android.os.storage.StorageManager
 import de.corespace.shroud.AppContainer
 import de.corespace.shroud.AppModule
+import de.corespace.shroud.BuildConfig
 import de.corespace.shroud.ShroudApplication
 import de.corespace.shroud.core.storage.PrefsFiles
 import de.corespace.shroud.core.transcription.TranscriptionBenchmark
 import de.corespace.shroud.core.transcription.TranscriptionLanguage
+import de.corespace.shroud.core.transcription.SlotOwner
 import de.corespace.shroud.core.transcription.TranscriptionLanguageMemory
+import de.corespace.shroud.core.transcription.TranscriptionModelSlot
 import de.corespace.shroud.core.transcription.TranscriptionSession
 import de.corespace.shroud.core.transcription.VoiceTranscriber
 import de.corespace.shroud.core.transcription.VoiceTranscription
@@ -83,8 +86,26 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
         engine
     }
 
+    /**
+     * Keeps Whisper and the debug-only test model from being loaded together. Null in release
+     * builds, where the session runs without a slot. Normal's evictor is [WhisperCppEngine.release],
+     * which aborts a run in progress; that is safe here only because the slot runs an evictor
+     * when no normal decode is running.
+     */
+    val modelSlot: TranscriptionModelSlot? by lazy {
+        if (BuildConfig.DEBUG) TranscriptionModelSlot() else null
+    }
+
     private val session: TranscriptionSession by lazy {
-        TranscriptionSession(whisperEngine, voicePrefs, container.storageSeal)
+        val slot = modelSlot
+        slot?.register(SlotOwner.Normal) { whisperEngine.release() }
+        TranscriptionSession(
+            whisperEngine,
+            voicePrefs,
+            container.storageSeal,
+            slot = slot,
+            slotOwner = SlotOwner.Normal,
+        )
     }
 
     private val transcriber: VoiceTranscriber by lazy {
