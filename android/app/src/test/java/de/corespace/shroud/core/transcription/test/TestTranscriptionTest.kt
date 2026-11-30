@@ -11,6 +11,8 @@ import de.corespace.shroud.core.transcription.TranscriptionRequest
 import de.corespace.shroud.core.transcription.TranscriptionSession
 import de.corespace.shroud.testing.FakeSharedPreferences
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
@@ -23,8 +25,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
-@OptIn(ExperimentalCoroutinesApi::class)
 /** The test-transcription coordinator, against fake engines. Nothing here touches a store, sharing or language history. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class TestTranscriptionTest {
     private class FakeEngine(override val id: String, val events: MutableList<String>, val clock: Clock) : TranscriptionEngine {
         var text = "  hello world  "
@@ -36,6 +38,9 @@ class TestTranscriptionTest {
         var lastRequest: TranscriptionRequest? = null
         var releases = 0
 
+        /** When true the gate wait ignores cancellation, so the job resumes after a cancel and tries to write. */
+        var ignoreCancel = false
+
         override suspend fun prepare(model: TranscriptionModelId, progress: ((Double) -> Unit)?) {
             events += "$id prepare ${model.raw}"
             clock.now += prepareNanos
@@ -44,7 +49,7 @@ class TestTranscriptionTest {
         override suspend fun transcribe(pcm16k: FloatArray, request: TranscriptionRequest): TranscriptionOutput {
             events += "$id transcribe"
             lastRequest = request
-            gate?.await()
+            gate?.let { if (ignoreCancel) withContext(NonCancellable) { it.await() } else it.await() }
             failure?.let { throw it }
             clock.now += transcribeNanos
             return TranscriptionOutput(text, language, 0.0, null)
@@ -65,6 +70,8 @@ class TestTranscriptionTest {
         val qwen = FakeEngine("sherpa-qwen3", events, clock)
         val whisper = FakeEngine("whispercpp-test", events, clock)
         var qwenInstalled = true
+        var whisperInstalled = true
+        var decodeNanos = 0L
         var pin: String? = null
         var decodes = 0
         val normalEvictions = mutableListOf<String>()
@@ -77,8 +84,10 @@ class TestTranscriptionTest {
             qwenEngine = { qwen },
             whisperTestEngine = { whisper },
             qwenInstalled = { qwenInstalled },
+            whisperInstalled = { whisperInstalled },
             decode = { bytes ->
                 decodes += 1
+                clock.now += decodeNanos
                 events += "decode"
                 FloatArray(bytes.size * 1600)
             },
@@ -287,7 +296,7 @@ class TestTranscriptionTest {
 
     private fun coordinatorOn(rig: Rig, scope: TestScope) = TestTranscription(
         prefs = rig.prefs, seal = StorageSeal(), newSession = { error("unused") }, qwenEngine = { null },
-        whisperTestEngine = { rig.whisper }, qwenInstalled = { true }, decode = { FloatArray(0) }, clean = { it },
+        whisperTestEngine = { rig.whisper }, qwenInstalled = { true }, whisperInstalled = { true }, decode = { FloatArray(0) }, clean = { it },
         pinnedLanguage = { null }, peakMemoryBytes = { 0 }, clock = { 0 }, scope = scope,
     )
 
@@ -306,6 +315,7 @@ class TestTranscriptionTest {
         val rig = Rig(this)
         rig.qwen.prepareNanos = 5_000_000_000
         rig.qwen.transcribeNanos = 2_000_000_000
+        rig.decodeNanos = 7_000_000_000
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
         rig.test.run("m1", ByteArray(10))
         runCurrent()
@@ -325,5 +335,125 @@ class TestTranscriptionTest {
         assertEquals(TestTranscriptState.Transcribing, rig.test.states.value["b"])
         rig.qwen.gate!!.complete(Unit)
         runCurrent()
+    }
+
+    private suspend fun TestScope.parkedRun(rig: Rig, id: String = "m1"): CompletableDeferred<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        rig.qwen.gate = gate
+        rig.qwen.ignoreCancel = true
+        rig.test.select(TranscriptionModelId.Qwen3_0_6B)
+        rig.test.run(id, ByteArray(10))
+        runCurrent()
+        assertEquals(TestTranscriptState.Transcribing, rig.test.states.value[id])
+        return gate
+    }
+
+    @Test
+    fun aLateWriteAfterCancelDoesNotBringTheStateBack() = runTest {
+        val rig = Rig(this)
+        val gate = parkedRun(rig)
+        rig.test.cancel("m1")
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(rig.test.states.value.isEmpty())
+    }
+
+    @Test
+    fun aLateWriteAfterClearDoesNotBringTheStateBack() = runTest {
+        val rig = Rig(this)
+        val gate = parkedRun(rig)
+        rig.test.clear()
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(rig.test.states.value.isEmpty())
+    }
+
+    @Test
+    fun aLateWriteAfterSelectingOffDoesNotBringTheStateBack() = runTest {
+        val rig = Rig(this)
+        val gate = parkedRun(rig)
+        rig.test.select(null)
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(rig.test.states.value.isEmpty())
+    }
+
+    @Test
+    fun aStaleJobsLateWriteDoesNotOverwriteTheNewRun() = runTest {
+        val rig = Rig(this)
+        val first = parkedRun(rig)
+        rig.test.cancel("m1")
+        val second = CompletableDeferred<Unit>()
+        rig.qwen.gate = second
+        rig.qwen.ignoreCancel = false
+        rig.qwen.text = "stale"
+        rig.test.run("m1", ByteArray(10))
+        runCurrent()
+        first.complete(Unit)
+        runCurrent()
+        assertTrue(rig.test.states.value["m1"] !is TestTranscriptState.Done)
+        rig.qwen.text = "fresh"
+        second.complete(Unit)
+        runCurrent()
+        assertEquals("fresh", (rig.test.states.value["m1"] as TestTranscriptState.Done).result.text)
+    }
+
+    @Test
+    fun anErrorFailsTheRunWithTheGenericSentenceAndFreesTheEngine() = runTest {
+        val rig = Rig(this)
+        rig.qwen.failure = OutOfMemoryError("oom /data/x")
+        rig.test.select(TranscriptionModelId.Qwen3_1_7B)
+        rig.test.run("m1", ByteArray(10))
+        runCurrent()
+        assertEquals(TestTranscriptState.Failed("The test model could not transcribe this note."), rig.test.states.value["m1"])
+        assertEquals(1, rig.qwen.releases)
+    }
+
+    @Test
+    fun lockingTheAppClearsResultsAndFreesTheEngine() = runTest {
+        val rig = Rig(this)
+        rig.test.select(TranscriptionModelId.Qwen3_0_6B)
+        rig.test.run("a", ByteArray(10))
+        runCurrent()
+        assertTrue(rig.test.states.value["a"] is TestTranscriptState.Done)
+        rig.test.onAppLocked()
+        runCurrent()
+        assertTrue(rig.test.states.value.isEmpty())
+        assertEquals(1, rig.qwen.releases)
+    }
+
+    @Test
+    fun anUndownloadedWhisperModelFailsBeforeAnyDecode() = runTest {
+        val rig = Rig(this)
+        rig.whisperInstalled = false
+        rig.test.select(TranscriptionModelId.Base)
+        rig.test.run("m1", ByteArray(10))
+        runCurrent()
+        assertEquals(TestTranscriptState.Failed("This test model is not downloaded."), rig.test.states.value["m1"])
+        assertEquals(0, rig.decodes)
+        assertTrue(rig.events.isEmpty())
+    }
+
+    @Test
+    fun theWhisperTestPathUsesItsOwnReadyMarkerOnly() = runTest {
+        val rig = Rig(this)
+        rig.test.select(TranscriptionModelId.Base)
+        rig.test.run("m1", ByteArray(10))
+        runCurrent()
+        assertEquals(setOf("transcription.test.model", "transcription.whispercpp-test.ready"), rig.prefs.all.keys)
+    }
+
+    @Test
+    fun theNormalPathAndTheTestPathEvictEachOther() = runTest {
+        val rig = Rig(this)
+        rig.test.select(TranscriptionModelId.Qwen3_0_6B)
+        rig.test.run("a", ByteArray(10))
+        runCurrent()
+        rig.slot.run(SlotOwner.Normal) { }
+        assertEquals(1, rig.qwen.releases)
+        assertTrue(rig.normalEvictions.isEmpty())
+        rig.test.run("a", ByteArray(10))
+        runCurrent()
+        assertEquals(listOf("normal"), rig.normalEvictions)
     }
 }

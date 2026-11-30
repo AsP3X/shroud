@@ -24,6 +24,7 @@ import de.corespace.shroud.core.transcription.VoiceTranscriber
 import de.corespace.shroud.core.transcription.VoiceTranscript
 import de.corespace.shroud.core.transcription.VoiceTranscription
 import de.corespace.shroud.core.transcription.WhisperCppEngine
+import de.corespace.shroud.core.transcription.WhisperModelFile
 import de.corespace.shroud.core.transcription.WhisperModelStore
 import de.corespace.shroud.core.transcription.WhisperNative
 import de.corespace.shroud.core.transcription.test.TestTranscription
@@ -164,6 +165,7 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
             qwenEngine = { QwenEngineProvider.create(qwenModels) },
             whisperTestEngine = { WhisperCppEngine(models = whisperModels, state = state, id = TEST_WHISPER_ENGINE_ID) },
             qwenInstalled = qwenModels::isInstalled,
+            whisperInstalled = { id -> whisperModels.isInstalled(WhisperModelFile.forId(id.raw) ?: WhisperModelFile.DEFAULT) },
             decode = { bytes -> withContext(Dispatchers.Default) { AudioPcmDecoder.decodeMono16k(bytes) } },
             clean = VoiceTranscript::cleaned,
             pinnedLanguage = language::pinnedLanguage,
@@ -177,7 +179,7 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
         }
         state.addListener(object : SealedLocalState.Listener {
             override fun onUnlock(historyKey: ByteArray) = Unit
-            override fun onLock() = coordinator.releaseInBackground()
+            override fun onLock() = coordinator.onAppLocked()
         })
         coordinator
     }

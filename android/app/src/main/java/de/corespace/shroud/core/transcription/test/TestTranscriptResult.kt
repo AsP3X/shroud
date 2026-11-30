@@ -16,7 +16,7 @@ data class TestTranscriptResult(
     /** ISO code of the language the decode used or detected; null when the engine does not say. */
     val language: String?,
     val audioSeconds: Double,
-    /** Seconds the model took to decode, excluding the model load and the audio decode to PCM. */
+    /** Seconds the model took to decode, excluding the model load and the audio decode to PCM. In the rare case the normal path evicts the test model between the load and the decode, it includes a reload. */
     val decodeSeconds: Double,
     val peakMemoryBytes: Long,
 ) {
