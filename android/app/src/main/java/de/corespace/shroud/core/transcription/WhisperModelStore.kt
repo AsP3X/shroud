@@ -1,24 +1,16 @@
 package de.corespace.shroud.core.transcription
 
 import android.annotation.SuppressLint
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
-import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
 
 /** A Whisper weights file the store can fetch and verify: name, exact size and SHA-256 (lower-case hex). */
 interface WhisperModelSpec {
@@ -85,15 +77,10 @@ class WhisperModelStore(
     http: OkHttpClient,
     private val baseUrl: HttpUrl = PINNED_BASE_URL.toHttpUrl(),
     private val io: CoroutineDispatcher = Dispatchers.IO,
-    private val usableSpace: (File) -> Long = { it.usableSpace },
+    usableSpace: (File) -> Long = { it.usableSpace },
     private val catalog: List<WhisperModelSpec> = WhisperModelFile.entries,
 ) {
-    private val client: OkHttpClient = http.newBuilder()
-        .followRedirects(true)
-        .followSslRedirects(false)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .callTimeout(0, TimeUnit.SECONDS)
-        .build()
+    private val downloader = PinnedFileDownloader(http, usableSpace, io)
 
     private val locks: Map<String, Mutex> = catalog.associate { it.fileName to Mutex() }
 
@@ -149,99 +136,9 @@ class WhisperModelStore(
             throw WhisperModelException("could not create the model directory")
         }
         pruneUnknownFiles()
-        val part = partFile(model)
-        if (part.length() > model.sizeBytes) part.delete()
-        if (part.length() < model.sizeBytes) {
-            val needed = model.sizeBytes - part.length()
-            if (usableSpace(directory) < needed + SPACE_MARGIN_BYTES) {
-                throw WhisperModelException("not enough free space for the transcription model")
-            }
-            fetch(model, part, progress)
-        }
-        if (part.length() != model.sizeBytes) throw WhisperModelException("the model download ended early")
-        val digest = sha256Hex(part)
-        if (digest != model.sha256) {
-            part.delete()
-            throw WhisperModelException("the downloaded model failed its checksum")
-        }
-        if (!part.renameTo(file(model))) throw WhisperModelException("could not install the model")
-    }
-
-    /** One GET (ranged when a partial file exists) appended to [part]; cancelling the coroutine cancels the call. */
-    private suspend fun fetch(model: WhisperModelSpec, part: File, progress: ((Double) -> Unit)?) = coroutineScope {
-        val have = part.length()
-        val request = Request.Builder()
-            .url(baseUrl.newBuilder().addPathSegment(model.fileName).build())
-            .apply { if (have > 0) header("Range", "bytes=$have-") }
-            .build()
-        val call = client.newCall(request)
-        val transfer = async(io) { transfer(call, model, part, have, progress) }
-        try {
-            transfer.await()
-        } catch (cancelled: CancellationException) {
-            call.cancel()
-            throw cancelled
-        }
-    }
-
-    private fun transfer(call: Call, model: WhisperModelSpec, part: File, have: Long, progress: ((Double) -> Unit)?) {
-        val response = try {
-            call.execute()
-        } catch (e: IOException) {
-            if (call.isCanceled()) throw CancellationException("the model download was cancelled")
-            throw WhisperModelException("the model download failed", e)
-        }
-        response.use {
-            val append = when (response.code) {
-                206 -> {
-                    // Only a range that starts where the partial file ends can be appended.
-                    val start = response.header("Content-Range")?.let(::rangeStart)
-                    if (start != have) {
-                        part.delete()             // the next attempt starts over instead of failing again
-                        throw WhisperModelException("the server answered a different range")
-                    }
-                    true
-                }
-                200 -> false                      // the server ignored the range: start over
-                416 -> {
-                    // Nothing left to send: either the partial file is already complete, or it is
-                    // junk; the size and checksum check that follows decides.
-                    if (have != model.sizeBytes) part.delete()
-                    return
-                }
-                else -> throw WhisperModelException("the model download failed (HTTP ${response.code})")
-            }
-            val body = response.body
-            var written = if (append) have else 0L
-            var reported = -1L
-            try {
-                FileOutputStream(part, append).use { out ->
-                    body.byteStream().use { input ->
-                        val buffer = ByteArray(BUFFER_BYTES)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            if (written + read > model.sizeBytes) throw WhisperModelException("the model download is larger than expected")
-                            out.write(buffer, 0, read)
-                            written += read
-                            val permille = written * 1000 / model.sizeBytes
-                            if (permille != reported) {
-                                reported = permille
-                                progress?.invoke(written.toDouble() / model.sizeBytes)
-                            }
-                        }
-                    }
-                }
-            } catch (e: WhisperModelException) {
-                part.delete()
-                throw e
-            } catch (e: IOException) {
-                // Network failure or a cancelled call: keep what arrived for the next attempt. A
-                // cancelled call stays a cancellation, so the caller's coroutine unwinds quietly.
-                if (call.isCanceled()) throw CancellationException("the model download was cancelled")
-                throw WhisperModelException("the model download was interrupted", e)
-            }
-        }
+        val url = baseUrl.newBuilder().addPathSegment(model.fileName).build().toString()
+        val pinned = PinnedFile(model.fileName, model.sizeBytes, model.sha256)
+        downloader.fetch(url, file(model), pinned) { bytes -> progress?.invoke(bytes.toDouble() / model.sizeBytes) }
     }
 
     companion object {
@@ -252,29 +149,9 @@ class WhisperModelStore(
         const val PINNED_REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1"
         const val PINNED_BASE_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/$PINNED_REVISION/"
 
-        const val PART_SUFFIX = ".part"
+        const val PART_SUFFIX = PinnedFileDownloader.PART_SUFFIX
 
-        /** Headroom left on the disk after a download. */
-        const val SPACE_MARGIN_BYTES = 50L * 1024 * 1024
-
-        private const val BUFFER_BYTES = 64 * 1024
-
-        /** Start of `Content-Range: bytes <start>-<end>/<total>`, or null. */
-        internal fun rangeStart(header: String): Long? =
-            Regex("""^\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$""").find(header)?.groupValues?.get(1)?.toLongOrNull()
-
-        /** Lower-case hex SHA-256 of [file]. */
-        internal fun sha256Hex(file: File): String {
-            val digest = MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
-                val buffer = ByteArray(BUFFER_BYTES)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    digest.update(buffer, 0, read)
-                }
-            }
-            return digest.digest().joinToString("") { "%02x".format(it) }
-        }
+        /** Start of `Content-Range: bytes <start>-<end>/<total>`, or null (see [PinnedFileDownloader]). */
+        internal fun rangeStart(header: String): Long? = PinnedFileDownloader.rangeStart(header)
     }
 }

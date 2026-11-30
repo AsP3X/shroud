@@ -1,6 +1,7 @@
 package de.corespace.shroud.core.auth
 
 import de.corespace.shroud.core.storage.PrefsFiles
+import de.corespace.shroud.core.transcription.QwenModelStore
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -86,6 +87,7 @@ class WipeKeepList {
             keepPrefsKey(PrefsFiles.VOICE, "transcription.model")
             keepPrefsKeyPrefix(PrefsFiles.VOICE, "transcription.", ".ready")
             keepPath(File(locations.noBackupDir, WHISPER_DIR))
+            keepPath(File(locations.noBackupDir, QwenModelStore.DIRECTORY))
             // Platform and library state that breaks if deleted under a running process: the code
             // cache, androidx.profileinstaller's markers, WorkManager's database and old preferences.
             keepPath(locations.codeCacheDir)
