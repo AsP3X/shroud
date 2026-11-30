@@ -299,32 +299,6 @@ struct TranscriptionEngineTests {
         }
     }
 
-    @Test func aSessionWithItsOwnKeyLeavesTheNormalSelectionAlone() async {
-        let key = "transcription.test-\(UUID().uuidString)"
-        defer { UserDefaults.standard.removeObject(forKey: key) }
-        let normal = TranscriptionSession(engine: FakeTranscriptionEngine())
-        let before = UserDefaults.standard.string(forKey: "transcription.model")
-        let own = TranscriptionSession(engine: FakeTranscriptionEngine(), modelKey: key)
-        #expect(await own.selectedModel == .small)
-        await own.selectModel(.qwen3_1_7b)
-        #expect(await own.selectedModel == .qwen3_1_7b)
-        #expect(UserDefaults.standard.string(forKey: "transcription.model") == before)
-        #expect(await normal.selectedModel != .qwen3_1_7b)
-    }
-
-    @Test func theNormalSessionIgnoresAStoredNonWhisperModel() async {
-        let key = "transcription.model"
-        let saved = UserDefaults.standard.object(forKey: key)
-        defer { UserDefaults.standard.set(saved, forKey: key) }
-        let session = TranscriptionSession(engine: FakeTranscriptionEngine())
-        for raw in ["qwen3-0.6b", "nonsense"] {
-            UserDefaults.standard.set(raw, forKey: key)
-            #expect(await session.selectedModel == .small)
-        }
-        UserDefaults.standard.set("medium", forKey: key)
-        #expect(await session.selectedModel == .medium)
-    }
-
     @Test func aTestWhisperEngineHasItsOwnReadyMarker() async throws {
         let engine = IdentifiedEngine(id: "whisperkit-test")
         #expect(WhisperKitEngine(id: "whisperkit-test").id == "whisperkit-test")
@@ -486,5 +460,35 @@ struct IdentifiedEngine: TranscriptionEngine {
     }
     func transcribe(samples: [Float], sampleRate: Double, request: TranscriptionRequest) async throws -> TranscriptionOutput {
         TranscriptionOutput(text: "", language: nil, confidence: 0)
+    }
+}
+
+/// Both tests read or write the app-wide `transcription.model` key, so they must not overlap.
+@Suite(.serialized)
+struct SelectedModelKeyTests {
+    @Test func aSessionWithItsOwnKeyLeavesTheNormalSelectionAlone() async {
+        let key = "transcription.test-\(UUID().uuidString)"
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let normal = TranscriptionSession(engine: FakeTranscriptionEngine())
+        let before = UserDefaults.standard.string(forKey: "transcription.model")
+        let own = TranscriptionSession(engine: FakeTranscriptionEngine(), modelKey: key)
+        #expect(await own.selectedModel == .small)
+        await own.selectModel(.qwen3_1_7b)
+        #expect(await own.selectedModel == .qwen3_1_7b)
+        #expect(UserDefaults.standard.string(forKey: "transcription.model") == before)
+        #expect(await normal.selectedModel != .qwen3_1_7b)
+    }
+
+    @Test func theNormalSessionIgnoresAStoredNonWhisperModel() async {
+        let key = "transcription.model"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(saved, forKey: key) }
+        let session = TranscriptionSession(engine: FakeTranscriptionEngine())
+        for raw in ["qwen3-0.6b", "nonsense"] {
+            UserDefaults.standard.set(raw, forKey: key)
+            #expect(await session.selectedModel == .small)
+        }
+        UserDefaults.standard.set("medium", forKey: key)
+        #expect(await session.selectedModel == .medium)
     }
 }

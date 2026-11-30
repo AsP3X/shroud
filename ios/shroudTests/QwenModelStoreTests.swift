@@ -159,6 +159,39 @@ struct QwenModelStoreTests {
         #expect(leftovers(in: fixture.directory).isEmpty)
     }
 
+    @Test func anOversizeBodyFailsAndLeavesNothingInPlace() async throws {
+        let fixture = Fixture()
+        defer { fixture.cleanup() }
+        fixture.serve { key, data in key == "model/a.bin" ? .ok(data + Data(count: 5_000)) : .ok(data) }
+        let store = fixture.store()
+        await #expect(throws: PinnedDownloadError.sizeMismatch(file: "a.bin")) {
+            try await store.install(.qwen3_0_6b)
+        }
+        #expect(await !store.isInstalled(.qwen3_0_6b))
+        let target = await store.directory(for: .qwen3_0_6b).appendingPathComponent("a.bin")
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+        #expect(leftovers(in: fixture.directory).isEmpty)
+    }
+
+    @Test func cancellingTheTaskMidDownloadLeavesNoPartAndNoTarget() async throws {
+        let fixture = Fixture()
+        defer { fixture.cleanup() }
+        fixture.serve { key, data in key == "model/a.bin" ? .stall(data.prefix(200_000)) : .ok(data) }
+        let store = fixture.store()
+        let running = Task { try await store.install(.qwen3_0_6b) }
+        // Wait until the stalled file has started arriving.
+        for _ in 0 ..< 200 where StubProtocol.requestCount(host: fixture.host) == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        running.cancel()
+        await #expect(throws: (any Error).self) { try await running.value }
+        #expect(await !store.isInstalled(.qwen3_0_6b))
+        let target = await store.directory(for: .qwen3_0_6b).appendingPathComponent("a.bin")
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+        #expect(leftovers(in: fixture.directory).isEmpty)
+    }
+
     @Test func aServerErrorIsReportedWithItsStatus() async throws {
         let fixture = Fixture()
         defer { fixture.cleanup() }
@@ -313,6 +346,8 @@ enum StubResponse: Sendable {
     case status(Int)
     /// Sends the bytes, then fails the connection.
     case cutOff(Data)
+    /// Sends the bytes, then never finishes (until the request is cancelled).
+    case stall(Data)
 }
 
 /// Answers `https://stub-*.test/...` from a per-host handler, so tests running in parallel never
@@ -362,6 +397,9 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
             respond(200, data.count + 1000)
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+        case let .stall(data):
+            respond(200, data.count + 1_000_000)
+            client?.urlProtocol(self, didLoad: data)
         }
     }
     override func stopLoading() {}

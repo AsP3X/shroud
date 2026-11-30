@@ -28,18 +28,19 @@ nonisolated enum PinnedDownloadError: Error, LocalizedError, Equatable {
 /// Downloads one file whose exact size and SHA-256 are known, and only puts it in place when both match.
 ///
 /// Human: WhisperKit fetches its own files, so the Qwen3 test engine needs its own downloader. The
-/// bytes are streamed into a `.part` file beside the target (never under `tmp`: `URLSession.download`
-/// would write its own temporary copy) and hashed as they arrive. A wrong size or hash deletes the
-/// `.part`, so a bad file is never usable. There is no resume; a retry starts the file again.
-/// Agent: HTTP GET url (follows redirects to the Hugging Face CDN); WRITES target.part then MOVES to target;
-/// READS freeSpace(target dir); never logs URLs or contents; throws PinnedDownloadError.
+/// body arrives as `Data` chunks through a per-task `URLSessionDataDelegate` (a data task, not a
+/// download task: `URLSession.download` writes its own copy under `tmp`, and iterating
+/// `AsyncBytes` costs one async hop per byte, billions for a 2 GB file). Each chunk is hashed and
+/// appended to a `.part` file beside the target, then dropped, so memory stays bounded. A wrong
+/// status, size or hash deletes the `.part`, so a bad file is never usable. There is no resume; a
+/// retry starts the file again.
+/// Agent: HTTP GET url (follows redirects to the Hugging Face CDN); WRITES target.part then replaces target;
+/// READS freeSpace(target dir); cancelling the Swift task cancels the URLSession task; never logs URLs
+/// or contents; throws PinnedDownloadError.
 nonisolated struct PinnedModelDownloader: Sendable {
     let session: URLSession
     /// Free bytes on the volume of the given directory. Injected so tests need no real disk pressure.
     let freeSpace: @Sendable (URL) -> Int64
-
-    /// Bytes read from the stream before they are written and hashed.
-    private static let chunkSize = 256 * 1024
 
     init(session: URLSession, freeSpace: @escaping @Sendable (URL) -> Int64 = PinnedModelDownloader.volumeFreeSpace) {
         self.session = session
@@ -74,42 +75,112 @@ nonisolated struct PinnedModelDownloader: Sendable {
         var finished = false
         defer { if !finished { try? files.removeItem(at: part) } }
 
-        let handle = try FileHandle(forWritingTo: part)
-        defer { try? handle.close() }
-        let (bytes, response) = try await session.bytes(for: URLRequest(url: url))
-        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-            throw PinnedDownloadError.http(status: http.statusCode)
-        }
-
-        var hasher = SHA256()
-        var received: Int64 = 0
-        var buffer = Data()
-        buffer.reserveCapacity(Self.chunkSize)
-        func flush() throws {
-            guard !buffer.isEmpty else { return }
-            hasher.update(data: buffer)
-            try handle.write(contentsOf: buffer)
-            received += Int64(buffer.count)
-            onBytes(Int64(buffer.count))
-            buffer.removeAll(keepingCapacity: true)
-        }
-        for try await byte in bytes {
-            buffer.append(byte)
-            if buffer.count >= Self.chunkSize {
-                try flush()
-                // A server sending more than the pinned size is wrong; stop early.
-                if received > file.sizeBytes { throw PinnedDownloadError.sizeMismatch(file: file.path) }
+        let sink = ChunkSink(handle: try FileHandle(forWritingTo: part), file: file, onBytes: onBytes)
+        let task = session.dataTask(with: URLRequest(url: url))
+        task.delegate = sink
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                sink.start(task: task, continuation: continuation)
             }
+        } onCancel: {
+            task.cancel()
         }
-        try flush()
-        try handle.close()
+        try Task.checkCancellation()
 
-        guard received == file.sizeBytes else { throw PinnedDownloadError.sizeMismatch(file: file.path) }
-        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        let digest = sink.finish()
+        guard sink.received == file.sizeBytes else { throw PinnedDownloadError.sizeMismatch(file: file.path) }
         guard digest == file.sha256 else { throw PinnedDownloadError.hashMismatch(file: file.path) }
 
-        try? files.removeItem(at: target)
-        try files.moveItem(at: part, to: target)
+        // Replace atomically so there is never a moment without a file when one existed before.
+        if files.fileExists(atPath: target.path) {
+            _ = try files.replaceItemAt(target, withItemAt: part)
+        } else {
+            try files.moveItem(at: part, to: target)
+        }
         finished = true
+    }
+}
+
+/// Receives one download's chunks: checks the response, hashes and writes each chunk, stops early
+/// on a bad status or a body longer than the pinned size.
+///
+/// Human: URLSession calls these methods one at a time on its delegate queue, so the state needs
+/// no lock; `start` runs before the task resumes and the continuation is resumed exactly once, from
+/// `didCompleteWithError`.
+/// Agent: WRITES the .part handle; CALLS onBytes per chunk; RETURNS failure via the continuation.
+private final class ChunkSink: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let handle: FileHandle
+    private let file: PinnedFile
+    private let onBytes: @Sendable (Int64) -> Void
+    private var hasher = SHA256()
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var failure: Error?
+    private(set) var received: Int64 = 0
+
+    init(handle: FileHandle, file: PinnedFile, onBytes: @escaping @Sendable (Int64) -> Void) {
+        self.handle = handle
+        self.file = file
+        self.onBytes = onBytes
+    }
+
+    func start(task: URLSessionTask, continuation: CheckedContinuation<Void, Error>) {
+        self.continuation = continuation
+        task.resume()
+    }
+
+    /// Closes the file and returns the hex SHA-256 of everything received.
+    func finish() -> String {
+        try? handle.close()
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+    ) {
+        // Fail closed: anything that is not a plain 200 HTTP answer is refused.
+        guard let http = response as? HTTPURLResponse else {
+            failure = PinnedDownloadError.http(status: 0)
+            completionHandler(.cancel)
+            return
+        }
+        if http.statusCode != 200 {
+            failure = PinnedDownloadError.http(status: http.statusCode)
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard failure == nil else { return }
+        // A server sending more than the pinned size is wrong; stop before writing it.
+        if received + Int64(data.count) > file.sizeBytes {
+            failure = PinnedDownloadError.sizeMismatch(file: file.path)
+            dataTask.cancel()
+            return
+        }
+        do {
+            hasher.update(data: data)
+            try handle.write(contentsOf: data)
+        } catch {
+            failure = error
+            dataTask.cancel()
+            return
+        }
+        received += Int64(data.count)
+        onBytes(Int64(data.count))
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let failure {
+            continuation?.resume(throwing: failure)
+        } else if let error {
+            continuation?.resume(throwing: error)
+        } else {
+            continuation?.resume()
+        }
+        continuation = nil
     }
 }
