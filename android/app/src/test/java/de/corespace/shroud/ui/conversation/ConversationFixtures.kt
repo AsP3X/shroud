@@ -3,7 +3,6 @@ package de.corespace.shroud.ui.conversation
 import de.corespace.shroud.core.messaging.MessageArtifactSinks
 import de.corespace.shroud.core.model.ChatDeleteOutcome
 import de.corespace.shroud.core.model.ChatMessage
-import de.corespace.shroud.core.transcription.test.TestTranscription
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.ChatPeerActivity
 import de.corespace.shroud.core.model.MediaTransfer
@@ -14,6 +13,7 @@ import de.corespace.shroud.core.net.CallModality
 import de.corespace.shroud.core.net.ConversationDeleteScope
 import de.corespace.shroud.core.net.MessageDeleteScope
 import de.corespace.shroud.core.net.PresenceDto
+import de.corespace.shroud.core.transcription.test.TestTranscription
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.time.Instant

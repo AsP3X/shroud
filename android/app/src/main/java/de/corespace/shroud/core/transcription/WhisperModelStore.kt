@@ -47,8 +47,33 @@ enum class WhisperModelFile(
     }
 }
 
-/** A model could not be fetched or verified. The message names the step, never a token or path. */
-class WhisperModelException(message: String, cause: Throwable? = null) : IOException(message, cause)
+/** Why a model download failed, so a screen can word it without reading [WhisperModelException.message]. */
+enum class ModelFailureKind {
+    /** The phone has too little free space for the file. */
+    NoSpace,
+
+    /** The server answered with an error status or an unusable range. */
+    Http,
+
+    /** The file arrived with the wrong size or checksum. */
+    Integrity,
+
+    /** The connection failed or broke off. */
+    Network,
+
+    /** Anything else (a file that cannot be created or moved). */
+    Other,
+}
+
+/**
+ * A model could not be fetched or verified. The message names the step, never a token or path; it is
+ * for logs and tests. [kind] is what a screen words its own sentence from.
+ */
+class WhisperModelException(
+    message: String,
+    cause: Throwable? = null,
+    val kind: ModelFailureKind = ModelFailureKind.Other,
+) : IOException(message, cause)
 
 /**
  * Whisper weights on disk: `noBackupFilesDir/whisper/<file>` (00-plan §1.5). Public weights, so not

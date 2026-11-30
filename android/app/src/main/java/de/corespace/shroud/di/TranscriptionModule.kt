@@ -76,7 +76,13 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
      * release build.
      */
     val qwenDownloads: QwenDownloads by lazy {
-        QwenDownloads(install = { id, progress -> qwenModels.install(id, progress) }, deleteAll = qwenModels::deleteAll, scope = testScope)
+        QwenDownloads(
+            install = { id, progress -> qwenModels.install(id, progress) },
+            deleteAll = qwenModels::deleteAll,
+            scope = testScope,
+            selection = { testTranscription?.selectedModel?.value },
+            isInstalled = qwenModels::isInstalled,
+        )
     }
 
     /**

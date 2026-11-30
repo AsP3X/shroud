@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.view.ViewGroup
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -21,6 +22,7 @@ import de.corespace.shroud.core.transcription.test.TestTranscriptState
 import de.corespace.shroud.core.transcription.test.TestTranscription
 import de.corespace.shroud.testing.FakeSharedPreferences
 import de.corespace.shroud.ui.components.ComposeHarness
+import de.corespace.shroud.ui.components.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -82,12 +84,16 @@ class TestTranscriptPanelTest {
         }
     }
 
-    private fun show(withCoordinator: Boolean = true): ComposeHarness {
+    private val toasts = ArrayList<Toast>()
+
+    private fun show(withCoordinator: Boolean = true, sdkInt: Int = 35): ComposeHarness {
         val services = object : BubbleServices by RenderBubbleServices(RuntimeEnvironment.getApplication(), scope) {
             override val testTranscription: TestTranscription? = if (withCoordinator) coordinator else null
         }
         return ComposeHarness {
-            CompositionLocalProvider(LocalBubbleServices provides services) { TestTranscriptPanel(messageId, services) }
+            CompositionLocalProvider(LocalBubbleServices provides services, LocalBubbleToaster provides { toasts += it }) {
+                TestTranscriptPanel(messageId, services, sdkInt = sdkInt)
+            }
         }.also { hosts += it }
     }
 
@@ -160,5 +166,38 @@ class TestTranscriptPanelTest {
 
         assertNull(coordinator.states.value[messageId.toString()])
         assertTrue(host.describe(), host.nodes().none { it.config.getOrNull(SemanticsProperties.Text) != null || it.config.getOrNull(SemanticsProperties.ContentDescription) != null })
+    }
+
+    @Test
+    fun copyShowsACopiedToastWhereTheSystemDoesNotConfirm() {
+        finish()
+        val older = show(sdkInt = 32)
+        older.idle()
+        older.button("Copy test transcript").click()
+        older.idle()
+        assertEquals(listOf("Copied"), toasts.map { it.message })
+    }
+
+    @Test
+    fun copyShowsNoToastWhereTheSystemConfirmsItself() {
+        finish()
+        val host = show(sdkInt = 33)
+        host.idle()
+        host.button("Copy test transcript").click()
+        host.idle()
+        assertTrue(toasts.isEmpty())
+    }
+
+    @Test
+    fun dismissAndCopyAreButtonsWithAtLeast48dpTouchTargets() {
+        finish()
+        val host = show()
+        host.idle()
+        val density = RuntimeEnvironment.getApplication().resources.displayMetrics.density
+        listOf("Copy test transcript", "Dismiss test transcript").forEach { description ->
+            val node = host.button(description)
+            assertEquals(description, Role.Button, node.config.getOrNull(SemanticsProperties.Role))
+            assertTrue("$description ${node.size}", node.size.width >= 48 * density && node.size.height >= 48 * density)
+        }
     }
 }

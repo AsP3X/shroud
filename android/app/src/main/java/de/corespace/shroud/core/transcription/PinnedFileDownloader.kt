@@ -65,15 +65,15 @@ class PinnedFileDownloader(
         if (part.length() < file.sizeBytes) {
             val needed = file.sizeBytes - part.length()
             if (usableSpace(directory) < needed + SPACE_MARGIN_BYTES) {
-                throw WhisperModelException("not enough free space for the transcription model")
+                throw WhisperModelException("not enough free space for the transcription model", kind = ModelFailureKind.NoSpace)
             }
             request(url, part, file, onBytes)
         }
-        if (part.length() != file.sizeBytes) throw WhisperModelException("the model download ended early")
+        if (part.length() != file.sizeBytes) throw WhisperModelException("the model download ended early", kind = ModelFailureKind.Integrity)
         val digest = sha256Hex(part)
         if (digest != file.sha256) {
             part.delete()
-            throw WhisperModelException("the downloaded model failed its checksum")
+            throw WhisperModelException("the downloaded model failed its checksum", kind = ModelFailureKind.Integrity)
         }
         if (!part.renameTo(target)) throw WhisperModelException("could not install the model")
     }
@@ -100,7 +100,7 @@ class PinnedFileDownloader(
             call.execute()
         } catch (e: IOException) {
             if (call.isCanceled()) throw CancellationException("the model download was cancelled")
-            throw WhisperModelException("the model download failed", e)
+            throw WhisperModelException("the model download failed", e, ModelFailureKind.Network)
         }
         response.use {
             val append = when (response.code) {
@@ -109,7 +109,7 @@ class PinnedFileDownloader(
                     val start = response.header("Content-Range")?.let(::rangeStart)
                     if (start != have) {
                         part.delete()             // the next attempt starts over instead of failing again
-                        throw WhisperModelException("the server answered a different range")
+                        throw WhisperModelException("the server answered a different range", kind = ModelFailureKind.Http)
                     }
                     true
                 }
@@ -120,7 +120,7 @@ class PinnedFileDownloader(
                     if (have != file.sizeBytes) part.delete()
                     return
                 }
-                else -> throw WhisperModelException("the model download failed (HTTP ${response.code})")
+                else -> throw WhisperModelException("the model download failed (HTTP ${response.code})", kind = ModelFailureKind.Http)
             }
             val body = response.body
             var written = if (append) have else 0L
@@ -132,7 +132,7 @@ class PinnedFileDownloader(
                         while (true) {
                             val read = input.read(buffer)
                             if (read < 0) break
-                            if (written + read > file.sizeBytes) throw WhisperModelException("the model download is larger than expected")
+                            if (written + read > file.sizeBytes) throw WhisperModelException("the model download is larger than expected", kind = ModelFailureKind.Integrity)
                             out.write(buffer, 0, read)
                             written += read
                             val permille = written * 1000 / file.sizeBytes
@@ -150,7 +150,7 @@ class PinnedFileDownloader(
                 // Network failure or a cancelled call: keep what arrived for the next attempt. A
                 // cancelled call stays a cancellation, so the caller's coroutine unwinds quietly.
                 if (call.isCanceled()) throw CancellationException("the model download was cancelled")
-                throw WhisperModelException("the model download was interrupted", e)
+                throw WhisperModelException("the model download was interrupted", e, ModelFailureKind.Network)
             }
         }
     }

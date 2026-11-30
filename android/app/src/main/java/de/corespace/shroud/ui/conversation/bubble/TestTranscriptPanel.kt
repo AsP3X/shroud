@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,17 +25,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import de.corespace.shroud.BuildConfig
-import de.corespace.shroud.core.transcription.test.TestTranscription
 import de.corespace.shroud.core.transcription.test.TestTranscriptState
+import de.corespace.shroud.core.transcription.test.TestTranscription
 import de.corespace.shroud.ui.components.Haptic
 import de.corespace.shroud.ui.components.ShroudIcon
 import de.corespace.shroud.ui.components.ShroudText
+import de.corespace.shroud.ui.components.Toast
 import de.corespace.shroud.ui.components.pressable
+import de.corespace.shroud.ui.conversation.ConversationViewModel
 import de.corespace.shroud.ui.theme.ShroudIcons
 import de.corespace.shroud.ui.theme.ShroudTheme
 import de.corespace.shroud.ui.theme.inter
@@ -85,7 +89,12 @@ object TestPanelCopy {
  * The close button calls [TestTranscription.cancel], which stops a run in progress and removes the panel.
  */
 @Composable
-internal fun TestTranscriptPanel(messageId: UUID, services: BubbleServices, modifier: Modifier = Modifier) {
+internal fun TestTranscriptPanel(
+    messageId: UUID,
+    services: BubbleServices,
+    modifier: Modifier = Modifier,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+) {
     val test = services.testTranscription
     if (!BuildConfig.DEBUG || test == null) return
     val key = messageId.toString()
@@ -97,6 +106,7 @@ internal fun TestTranscriptPanel(messageId: UUID, services: BubbleServices, modi
     val lines = testPanelLines(shown, selected?.let(TestTranscription::modelName).orEmpty())
     val colors = ShroudTheme.colors
     val context = LocalContext.current
+    val toaster = LocalBubbleToaster.current
     Column(
         modifier
             .padding(top = 4.dp)
@@ -109,9 +119,12 @@ internal fun TestTranscriptPanel(messageId: UUID, services: BubbleServices, modi
             ShroudText(lines.header, inter(12f, FontWeight.Medium), colors.textSecondary, Modifier.weight(1f))
             Box(
                 Modifier
-                    .size(40.dp)
-                    .pressable(haptic = Haptic.Light, onClick = { test.cancel(key) })
-                    .clearAndSetSemantics { contentDescription = TestPanelCopy.DISMISS_DESCRIPTION },
+                    .size(TOUCH_TARGET)
+                    .pressable(haptic = Haptic.Light, role = Role.Button, onClick = { test.cancel(key) })
+                    .clearAndSetSemantics {
+                        contentDescription = TestPanelCopy.DISMISS_DESCRIPTION
+                        role = Role.Button
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 ShroudIcon(ShroudIcons.X, colors.textSecondary, size = 12.dp)
@@ -125,9 +138,20 @@ internal fun TestTranscriptPanel(messageId: UUID, services: BubbleServices, modi
             Box(
                 Modifier
                     .align(Alignment.End)
-                    .heightIn(min = 40.dp)
-                    .pressable(haptic = Haptic.Light, onClick = { copySensitive(context, lines.copyText) })
-                    .clearAndSetSemantics { contentDescription = TestPanelCopy.COPY_DESCRIPTION }
+                    .defaultMinSize(minWidth = TOUCH_TARGET, minHeight = TOUCH_TARGET)
+                    .pressable(
+                        haptic = Haptic.Light,
+                        role = Role.Button,
+                        onClick = {
+                            copySensitive(context, lines.copyText)
+                            // The conversation's own copy: a "Copied" toast where the system does not confirm.
+                            if (!clipboardConfirmsCopy(sdkInt)) toaster(Toast.success(ConversationViewModel.COPIED))
+                        },
+                    )
+                    .clearAndSetSemantics {
+                        contentDescription = TestPanelCopy.COPY_DESCRIPTION
+                        role = Role.Button
+                    }
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -136,6 +160,15 @@ internal fun TestTranscriptPanel(messageId: UUID, services: BubbleServices, modi
         }
     }
 }
+
+/** The smallest touch target the panel's buttons offer. */
+private val TOUCH_TARGET = 48.dp
+
+/**
+ * Whether the system shows its own "copied" confirmation (Android 13+), so a toast would say it
+ * twice. The same rule as `ConversationViewModel`'s copy (D8).
+ */
+internal fun clipboardConfirmsCopy(sdkInt: Int): Boolean = sdkInt >= Build.VERSION_CODES.TIRAMISU
 
 /**
  * Puts [text] on the clipboard, marked sensitive so the system keeps it out of the clipboard preview

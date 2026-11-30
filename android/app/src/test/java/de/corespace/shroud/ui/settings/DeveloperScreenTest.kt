@@ -7,9 +7,11 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
 import de.corespace.shroud.ShroudApplication
+import de.corespace.shroud.core.transcription.TranscriptionModelId
 import de.corespace.shroud.ui.LocalAppContainer
 import de.corespace.shroud.ui.components.ComposeHarness
 import de.corespace.shroud.ui.components.OverlayHost
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -64,6 +66,11 @@ class DeveloperScreenTest {
         ui.row("Whisper Small").config[SemanticsActions.OnClick].action?.invoke()
         ui.idle()
         assertNull("not downloaded here: stays unselectable", test.selectedModel.value)
+
+        // A model that is selected first, so Off has something to turn off.
+        test.select(TranscriptionModelId.Qwen3_0_6B)
+        ui.idle()
+        assertEquals(TranscriptionModelId.Qwen3_0_6B, test.selectedModel.value)
 
         ui.row("Off").config[SemanticsActions.OnClick].action!!.invoke()
         ui.idle()

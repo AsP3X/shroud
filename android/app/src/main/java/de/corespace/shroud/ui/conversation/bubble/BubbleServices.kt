@@ -12,6 +12,7 @@ import de.corespace.shroud.core.media.pdf.PdfCardRender
 import de.corespace.shroud.core.messaging.MessageArtifactSinks
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.transcription.VoiceTranscription
+import de.corespace.shroud.core.transcription.test.TestTranscription
 import de.corespace.shroud.core.voice.AudioFilePlaybackCoordinator
 import de.corespace.shroud.core.voice.VoicePlaybackCoordinator
 import de.corespace.shroud.ui.LocalAppContainer
@@ -21,7 +22,6 @@ import de.corespace.shroud.ui.conversation.LinkPreviewImageCache
 import de.corespace.shroud.ui.conversation.PdfCardCache
 import de.corespace.shroud.ui.media.pdf.PdfReadingMemory
 import de.corespace.shroud.ui.conversation.links.MessageLinkText
-import de.corespace.shroud.core.transcription.test.TestTranscription
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.asExecutor

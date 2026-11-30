@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,12 +20,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -53,7 +55,6 @@ import de.corespace.shroud.ui.components.pressable
 import de.corespace.shroud.ui.theme.ShroudIcons
 import de.corespace.shroud.ui.theme.ShroudTheme
 import de.corespace.shroud.ui.theme.inter
-import kotlinx.coroutines.launch
 import java.math.BigDecimal
 import java.math.MathContext
 import kotlin.math.roundToLong
@@ -108,6 +109,19 @@ fun developerRows(qwen: QwenModelStore, whisper: WhisperModelStore, downloading:
     return qwenRows + whisperRows
 }
 
+/** The line under a model row: [text], red when [isFailure]. */
+data class DeveloperNote(val text: String, val isFailure: Boolean)
+
+/**
+ * What [row] says under its detail line: the failure of its own last download, else "Another
+ * download is running." if it was tapped meanwhile, else its own note (the 1.7B warning).
+ */
+fun developerNote(row: DeveloperModelRow, download: QwenDownloadState): DeveloperNote? = when {
+    download.failedModel == row.model && download.failure != null -> DeveloperNote(download.failure, isFailure = true)
+    download.busyHintFor == row.model -> DeveloperNote(DeveloperCopy.BUSY_HINT, isFailure = false)
+    else -> row.note?.let { DeveloperNote(it, isFailure = false) }
+}
+
 /** What a tap on a model row does. */
 enum class DeveloperPick {
     /** The model is on this phone: it becomes the test model. */
@@ -141,16 +155,21 @@ object DeveloperCopy {
     const val DELETE_TITLE = "Delete downloaded test models?"
     const val DELETE_MESSAGE = "Removes the Qwen3-ASR files from this phone and turns the test model off. Whisper models stay."
     const val WHISPER_DOWNLOAD_HINT = "Download in Settings › Transcription"
+    const val BUSY_HINT = "Another download is running."
     const val CANCEL = "Cancel"
     const val CANCEL_DESCRIPTION = "Cancel download"
 
     /** Settings › Developer exists only in a debug build that has the test coordinator; every entry point asks this. */
     fun isAvailable(isDebug: Boolean, hasTestTranscription: Boolean): Boolean = isDebug && hasTestTranscription
 
-    /** From this size up a download is quoted in GB (a 987 MB file reads `0.99 GB`, as the design sketch says). */
+    /**
+     * From this size up a download is quoted in GB instead of MB. The threshold is 900 MB, not 1 GB,
+     * so that the 987 MB Qwen 0.6B reads `0.99 GB`, as the design sketch has it; below it sizes are
+     * whole MB (`148 MB`).
+     */
     private const val GB_FROM_BYTES = 900_000_000L
 
-    /** [bytes] in decimal units, two significant digits for GB (`0.99 GB`, `2.4 GB`) and whole MB below (`148 MB`). */
+    /** [bytes] in decimal units: two significant digits in GB from 900 MB up (`0.99 GB`, `2.4 GB`), whole MB below (`148 MB`). */
     fun size(bytes: Long): String =
         if (bytes >= GB_FROM_BYTES) {
             "${BigDecimal(bytes).movePointLeft(9).round(MathContext(2)).toPlainString()} GB"
@@ -194,10 +213,9 @@ fun DeveloperScreen(onBack: () -> Unit) {
     val selected by test.selectedModel.collectAsState()
     val downloads = module.qwenDownloads
     val download by downloads.state.collectAsState()
-    val scope = rememberCoroutineScope()
     // Bumped after a delete so the rows read the disk again even when the download state did not change.
     var diskVersion by remember { mutableIntStateOf(0) }
-    val rows = remember(download.downloading, download.failure, selected, diskVersion) {
+    val rows = remember(download.downloading, download.failure, download.busyHintFor, selected, diskVersion) {
         developerRows(module.qwenModels, module.whisperModels, download.downloading)
     }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -219,14 +237,14 @@ fun DeveloperScreen(onBack: () -> Unit) {
                 ModelRow(DeveloperCopy.OFF, detail = null, note = null, selected = selected == null, enabled = true) { test.select(null) }
                 rows.forEach { row ->
                     InsetDivider(14.dp)
-                    val failed = download.failedModel == row.model
+                    val note = developerNote(row, download)
                     ModelRow(
                         title = row.title,
                         detail = DeveloperCopy.detail(row, if (row.model == download.downloading) download.fraction else 0.0),
-                        note = if (failed) download.failure else row.note,
+                        note = note?.text,
                         selected = selected == row.model,
                         enabled = developerPick(row) != DeveloperPick.WhisperDownloadInSettings,
-                        noteIsFailure = failed,
+                        noteIsFailure = note?.isFailure == true,
                     ) {
                         when (developerPick(row)) {
                             DeveloperPick.Select -> test.select(row.model)
@@ -260,10 +278,8 @@ fun DeveloperScreen(onBack: () -> Unit) {
                 // Off first, so no run starts on files that are about to go; the download stops and
                 // ends before the files are removed.
                 test.select(null)
-                scope.launch {
-                    downloads.deleteAllModels()
-                    diskVersion++
-                }
+                // On the holder's scope: leaving this screen must not cut the delete short.
+                downloads.deleteAllModelsInBackground(onStopped = { test.select(null) }, onDone = { diskVersion++ })
             },
         ),
         onDismiss = { confirmDelete = false },
@@ -333,9 +349,12 @@ private fun DownloadProgress(fraction: Double, onCancel: () -> Unit) {
         }
         Box(
             Modifier
-                .heightIn(min = TranscriptionPicker.ROW_MIN_HEIGHT)
-                .pressable(haptic = Haptic.Light, onClick = onCancel)
-                .clearAndSetSemantics { contentDescription = DeveloperCopy.CANCEL_DESCRIPTION }
+                .defaultMinSize(minWidth = TranscriptionPicker.ROW_MIN_HEIGHT, minHeight = TranscriptionPicker.ROW_MIN_HEIGHT)
+                .pressable(haptic = Haptic.Light, role = Role.Button, onClick = onCancel)
+                .clearAndSetSemantics {
+                    contentDescription = DeveloperCopy.CANCEL_DESCRIPTION
+                    role = Role.Button
+                }
                 .padding(horizontal = 10.dp),
             contentAlignment = Alignment.Center,
         ) {

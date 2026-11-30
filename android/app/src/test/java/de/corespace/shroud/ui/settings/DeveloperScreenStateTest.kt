@@ -8,6 +8,7 @@ import de.corespace.shroud.core.transcription.QwenModelStore
 import de.corespace.shroud.core.transcription.TranscriptionModelId
 import de.corespace.shroud.core.transcription.WhisperModelFile
 import de.corespace.shroud.core.transcription.WhisperModelStore
+import de.corespace.shroud.core.transcription.test.QwenDownloadState
 import de.corespace.shroud.core.transcription.test.TestTranscriptResult
 import de.corespace.shroud.core.transcription.test.TestTranscriptState
 import de.corespace.shroud.testing.TempDirRule
@@ -106,6 +107,24 @@ class DeveloperScreenStateTest {
         assertEquals(DeveloperPick.WhisperDownloadInSettings, developerPick(row(TranscriptionModelId.Small, DeveloperModelRow.Status.Download)))
         // A running download is stopped with its Cancel button, not by tapping the row.
         assertEquals(DeveloperPick.Nothing, developerPick(row(TranscriptionModelId.Qwen3_0_6B, DeveloperModelRow.Status.Downloading)))
+    }
+
+    @Test
+    fun theNoteUnderARowIsItsFailureThenTheBusyHintThenItsOwnNote() {
+        fun row(model: TranscriptionModelId, note: String? = null) = DeveloperModelRow(model, model.displayName, "1 MB", DeveloperModelRow.Status.Download, note)
+        val small = row(TranscriptionModelId.Qwen3_0_6B)
+        val large = row(TranscriptionModelId.Qwen3_1_7B, note = "Unofficial build. May not load on this phone.")
+
+        // While 0.6B downloads, a tap on 1.7B leaves the hint under 1.7B only.
+        val busy = QwenDownloadState(downloading = TranscriptionModelId.Qwen3_0_6B, busyHintFor = TranscriptionModelId.Qwen3_1_7B)
+        assertEquals(DeveloperNote("Another download is running.", isFailure = false), developerNote(large, busy))
+        assertNull(developerNote(small, busy))
+        // Once the run ends the hint is gone and the row's own note is back.
+        assertEquals(DeveloperNote("Unofficial build. May not load on this phone.", isFailure = false), developerNote(large, QwenDownloadState()))
+
+        val failed = QwenDownloadState(failedModel = TranscriptionModelId.Qwen3_0_6B, failure = "The download failed. Try again.")
+        assertEquals(DeveloperNote("The download failed. Try again.", isFailure = true), developerNote(small, failed))
+        assertEquals(DeveloperNote("Unofficial build. May not load on this phone.", isFailure = false), developerNote(large, failed))
     }
 
     @Test
