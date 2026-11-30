@@ -627,6 +627,91 @@ struct TestTranscriptionTests {
         #expect(rig.qwen.unloads == 0)
     }
 
+    // MARK: Knowing whether a model may be loaded
+
+    /// Run A passes `prepare`, then a normal job takes the slot and evicts the test model (unload
+    /// count 1), and only then does A's `transcribe` get the slot and reload. Returns once A is done.
+    private func evictedBetweenPrepareAndTranscribe(_ rig: Rig) async throws {
+        let prepareGate = Gate()
+        rig.qwen.set { $0.prepareGate = prepareGate }
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        await until { rig.events.all.contains("sherpa-qwen3 prepare qwen3-0.6b") }
+        let normalGate = Gate()
+        let slot = rig.slot
+        let normal = Task { try await slot.run(.normal) { try? await normalGate.wait(cancellable: false) } }
+        await until { await slot.waitingCount == 1 }
+        prepareGate.open()
+        await until { rig.qwen.unloads == 1 }
+        normalGate.open()
+        try await normal.value
+        await rig.test.waitUntilIdle()
+        #expect(rig.done("a") != nil)
+        #expect(rig.qwen.unloads == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func lockingAfterAReloadInsideTranscribeFreesTheModel() async throws {
+        let rig = await Rig.make()
+        try await evictedBetweenPrepareAndTranscribe(rig)
+        rig.test.onAppLocked()
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states.isEmpty)
+        #expect(rig.qwen.unloads == 2)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aMemoryWarningAfterAReloadInsideTranscribeFreesTheModelAndKeepsResults() async throws {
+        let rig = await Rig.make()
+        try await evictedBetweenPrepareAndTranscribe(rig)
+        rig.test.onMemoryWarning()
+        await rig.test.waitUntilIdle()
+        #expect(rig.done("a") != nil)
+        #expect(rig.qwen.unloads == 2)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func selectingOffAfterAReloadInsideTranscribeFreesTheModel() async throws {
+        let rig = await Rig.make()
+        try await evictedBetweenPrepareAndTranscribe(rig)
+        rig.test.select(nil)
+        await rig.test.waitUntilIdle()
+        #expect(rig.qwen.unloads == 2)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aPrepareThatThrowsAnEngineErrorStillLetsLockFreeTheModel() async {
+        let rig = await Rig.make()
+        rig.qwen.set { $0.prepareFailure = TranscriptionEngineError.failed("/var/x half loaded") }
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states["a"] == .failed(TestTranscription.genericFailure))
+        #expect(rig.qwen.unloads == 0)
+        rig.test.onAppLocked()
+        await rig.test.waitUntilIdle()
+        #expect(rig.qwen.unloads == 1)
+    }
+
+    /// A failure that does unload waits for the decode another run has in progress.
+    @Test(.timeLimit(.minutes(1)))
+    func aFailureThatUnloadsWaitsForAnotherRunsDecode() async {
+        let rig = await Rig.make()
+        let gate = await parkedRun(rig, "b")
+        rig.qwen.set { $0.failOnSamples = 7 * 1600 }
+        rig.test.run(messageID: "a", audioData: Data(count: 7))
+        await until { await rig.slot.waitingCount == 1 }
+        #expect(!rig.events.all.contains("sherpa-qwen3 unload"))
+        gate.open()
+        await rig.test.waitUntilIdle()
+        let events = rig.events.all
+        let end = events.firstIndex(of: "sherpa-qwen3 transcribe end")
+        let unload = events.firstIndex(of: "sherpa-qwen3 unload")
+        #expect(end != nil && unload != nil && unload! > end!)
+        #expect(rig.test.states["a"] == .failed(TestTranscription.genericFailure))
+        #expect(rig.done("b") != nil)
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func selectingOffDoesNotReleaseTheEngineUnderARunningDecode() async {
         let rig = await Rig.make()
@@ -819,6 +904,10 @@ private final class FakeEngine: TranscriptionEngine, Sendable {
         /// Parks `prepare` (always ignoring cancellation), so a run can be caught loading a cold model.
         var prepareGate: Gate?
         var failure: (any Error & Sendable)?
+        /// Makes `prepare` throw (after any gate).
+        var prepareFailure: (any Error & Sendable)?
+        /// Makes `transcribe` throw for exactly this many samples only, whatever its gate says.
+        var failOnSamples: Int?
     }
 
     private struct Calls {
@@ -849,6 +938,7 @@ private final class FakeEngine: TranscriptionEngine, Sendable {
         let current = config.withLock { $0 }
         try? await current.prepareGate?.wait(cancellable: false)
         clock.advance(by: current.prepareTime)
+        if let failure = current.prepareFailure { throw failure }
     }
 
     func transcribe(fileURL: URL, request: TranscriptionRequest) async throws -> TranscriptionOutput {
@@ -862,6 +952,7 @@ private final class FakeEngine: TranscriptionEngine, Sendable {
             $0.lastLanguage = request.language
         }
         let gated = config.withLock { $0 }
+        if gated.failOnSamples == samples.count { throw FakeError.carrying("samples") }
         try await gated.gate?.wait(cancellable: !gated.ignoreCancel)
         events.add("\(id) transcribe end")
         let current = config.withLock { $0 }

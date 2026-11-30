@@ -86,9 +86,16 @@ final class TestTranscription {
     /// The model a test session holds in memory as far as this coordinator knows; picks the first
     /// state of a run. Conservative: nil whenever an unload may have freed it.
     @ObservationIgnored private var warmModel: TranscriptionModelID?
-    /// How many runs are between starting `prepare` and the end of their engine work. While it is
-    /// above zero a model may be loaded (or loading) even though `warmModel` is nil.
+    /// How many runs are between the point where they may start loading and the end of their engine
+    /// work. A clear of `mayHoldModel` never lands while it is above zero.
     @ObservationIgnored private var engineRuns = 0
+    /// Conservative: a test engine MAY hold a model. Set before any call that can load (`prepare`,
+    /// `transcribe`); cleared only when an unload completed with no run in flight and no load
+    /// started since the unload began (`loadStamp` unchanged). Decides whether lock, a memory
+    /// warning and Off free the model; `warmModel` only picks the first state shown.
+    @ObservationIgnored private var mayHoldModel = false
+    /// Bumped each time `mayHoldModel` is set, so an unload that overlapped a load cannot clear it.
+    @ObservationIgnored private var loadStamp = 0
     /// Bumped by every unload, so a load that raced an unload does not mark its model warm.
     @ObservationIgnored private var unloadGeneration = 0
     /// The unload of the previous family after a family switch; a run waits for it before loading.
@@ -201,10 +208,11 @@ final class TestTranscription {
     /// The slot's `.test` evictor: frees every test session's model. It already runs inside the
     /// slot, so it must not go through it again; every other unload uses `unloadInBackground`.
     func release() async {
+        let stamp = loadStamp
         for session in sessions.values {
             await session.unload()
         }
-        markCold()
+        markCold(unloadStartedAt: stamp)
     }
 
     /// Returns once every run (cancelled ones included) and unload this coordinator started has
@@ -248,13 +256,19 @@ final class TestTranscription {
             let pcm = try await decode(audio)
             try Task.checkCancellation()
             await familyUnload?.value
+            // A cancel during the wait above must stop the run before it can load anything, and a
+            // run that goes on is counted as in flight in the same step (no await in between).
+            try Task.checkCancellation()
             if warmModel != model { write(messageID, token, .loadingModel) }
             let generation = unloadGeneration
             engineTouched = true
             engineRuns += 1
+            noteMayLoad()
             try await session.prepare(model: model)
             if unloadGeneration == generation { warmModel = model }
             write(messageID, token, .transcribing)
+            // An eviction between `prepare` and here makes `transcribe` reload the model.
+            noteMayLoad()
             // The wait for the slot and the session queue is inside this span (see the Human note).
             let started = clock()
             let output = try await session.transcribe(
@@ -344,22 +358,32 @@ final class TestTranscription {
         // may be loaded: one is warm, or a run is between starting `prepare` and ending. The slot's
         // own `.test` evictor (`release`) clears `warmModel`, so after the normal path evicted the
         // test model nothing is left to free.
-        // Agent: READS warmModel, engineRuns; skips the slot-routed unload when both say cold.
-        let mayHoldModel = warmModel != nil || engineRuns > 0
+        // Agent: READS mayHoldModel; skips the slot-routed unload when it is false.
+        let mayHold = mayHoldModel
+        let stamp = loadStamp
         return track(UUID()) { [weak self] in
-            guard !targets.isEmpty, mayHoldModel else { return }
+            guard !targets.isEmpty, mayHold else { return }
             _ = try? await slot.run(.test) {
                 for session in targets {
                     await session.unload()
                 }
             }
-            self?.markCold()
+            self?.markCold(unloadStartedAt: stamp)
         }
     }
 
-    private func markCold() {
+    /// An unload completed. `warmModel` is always forgotten; `mayHoldModel` is cleared only when no
+    /// run is in flight and no load started since the unload did, so a clear cannot stick over a
+    /// reload.
+    private func markCold(unloadStartedAt stamp: Int) {
         warmModel = nil
         unloadGeneration &+= 1
+        if engineRuns == 0, loadStamp == stamp { mayHoldModel = false }
+    }
+
+    private func noteMayLoad() {
+        mayHoldModel = true
+        loadStamp &+= 1
     }
 
     /// Starts `work` as a task that `waitUntilIdle` can wait on.
