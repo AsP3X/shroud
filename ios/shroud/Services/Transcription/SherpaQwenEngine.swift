@@ -28,10 +28,13 @@ extension QwenModelStore: QwenModelFiles {}
 /// memory and are never logged or written to disk.
 // Human: The actor runs on its own serial queue (like Android's `shroud-qwen` thread), so seconds of
 // synchronous model load and decode never sit on Swift's cooperative pool. sherpa-onnx's Swift
-// wrapper calls `fatalError` when a recogniser, stream or VAD cannot be created, so every file is
-// checked before any wrapper object is built.
-// Agent: READS model files via QwenModelStore paths; CALLS SherpaOnnx wrapper only on `queue`;
-// wrapper objects are non-Sendable and never leave the actor; THROWS modelUnavailable/unavailable/failed.
+// wrapper calls `fatalError` when a recogniser, stream, VAD or segment comes back nil, so the
+// engine makes those calls on the C API itself (`Native`) and turns a nil into an error: an
+// installed model that cannot be loaded is `.failed(loadFailedMessage)`, not a crash. Every file is
+// still checked first, so a missing one is `.modelUnavailable`.
+// Agent: READS model files via QwenModelStore paths; CALLS the sherpa-onnx C API (and the wrapper's
+// config builders, stream and segment classes) only on `queue`; `Native` is non-Sendable and never
+// leaves the actor; THROWS modelUnavailable/unavailable/failed.
 actor SherpaQwenEngine: TranscriptionEngine {
     static let engineID = "sherpa-qwen3"
 
@@ -68,6 +71,9 @@ actor SherpaQwenEngine: TranscriptionEngine {
     /// The generic sentence every unexpected failure becomes (no paths, no content); Android's
     /// `TranscriptionEngineError.FAILED`.
     nonisolated static let failedMessage = "This voice message couldn't be transcribed."
+    /// The sentence for model files that are all there but that sherpa-onnx could not load (it
+    /// returned no recogniser or no VAD). The test panel shows it as it is; the same text as Android.
+    nonisolated static let loadFailedMessage = "The test model could not be loaded on this phone."
 
     nonisolated private static let sampleRate = TranscriptionPCM.sampleRate
     /// The VAD is fed a second at a time, as on Android.
@@ -208,52 +214,40 @@ actor SherpaQwenEngine: TranscriptionEngine {
     // Human: Feeds the VAD a second at a time and decodes each finished segment at once, yielding and
     // checking for cancellation between segments. The VAD is reset before and after, so nothing of
     // this note outlives the call.
-    // Agent: CALLS vad.acceptWaveform/flush/front/pop/reset, recognizer per segment; RETURNS texts in order.
+    // Agent: CALLS native.acceptWaveform/flush/front/pop/reset, native.decode per segment; RETURNS texts in order.
     private func segmentAndDecode(_ live: Loaded, pcm: [Float], language: String?) async throws -> [String] {
         var parts: [String] = []
-        live.vad.reset()
-        defer { live.vad.reset() }
+        let native = live.native
+        native.resetVad()
+        defer { native.resetVad() }
         var offset = 0
         while offset < pcm.count {
             try Task.checkCancellation()
             let end = min(offset + Self.feedSamples, pcm.count)
-            live.vad.acceptWaveform(samples: Array(pcm[offset ..< end]))
+            native.acceptWaveform(Array(pcm[offset ..< end]))
             offset = end
-            try await drain(live, language: language, into: &parts)
+            try await drain(native, language: language, into: &parts)
         }
-        live.vad.flush()
-        try await drain(live, language: language, into: &parts)
+        native.flushVad()
+        try await drain(native, language: language, into: &parts)
         return parts
     }
 
     /// Decodes and pops every segment the VAD has finished.
-    private func drain(_ live: Loaded, language: String?, into parts: inout [String]) async throws {
-        while !live.vad.isEmpty() {
+    private func drain(_ native: Native, language: String?, into parts: inout [String]) async throws {
+        while !native.vadIsEmpty() {
             try Task.checkCancellation()
-            let segment = live.vad.front().samples
-            live.vad.pop()
+            let segment = try native.frontSegment()
+            native.popSegment()
             // The VAD cuts long speech near maxSpeechDuration but does not promise it; equal pieces
             // keep every decode inside Qwen3-ASR's token budget and leave no tiny tail.
             for piece in QwenSegments.split(length: segment.count, maxSamples: Self.maxSegmentSamples) {
                 try Task.checkCancellation()
                 let samples = piece.count == segment.count ? segment : Array(segment[piece])
-                parts.append(Self.decode(live.recognizer, samples: samples, language: language))
+                parts.append(try native.decode(samples, sampleRate: Self.sampleRate, language: language))
                 await Task.yield()
             }
         }
-    }
-
-    /// One segment on its own stream; the stream is freed when this returns.
-    nonisolated private static func decode(
-        _ recognizer: SherpaOnnxOfflineRecognizer,
-        samples: [Float],
-        language: String?
-    ) -> String {
-        let stream = recognizer.createStream()
-        if let language { stream.setOption(key: languageOption, value: language) }
-        stream.acceptWaveform(samples: samples, sampleRate: sampleRate)
-        recognizer.decode(stream: stream)
-        return recognizer.getResult(stream: stream).text
     }
 
     // MARK: - Loading
@@ -264,22 +258,23 @@ actor SherpaQwenEngine: TranscriptionEngine {
         guard await store.isInstalled(model) else { throw TranscriptionEngineError.modelUnavailable }
         let files = ModelFiles(folder: await store.directory(for: model), vad: await store.vadFile())
         guard files.allReadable else { throw TranscriptionEngineError.modelUnavailable }
-        return Self.build(model, files: files, threads: threadCount)
+        return try Self.build(model, files: files, threads: threadCount)
     }
 
     // Human: Every config field Android relies on is set explicitly rather than trusting the Swift
     // wrapper's defaults (which differ for `minSpeechDuration` 0.5 vs 0.25 and `modelingUnit`
     // "cjkchar" vs ""). The wrapper stores C string pointers from Swift strings, so configs are built
     // and consumed in one synchronous scope with the path strings kept alive.
-    // Agent: CALLS SherpaOnnxOfflineRecognizer(config:) and SherpaOnnxVoiceActivityDetectorWrapper(config:)
-    // (both fatalError on nil — callers must have checked `ModelFiles.allReadable`).
-    nonisolated private static func build(_ model: TranscriptionModelID, files: ModelFiles, threads: Int) -> Loaded {
+    // Agent: CALLS SherpaOnnxCreateOfflineRecognizer and SherpaOnnxCreateVoiceActivityDetector directly
+    // (the wrapper's initialisers fatalError on nil); a nil THROWS .failed(loadFailedMessage) and
+    // frees whatever was already created.
+    nonisolated private static func build(_ model: TranscriptionModelID, files: ModelFiles, threads: Int) throws -> Loaded {
         let paths = (
             conv: files.convFrontend.path, encoder: files.encoder.path, decoder: files.decoder.path,
             tokenizer: files.tokenizer.path, vad: files.vad.path
         )
-        return withExtendedLifetime(paths) {
-            autoreleasepool {
+        return try withExtendedLifetime(paths) {
+            try autoreleasepool {
                 let qwen = sherpaOnnxOfflineQwen3ASRModelConfig(
                     convFrontend: paths.conv,
                     encoder: paths.encoder,
@@ -307,7 +302,9 @@ actor SherpaQwenEngine: TranscriptionEngine {
                     decodingMethod: "greedy_search",
                     maxActivePaths: 4
                 )
-                let recognizer = SherpaOnnxOfflineRecognizer(config: &recognizerConfig)
+                guard let recognizer = SherpaOnnxCreateOfflineRecognizer(&recognizerConfig) else {
+                    throw TranscriptionEngineError.failed(loadFailedMessage)
+                }
 
                 let silero = sherpaOnnxSileroVadModelConfig(
                     model: paths.vad,
@@ -324,11 +321,11 @@ actor SherpaQwenEngine: TranscriptionEngine {
                     provider: "cpu",
                     debug: 0
                 )
-                let vad = SherpaOnnxVoiceActivityDetectorWrapper(
-                    config: &vadConfig,
-                    buffer_size_in_seconds: vadBufferSeconds
-                )
-                return Loaded(model: model, recognizer: recognizer, vad: vad)
+                guard let vad = SherpaOnnxCreateVoiceActivityDetector(&vadConfig, vadBufferSeconds) else {
+                    SherpaOnnxDestroyOfflineRecognizer(recognizer)
+                    throw TranscriptionEngineError.failed(loadFailedMessage)
+                }
+                return Loaded(model: model, native: Native(recognizer: recognizer, vad: vad))
             }
         }
     }
@@ -359,20 +356,87 @@ actor SherpaQwenEngine: TranscriptionEngine {
         }
     }
 
-    /// Drops the actor's reference; the wrappers' `deinit` frees the native memory.
+    /// Drops the actor's reference; `Native`'s `deinit` frees the native memory.
     private func freeLoaded() {
         loaded = nil
     }
 
     // MARK: - Types
 
-    /// A loaded model: the recogniser and the VAD that segments its input. Both wrapper classes free
-    /// their native memory in `deinit`, so dropping the last reference frees the model; a decode in
-    /// progress keeps its own reference, so `unload` during it frees the model once it finishes.
+    /// A loaded model: the recogniser and the VAD that segments its input. `Native` frees both in
+    /// `deinit`, so dropping the last reference frees the model; a decode in progress keeps its own
+    /// reference, so `unload` during it frees the model once it finishes.
     nonisolated private struct Loaded {
         let model: TranscriptionModelID
-        let recognizer: SherpaOnnxOfflineRecognizer
-        let vad: SherpaOnnxVoiceActivityDetectorWrapper
+        let native: Native
+    }
+
+    // Human: The recogniser and the VAD as the raw pointers sherpa-onnx's C API returned. The Swift
+    // wrapper's classes cannot adopt an existing pointer, so the few calls the engine makes on them go
+    // straight to the C API here, each the same call the wrapper's method makes; a nil result throws
+    // where the wrapper would `fatalError`. Streams and speech segments still use the wrapper's
+    // classes, which do adopt a pointer and free it in `deinit`. Every method runs on the engine's
+    // queue; being methods, they keep `self` (and so both pointers) alive for the whole call.
+    // Agent: OWNS both pointers; deinit CALLS SherpaOnnxDestroyVoiceActivityDetector then
+    // SherpaOnnxDestroyOfflineRecognizer; not Sendable, never leaves the actor.
+    nonisolated private final class Native {
+        private let recognizer: OpaquePointer
+        private let vad: OpaquePointer
+
+        init(recognizer: OpaquePointer, vad: OpaquePointer) {
+            self.recognizer = recognizer
+            self.vad = vad
+        }
+
+        deinit {
+            SherpaOnnxDestroyVoiceActivityDetector(vad)
+            SherpaOnnxDestroyOfflineRecognizer(recognizer)
+        }
+
+        func acceptWaveform(_ samples: [Float]) {
+            SherpaOnnxVoiceActivityDetectorAcceptWaveform(vad, samples, Int32(samples.count))
+        }
+
+        func vadIsEmpty() -> Bool {
+            SherpaOnnxVoiceActivityDetectorEmpty(vad) == 1
+        }
+
+        /// The oldest finished speech segment's samples; the segment is freed before this returns.
+        func frontSegment() throws -> [Float] {
+            guard let pointer = SherpaOnnxVoiceActivityDetectorFront(vad) else {
+                throw TranscriptionEngineError.failed(SherpaQwenEngine.failedMessage)
+            }
+            return SherpaOnnxSpeechSegmentWrapper(p: pointer).samples
+        }
+
+        func popSegment() {
+            SherpaOnnxVoiceActivityDetectorPop(vad)
+        }
+
+        func resetVad() {
+            SherpaOnnxVoiceActivityDetectorReset(vad)
+        }
+
+        func flushVad() {
+            SherpaOnnxVoiceActivityDetectorFlush(vad)
+        }
+
+        /// One segment on its own stream; the stream is freed when this returns.
+        func decode(_ samples: [Float], sampleRate: Int, language: String?) throws -> String {
+            guard let pointer = SherpaOnnxCreateOfflineStream(recognizer) else {
+                throw TranscriptionEngineError.failed(SherpaQwenEngine.failedMessage)
+            }
+            let stream = SherpaOnnxOfflineStreamWrapper(stream: pointer)
+            return try withExtendedLifetime(stream) {
+                if let language { stream.setOption(key: SherpaQwenEngine.languageOption, value: language) }
+                stream.acceptWaveform(samples: samples, sampleRate: sampleRate)
+                SherpaOnnxDecodeOfflineStream(recognizer, stream.stream)
+                guard let result = SherpaOnnxGetOfflineStreamResult(stream.stream) else {
+                    throw TranscriptionEngineError.failed(SherpaQwenEngine.failedMessage)
+                }
+                return SherpaOnnxOfflineRecognitionResult(result: result).text
+            }
+        }
     }
 
     /// The paths sherpa-onnx is given, as `QwenModelStore` lays them out.
@@ -394,8 +458,8 @@ actor SherpaQwenEngine: TranscriptionEngine {
             self.vad = vad
         }
 
-        /// Every file exists and is readable, and the tokenizer is a folder. A missing file must
-        /// never reach the wrapper, which crashes instead of returning an error.
+        /// Every file exists and is readable, and the tokenizer is a folder. Checked before anything
+        /// is built, so a missing file is reported as not downloaded rather than as a failed load.
         var allReadable: Bool {
             let files = FileManager.default
             var isFolder: ObjCBool = false

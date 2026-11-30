@@ -21,6 +21,9 @@ struct QwenDownloadsTests {
         /// While closed, a fake install waits (cancellably).
         var gateOpen = false
         var installs = 0
+        /// The fake `UIApplication.isIdleTimerDisabled`, and every value the holder set on it.
+        var idleTimerDisabled = false
+        var idleTimerSets: [Bool] = []
 
         func downloads(
             install: ((TranscriptionModelID, @escaping @Sendable (Double) -> Void) async throws -> Void)? = nil
@@ -36,6 +39,11 @@ struct QwenDownloadsTests {
                 select: { [unowned self] model in
                     self.selection = model
                     self.events.append("select \(model?.rawValue ?? "off")")
+                },
+                idleTimerIsDisabled: { [unowned self] in self.idleTimerDisabled },
+                setIdleTimerDisabled: { [unowned self] disabled in
+                    self.idleTimerDisabled = disabled
+                    self.idleTimerSets.append(disabled)
                 }
             )
         }
@@ -318,6 +326,74 @@ struct QwenDownloadsTests {
         let stub = StubbedStore()
         defer { stub.cleanup() }
         #expect(await failure(stub.store(serve: { .cutOff($0.prefix(1000)) })) == "The download was interrupted. Try again.")
+    }
+
+    /// A cancel in the same main-actor turn as the start lands before the download task's body has
+    /// run. Swift still runs that body, and an install that ignores cancellation is caught by the
+    /// check after it, so the row ends as cancelled, never stuck on Downloading.
+    @Test(.timeLimit(.minutes(1)))
+    func aCancelBeforeTheDownloadFirstRunsStillSaysSo() async {
+        let rig = Rig()
+        let d = rig.downloads(install: { _, _ in rig.installs += 1 })
+
+        d.start(.qwen3_0_6b)
+        d.cancel()
+        await d.waitUntilIdle()
+
+        #expect(d.state.downloading == nil)
+        #expect(d.state.failedModel == .qwen3_0_6b)
+        #expect(d.state.failure == "Download cancelled.")
+        #expect(rig.selection == nil)
+    }
+
+    // MARK: Screen kept awake
+
+    @Test(.timeLimit(.minutes(1)))
+    func aDownloadKeepsTheScreenAwakeAndRestoresItOnSuccess() async {
+        let rig = Rig()
+        let d = rig.downloads()
+        d.start(.qwen3_0_6b)
+        #expect(rig.idleTimerDisabled)
+        rig.gateOpen = true
+        await d.waitUntilIdle()
+        #expect(!rig.idleTimerDisabled)
+        #expect(rig.idleTimerSets == [true, false])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theScreenIsRestoredAfterAFailureACancelAndADelete() async {
+        let rig = Rig()
+        let failing = rig.downloads(install: { _, _ in throw URLError(.networkConnectionLost) })
+        failing.start(.qwen3_0_6b)
+        await failing.waitUntilIdle()
+        #expect(!rig.idleTimerDisabled)
+
+        let cancelled = rig.downloads()
+        cancelled.start(.qwen3_0_6b)
+        await until { rig.installs == 1 }
+        #expect(rig.idleTimerDisabled)
+        cancelled.cancel()
+        await cancelled.waitUntilIdle()
+        #expect(!rig.idleTimerDisabled)
+
+        let deleted = rig.downloads()
+        deleted.start(.qwen3_0_6b)
+        await until { rig.installs == 2 }
+        #expect(rig.idleTimerDisabled)
+        await deleted.deleteAllModels().value
+        #expect(!rig.idleTimerDisabled)
+        #expect(rig.idleTimerSets == [true, false, true, false, true, false])
+    }
+
+    /// Something else had already kept the screen on: the download leaves it on.
+    @Test(.timeLimit(.minutes(1)))
+    func theScreenIsRestoredToWhatItWasBefore() async {
+        let rig = Rig()
+        rig.idleTimerDisabled = true
+        let d = rig.downloads(install: { _, _ in })
+        d.start(.qwen3_0_6b)
+        await d.waitUntilIdle()
+        #expect(rig.idleTimerDisabled)
     }
 
     // MARK: Delete

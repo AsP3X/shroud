@@ -141,7 +141,8 @@ struct TestTranscriptPanel: View {
     private var actionInk: Color { isMine ? Color.white : Theme.accentText }
 
     var body: some View {
-        // Only this note's entry is read, so another note's run does not redraw this panel.
+        // `@Observable` tracks the whole `states` property, so any note's state change re-evaluates
+        // this body; only this note's entry is shown.
         if let state = test.states[key] {
             panel(testPanelLines(state, selectedModelName: test.selectedModel.map(TestTranscription.modelName) ?? ""))
                 .padding(.top, 4)

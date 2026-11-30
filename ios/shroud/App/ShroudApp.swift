@@ -7,7 +7,8 @@ struct ShroudApp: App {
 
     init() {
         #if DEBUG
-        QwenLoadTest.startIfRequested() // Temporary: the Qwen3-ASR device load test; removed in Task 11.
+        // Temporary: the Qwen3-ASR device load test, kept until the owner has run it on his iPhone.
+        QwenLoadTest.startIfRequested()
         #endif
     }
 

@@ -10,8 +10,9 @@ import UIKit
 /// history, so a test result cannot reach any of them. It keeps no file and writes no log;
 /// failures reach `states` only as one of a few fixed sentences chosen by `sentence(for:)`. An
 /// engine error's own text is shown only for the cases whose text is fixed (`.unavailable`, and the
-/// Qwen engine's own `.failed` sentence); any other `.failed(_)` text (WhisperKit and CoreML
-/// descriptions can carry model file paths) and every other error becomes `genericFailure`.
+/// Qwen engine's own two `.failed` sentences, among them `couldNotLoad`); any other `.failed(_)`
+/// text (WhisperKit and CoreML descriptions can carry model file paths) and every other error
+/// becomes `genericFailure`.
 ///
 /// The chosen model is kept in `defaults` under `modelKey`; a missing or unknown value is Off (nil).
 /// Each engine family gets its own `.test` session in the model slot shared with normal
@@ -35,6 +36,8 @@ final class TestTranscription {
     static let noSpeech = "No speech found"
     static let notDownloaded = "This test model is not downloaded."
     static let genericFailure = "The test model could not transcribe this note."
+    /// The Qwen engine's sentence for installed files it could not load; the same text as Android.
+    static let couldNotLoad = SherpaQwenEngine.loadFailedMessage
     /// How often a run samples the memory footprint for its peak.
     nonisolated static let peakSampleInterval: Duration = .milliseconds(100)
 
@@ -65,7 +68,7 @@ final class TestTranscription {
     @ObservationIgnored private let clean: (String) -> String
     @ObservationIgnored private let pinnedLanguage: () -> String?
     @ObservationIgnored private let memoryFootprint: @Sendable () -> UInt64
-    @ObservationIgnored private let clock: () -> ContinuousClock.Instant
+    @ObservationIgnored private let clock: @Sendable () -> ContinuousClock.Instant
 
     // MARK: Bookkeeping
 
@@ -117,7 +120,7 @@ final class TestTranscription {
     ///   - clean: The cleaning the normal transcript gets.
     ///   - pinnedLanguage: The global language pin, or nil on Automatic.
     ///   - memoryFootprint: The process's current memory footprint in bytes.
-    ///   - clock: Monotonic time, for the decode time.
+    ///   - clock: Monotonic time, for the engine's transcribe time (`TimedEngine`).
     init(
         defaults: UserDefaults,
         slot: TranscriptionModelSlot,
@@ -130,7 +133,7 @@ final class TestTranscription {
         clean: @escaping (String) -> String,
         pinnedLanguage: @escaping () -> String?,
         memoryFootprint: @escaping @Sendable () -> UInt64,
-        clock: @escaping () -> ContinuousClock.Instant
+        clock: @escaping @Sendable () -> ContinuousClock.Instant
     ) {
         self.defaults = defaults
         self.slot = slot
@@ -225,13 +228,11 @@ final class TestTranscription {
 
     // MARK: Running
 
-    // Human: The order matters for the numbers: the clock starts after `prepare` returns and stops
-    // when `transcribe` returns, so neither the model load nor the audio decode counts. The peak
-    // footprint is sampled on a timer for the whole run. Every write re-checks the run's token.
-    // The decode time is accurate only when nothing else is transcribing: `session.transcribe` first
-    // waits for the model slot and the session's one-at-a-time queue, so a run started while another
-    // test run or a normal transcription is in flight includes that waiting, and it can also include
-    // a model reload after an eviction. Its RTF is then too high.
+    // Human: The decode time is the engine's own `transcribe`, measured inside the session by
+    // `TimedEngine` and handed back through the task-local `DecodeSpan`, so neither the audio decode,
+    // the model load (also a reload the session makes after an eviction), nor the wait for the model
+    // slot or the session's queue counts. The peak footprint is sampled on a timer for the whole run.
+    // Every write re-checks the run's token.
     // Agent: CALLS qwenInstalled/whisperInstalled, decode, session.prepare, session.transcribe;
     // WRITES states via write(); after an error from prepare or transcribe (never from decode)
     // CALLS unloadInBackground after the slot block.
@@ -276,17 +277,23 @@ final class TestTranscription {
             write(messageID, token, .transcribing)
             // An eviction between `prepare` and here makes `transcribe` reload the model.
             noteMayLoad()
-            // The wait for the slot and the session queue is inside this span (see the Human note).
-            let started = clock()
-            let output = try await session.transcribe(
-                samples: pcm.samples,
-                sampleRate: pcm.sampleRate,
-                request: .voiceNote(language: pinnedLanguage())
-            )
-            // Accurate only when nothing else is transcribing: this span includes the wait for the slot
-            // and the session queue, and any model reload after an eviction, so the RTF can be too high.
-            let decodeSeconds = Self.seconds(clock() - started)
+            let span = DecodeSpan()
+            let language = pinnedLanguage()
+            let output = try await DecodeSpan.$current.withValue(span) {
+                try await session.transcribe(
+                    samples: pcm.samples,
+                    sampleRate: pcm.sampleRate,
+                    request: .voiceNote(language: language)
+                )
+            }
             sampler.cancel()
+            // Every test engine is a `TimedEngine`, so a missing figure cannot happen; it would show
+            // as a failure, never as a made-up time.
+            guard let elapsed = span.elapsed else {
+                write(messageID, token, .failed(Self.genericFailure))
+                return
+            }
+            let decodeSeconds = Self.seconds(elapsed)
             let peak = max(await sampler.value, memoryFootprint())
             let text = clean(output.text)
             guard !text.isEmpty else {
@@ -336,7 +343,8 @@ final class TestTranscription {
         case .whisper: whisperTestEngine()
         }
         guard let engine else { return nil }
-        let session = makeSession(engine)
+        // Timed at the engine boundary: see `TimedEngine`.
+        let session = makeSession(TimedEngine(engine: engine, clock: clock))
         sessions[family] = session
         return session
     }
@@ -445,8 +453,9 @@ final class TestTranscription {
             // The normal sentence says to check the connection; a test model never downloads on demand.
             notDownloaded
         case let .failed(text):
-            // Only the Qwen engine's own constant is safe; any other text may carry a path or content.
-            text == SherpaQwenEngine.failedMessage ? text : genericFailure
+            // Only the Qwen engine's own constants are safe; any other text may carry a path or content.
+            text == SherpaQwenEngine.failedMessage || text == SherpaQwenEngine.loadFailedMessage
+                ? text : genericFailure
         }
     }
 

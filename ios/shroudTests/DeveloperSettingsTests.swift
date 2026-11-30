@@ -77,6 +77,13 @@ struct DeveloperSettingsTests {
             == DeveloperNote(text: "Unofficial build. May not load on this phone.", isFailure: false))
     }
 
+    @Test func theKeepOpenLineShowsOnlyWhileADownloadRuns() {
+        #expect(developerDownloadFooter(QwenDownloadState(downloading: .qwen3_0_6b, fraction: 0.3))
+            == "Keep Shroud open until the download finishes.")
+        #expect(developerDownloadFooter(QwenDownloadState()) == nil)
+        #expect(developerDownloadFooter(QwenDownloadState(failedModel: .qwen3_0_6b, failure: "Download cancelled.")) == nil)
+    }
+
     @Test func statusTextNamesTheStateAndThePercent() {
         #expect(DeveloperCopy.status(.installed, fraction: 0) == "Installed")
         #expect(DeveloperCopy.status(.download, fraction: 0) == "Download")

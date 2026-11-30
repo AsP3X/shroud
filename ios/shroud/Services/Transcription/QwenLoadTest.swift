@@ -6,7 +6,12 @@ import Foundation
 /// **Temporary** device load test for the debug-only Qwen3-ASR engine, started by the launch
 /// argument `-qwenLoadTest` (optionally `-qwenLoadTestThreads N`). It answers one question before
 /// the test panel is built: does the 0.6B load and decode on the owner's iPhone, how fast, and how
-/// much memory does it take? Remove this file and its call site in `ShroudApp` in Task 11.
+/// much memory does it take? It is deliberately still here until the owner has run that load test
+/// on his iPhone; then remove this file and its call site in `ShroudApp`.
+///
+/// It builds its own `SherpaQwenEngine` outside the model slot and may run before the app is
+/// unlocked, so it can hold Qwen and Whisper in memory together. Use it only through the launch
+/// argument, on a developer's phone.
 ///
 /// It installs the 0.6B through `QwenModelStore` if needed, synthesises about ten seconds of English
 /// speech in memory (`AVSpeechSynthesizer.write`; nothing bundled, nothing written to disk), then

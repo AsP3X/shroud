@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import Synchronization
+import UIKit
 
 /// Where Settings › Developer's Qwen download stands. At most one model downloads at a time.
 ///
@@ -31,8 +32,13 @@ struct QwenDownloadState: Equatable {
 // `@MainActor`, so each check and write after an `await` is atomic. The delete never meets a
 // running install: it cancels the download and waits for its task to end first, and `start` does
 // nothing while a delete runs.
+// A download is a plain URLSession data task that does not survive the phone locking, so while one
+// runs the screen is kept awake (`isIdleTimerDisabled`); the value from before is put back however
+// the download ends (success, failure, cancel or delete), from the download task itself. No
+// background session: the owner keeps Shroud open, as the Developer screen asks.
 // Agent: CALLS install/isInstalled/deleteAll (the Qwen store only, never WhisperKit files) and
-// select (the test coordinator); WRITES `state` and `diskVersion`; no logging, no files of its own.
+// select (the test coordinator); WRITES `state` and `diskVersion`; SETS and RESTORES the idle timer
+// through the injected pair; no logging, no files of its own.
 @MainActor
 @Observable
 final class QwenDownloads {
@@ -61,6 +67,8 @@ final class QwenDownloads {
     @ObservationIgnored private let deleteAll: () async -> Void
     @ObservationIgnored private let selection: () -> TranscriptionModelID?
     @ObservationIgnored private let select: (TranscriptionModelID?) -> Void
+    @ObservationIgnored private let idleTimerIsDisabled: @MainActor () -> Bool
+    @ObservationIgnored private let setIdleTimerDisabled: @MainActor (Bool) -> Void
 
     /// The running download and the token its writes are checked against.
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -74,25 +82,31 @@ final class QwenDownloads {
     ///   - deleteAll: Removes every downloaded test model file.
     ///   - selection: The test model chosen right now, or nil for Off.
     ///   - select: Chooses the test model (nil is Off).
+    ///   - idleTimerIsDisabled: Reads `UIApplication.isIdleTimerDisabled`; tests pass a fake.
+    ///   - setIdleTimerDisabled: Sets it; tests pass a fake.
     init(
         install: @escaping (TranscriptionModelID, @escaping @Sendable (Double) -> Void) async throws -> Void,
         isInstalled: @escaping (TranscriptionModelID) async -> Bool,
         deleteAll: @escaping () async -> Void,
         selection: @escaping () -> TranscriptionModelID?,
-        select: @escaping (TranscriptionModelID?) -> Void
+        select: @escaping (TranscriptionModelID?) -> Void,
+        idleTimerIsDisabled: @escaping @MainActor () -> Bool = { UIApplication.shared.isIdleTimerDisabled },
+        setIdleTimerDisabled: @escaping @MainActor (Bool) -> Void = { UIApplication.shared.isIdleTimerDisabled = $0 }
     ) {
         self.install = install
         self.isInstalled = isInstalled
         self.deleteAll = deleteAll
         self.selection = selection
         self.select = select
+        self.idleTimerIsDisabled = idleTimerIsDisabled
+        self.setIdleTimerDisabled = setIdleTimerDisabled
     }
 
     // MARK: Entry points
 
     /// Starts fetching `model` and selects it once it is complete and verified, unless the choice
-    /// changed meanwhile. While a download runs this starts nothing and marks `model` in
-    /// `busyHintFor`; while a delete runs it does nothing.
+    /// changed meanwhile, keeping the screen awake until it ends. While a download runs this starts
+    /// nothing and marks `model` in `busyHintFor`; while a delete runs it does nothing.
     func start(_ model: TranscriptionModelID) {
         guard deletion == nil else { return }
         if task != nil {
@@ -103,8 +117,14 @@ final class QwenDownloads {
         let token = UUID()
         runToken = token
         state = QwenDownloadState(downloading: model)
+        let screenWasKeptAwake = idleTimerIsDisabled()
+        setIdleTimerDisabled(true)
+        let restoreIdleTimer = setIdleTimerDisabled
         task = Task { [weak self] in
             await self?.run(model, chosenAtStart: chosenAtStart, token: token)
+            // Every way the run ends comes here, with or without the holder (the body always runs,
+            // even for a task cancelled before it started).
+            restoreIdleTimer(screenWasKeptAwake)
         }
     }
 

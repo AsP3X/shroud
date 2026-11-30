@@ -61,6 +61,12 @@ func developerNote(_ row: DeveloperModelRow, download: QwenDownloadState) -> Dev
     return row.note.map { DeveloperNote(text: $0, isFailure: false) }
 }
 
+/// The line under the model rows while a Qwen download runs: the download stops if the phone
+/// locks or Shroud leaves the screen (the screen is kept awake meanwhile). Nil otherwise.
+func developerDownloadFooter(_ download: QwenDownloadState) -> String? {
+    download.downloading == nil ? nil : DeveloperCopy.keepOpen
+}
+
 /// What a tap on a model row does.
 enum DeveloperPick: Equatable {
     /// The model is on this phone: it becomes the test model.
@@ -94,6 +100,7 @@ enum DeveloperCopy {
     static let deleteConfirm = "Delete"
     static let whisperDownloadHint = "Download in Settings › Transcription"
     static let busyHint = "Another download is running."
+    static let keepOpen = "Keep Shroud open until the download finishes."
     static let cancel = "Cancel"
     static let cancelDescription = "Cancel download"
 
@@ -198,6 +205,13 @@ struct DeveloperSettingsView: View {
                         .accessibilityAddTraits(.isHeader)
 
                     modelCard
+                    if let footer = developerDownloadFooter(downloads.state) {
+                        Text(footer)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.textSecondary)
+                            .padding(.leading, 14)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     deleteCard
 
                     Color.clear.frame(height: 24)

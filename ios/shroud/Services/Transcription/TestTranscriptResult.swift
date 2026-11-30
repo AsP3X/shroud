@@ -14,9 +14,12 @@ nonisolated struct TestTranscriptResult: Sendable, Equatable {
     /// ISO code of the language the decode used or detected; nil when the engine does not say.
     let language: String?
     let audioSeconds: Double
-    /// Seconds the model took to decode, excluding the model load and the audio decode to PCM. In
-    /// the rare case the normal path evicts the test model between the load and the decode, it
-    /// includes a reload.
+    /// Seconds the test engine spent in its own `transcribe` (`TimedEngine`): on iOS resampling the
+    /// note to 16 kHz, segmenting and decoding (Android resamples before its span, so its figure
+    /// leaves that small step out). It excludes the audio decode to PCM, the model load (also a
+    /// reload the session makes after an eviction) and any wait for the model slot or the session's
+    /// queue. It would still include a reload the engine made inside `transcribe` if its model were
+    /// freed without the session knowing; on iOS every unload goes through the session, so none does.
     let decodeSeconds: Double
     let peakMemoryBytes: UInt64
 

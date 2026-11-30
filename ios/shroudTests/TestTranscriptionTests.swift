@@ -327,6 +327,51 @@ struct TestTranscriptionTests {
         #expect(abs(try #require(rig.done("m1")).decodeSeconds - 2.0) < 0.0001)
     }
 
+    /// Between this run's `prepare` and its `transcribe` a normal job takes the slot for 100 s and
+    /// evicts the test model, so `transcribe` waits and then loads again for 5 s. Only the engine's
+    /// own 2 s `transcribe` counts.
+    @Test(.timeLimit(.minutes(1)))
+    func decodeTimeExcludesTheWaitForTheSlotAndTheReload() async throws {
+        let rig = await Rig.make()
+        rig.qwen.set {
+            $0.prepareTime = .seconds(5)
+            $0.transcribeTime = .seconds(2)
+        }
+        let prepareGate = Gate()
+        rig.qwen.set { $0.prepareGate = prepareGate }
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        await until { rig.events.all.contains("sherpa-qwen3 prepare qwen3-0.6b") }
+        let normalGate = Gate()
+        let slot = rig.slot
+        let normal = Task { try await slot.run(.normal) { try? await normalGate.wait(cancellable: false) } }
+        await until { await slot.waitingCount == 1 }
+        prepareGate.open()
+        await until { rig.qwen.unloads == 1 }
+        rig.clock.advance(by: .seconds(100))
+        normalGate.open()
+        try await normal.value
+        await rig.test.waitUntilIdle()
+        #expect(rig.events.count("sherpa-qwen3 prepare qwen3-0.6b") == 2)
+        #expect(abs(try #require(rig.done("a")).decodeSeconds - 2.0) < 0.0001)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anInstalledModelThatCannotLoadSaysSo() async {
+        let rig = await Rig.make()
+        rig.qwen.set { $0.prepareFailure = TranscriptionEngineError.failed(SherpaQwenEngine.loadFailedMessage) }
+        rig.test.select(.qwen3_1_7b)
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states["m1"] == .failed("The test model could not be loaded on this phone."))
+        #expect(TestTranscription.couldNotLoad == "The test model could not be loaded on this phone.")
+        // Missing files keep their own sentence.
+        rig.qwenInstalled = false
+        rig.test.run(messageID: "m2", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states["m2"] == .failed("This test model is not downloaded."))
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func theLoadingStateShowsOnlyWhenTheModelIsNotYetPrepared() async {
         let rig = await Rig.make()
