@@ -1,24 +1,47 @@
 import Foundation
 
-/// Named Whisper weights. Adding a case is how we ship a better model later without
-/// touching chat or recording code.
+/// Which runtime a model id belongs to. Only Whisper is offered to people; Qwen3 is a debug-only
+/// test engine.
+nonisolated enum TranscriptionModelFamily: Sendable {
+    case whisper
+    case qwen3
+}
+
+/// Named model weights. Adding a case is how we ship a better model later without
+/// touching chat or recording code. The `qwen3_*` cases belong to the debug-only test engine and
+/// are never offered to users: UI that lists models uses `whisperModels`, not `allCases`.
 nonisolated enum TranscriptionModelID: String, CaseIterable, Sendable {
     case base
     case small
     case medium
+    case qwen3_0_6b = "qwen3-0.6b"
+    case qwen3_1_7b = "qwen3-1.7b"
 
     /// Voice notes default to `small`: a real jump over Apple Speech, still a one-time download.
     static let `default`: TranscriptionModelID = .small
+
+    /// The models people may pick from. Never `allCases`: that holds the test-only Qwen3 ids too.
+    static var whisperModels: [TranscriptionModelID] { [.base, .small, .medium] }
+
+    var family: TranscriptionModelFamily {
+        switch self {
+        case .base, .small, .medium: .whisper
+        case .qwen3_0_6b, .qwen3_1_7b: .qwen3
+        }
+    }
 
     var displayName: String {
         switch self {
         case .base: "Base"
         case .small: "Small"
         case .medium: "Medium"
+        case .qwen3_0_6b: "Qwen3-ASR 0.6B"
+        case .qwen3_1_7b: "Qwen3-ASR 1.7B"
         }
     }
 
     /// Identifier WhisperKit's Hugging Face repo understands (`small` matches `openai_whisper-small`).
+    /// Only meaningful for the Whisper family.
     var whisperKitName: String { rawValue }
 }
 

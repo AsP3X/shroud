@@ -11,7 +11,9 @@ import Foundation
 actor TranscriptionSession {
     static let shared = TranscriptionSession()
 
-    private let modelDefaultsKey = "transcription.model"
+    /// UserDefaults key the selected model is read from. The debug test engine passes its own, so
+    /// choosing a model there never changes the one real notes use.
+    private let modelDefaultsKey: String
     private var engine: any TranscriptionEngine
     private var loaded: TranscriptionModelID?
     /// The download/load in flight; later callers for the same model wait on it.
@@ -19,8 +21,9 @@ actor TranscriptionSession {
     /// Completes when the most recently queued transcription has finished.
     private var queueTail: Task<Void, Never>?
 
-    init(engine: any TranscriptionEngine = WhisperKitEngine()) {
+    init(engine: any TranscriptionEngine = WhisperKitEngine(), modelKey: String = "transcription.model") {
         self.engine = engine
+        self.modelDefaultsKey = modelKey
     }
 
     /// Replace the backend. The next `prepare` loads its model. Used by tests and, later, Settings.
@@ -31,13 +34,28 @@ actor TranscriptionSession {
         loaded = nil
     }
 
+    /// With the standard key only a Whisper model counts: a stored Qwen3 id (or junk) falls back to
+    /// `.default`, so real notes never run on the test engine's model. A custom key returns any
+    /// valid id.
     var selectedModel: TranscriptionModelID {
         if let raw = UserDefaults.standard.string(forKey: modelDefaultsKey),
-           let model = TranscriptionModelID(rawValue: raw)
+           let model = TranscriptionModelID(rawValue: raw),
+           modelDefaultsKey != Self.standardModelKey || model.family == .whisper
         {
             return model
         }
         return .default
+    }
+
+    private static let standardModelKey = "transcription.model"
+
+    /// Asks the engine to free its model and forgets that it was loaded, so the next transcription
+    /// prepares (and loads) again.
+    func unload() async {
+        preparing?.task.cancel()
+        preparing = nil
+        loaded = nil
+        await engine.unload()
     }
 
     func selectModel(_ model: TranscriptionModelID) {

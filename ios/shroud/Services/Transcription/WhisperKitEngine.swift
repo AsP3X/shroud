@@ -7,7 +7,14 @@ import WhisperKit
 /// transcription type talks the protocol, so a future engine (Parakeet, a bigger Whisper,
 /// a local server) does not leak into chat.
 actor WhisperKitEngine: TranscriptionEngine {
-    let id = "whisperkit"
+    /// The ready-marker key is derived from this, so a second instance (the debug test engine's
+    /// Whisper) never marks the real model as installed.
+    nonisolated let id: String
+
+    init(id: String = "whisperkit") {
+        self.id = id
+    }
+
     private var preparedModel: TranscriptionModelID?
     private var kit: WhisperKit?
     /// Token ids Whisper may not sample: brackets, music notes and the like (`NonSpeechTokens`).
@@ -20,6 +27,8 @@ actor WhisperKitEngine: TranscriptionEngine {
         model: TranscriptionModelID,
         progress: (@Sendable (Double) -> Void)?
     ) async throws {
+        // WhisperKit only knows Whisper weights; refuse before any download or load.
+        guard model.family == .whisper else { throw TranscriptionEngineError.modelUnavailable }
         if preparedModel == model, kit != nil { return }
 
         do {
@@ -40,6 +49,13 @@ actor WhisperKitEngine: TranscriptionEngine {
         } catch {
             throw TranscriptionEngineError.modelUnavailable
         }
+    }
+
+    /// Drops the WhisperKit instance. The next `TranscriptionSession.transcribe` prepares again,
+    /// which reloads the already downloaded files through the normal path.
+    func unload() {
+        kit = nil
+        preparedModel = nil
     }
 
     func transcribe(fileURL: URL, request: TranscriptionRequest) async throws -> TranscriptionOutput {

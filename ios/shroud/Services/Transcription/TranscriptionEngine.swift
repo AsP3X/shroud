@@ -19,4 +19,12 @@ nonisolated protocol TranscriptionEngine: Sendable {
     /// Mono PCM in [-1, 1] at `sampleRate`; the engine resamples to its own rate. Used by live-call
     /// chunking and by voice notes decoded in memory, so neither writes a temp file.
     func transcribe(samples: [Float], sampleRate: Double, request: TranscriptionRequest) async throws -> TranscriptionOutput
+
+    /// Drops the loaded model from memory. The next `transcribe` loads it again. Engines that hold
+    /// nothing between calls keep the empty default.
+    func unload() async
+}
+
+extension TranscriptionEngine {
+    func unload() async {}
 }

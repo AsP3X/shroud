@@ -278,7 +278,74 @@ struct TranscriptionEngineTests {
     func modelCatalogIsStableForSettings() {
         #expect(TranscriptionModelID.default == .small)
         #expect(TranscriptionModelID.small.whisperKitName == "small")
-        #expect(Set(TranscriptionModelID.allCases.map(\.rawValue)) == ["base", "small", "medium"])
+        #expect(TranscriptionModelID.whisperModels.map(\.rawValue) == ["base", "small", "medium"])
+    }
+
+    @Test func qwenIDsRoundTripAndAreNotOfferedAsWhisperModels() {
+        #expect(TranscriptionModelID(rawValue: "qwen3-0.6b") == .qwen3_0_6b)
+        #expect(TranscriptionModelID(rawValue: "qwen3-1.7b") == .qwen3_1_7b)
+        #expect(TranscriptionModelID.qwen3_1_7b.family == .qwen3)
+        #expect(TranscriptionModelID.small.family == .whisper)
+        #expect(TranscriptionModelID.qwen3_0_6b.displayName == "Qwen3-ASR 0.6B")
+        #expect(TranscriptionModelID.qwen3_1_7b.displayName == "Qwen3-ASR 1.7B")
+        #expect(TranscriptionModelID.whisperModels == [.base, .small, .medium])
+        #expect(TranscriptionModelID.allCases.count == 5)
+    }
+
+    @Test func whisperKitRefusesAQwenModel() async {
+        let engine = WhisperKitEngine()
+        await #expect(throws: TranscriptionEngineError.modelUnavailable) {
+            try await engine.prepare(model: .qwen3_0_6b, progress: nil)
+        }
+    }
+
+    @Test func aSessionWithItsOwnKeyLeavesTheNormalSelectionAlone() async {
+        let key = "transcription.test-\(UUID().uuidString)"
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let normal = TranscriptionSession(engine: FakeTranscriptionEngine())
+        let before = UserDefaults.standard.string(forKey: "transcription.model")
+        let own = TranscriptionSession(engine: FakeTranscriptionEngine(), modelKey: key)
+        #expect(await own.selectedModel == .small)
+        await own.selectModel(.qwen3_1_7b)
+        #expect(await own.selectedModel == .qwen3_1_7b)
+        #expect(UserDefaults.standard.string(forKey: "transcription.model") == before)
+        #expect(await normal.selectedModel != .qwen3_1_7b)
+    }
+
+    @Test func theNormalSessionIgnoresAStoredNonWhisperModel() async {
+        let key = "transcription.model"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(saved, forKey: key) }
+        let session = TranscriptionSession(engine: FakeTranscriptionEngine())
+        for raw in ["qwen3-0.6b", "nonsense"] {
+            UserDefaults.standard.set(raw, forKey: key)
+            #expect(await session.selectedModel == .small)
+        }
+        UserDefaults.standard.set("medium", forKey: key)
+        #expect(await session.selectedModel == .medium)
+    }
+
+    @Test func aTestWhisperEngineHasItsOwnReadyMarker() async throws {
+        let engine = IdentifiedEngine(id: "whisperkit-test")
+        #expect(WhisperKitEngine(id: "whisperkit-test").id == "whisperkit-test")
+        #expect(WhisperKitEngine().id == "whisperkit")
+        let key = "transcription.whisperkit-test.ready"
+        UserDefaults.standard.removeObject(forKey: key)
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let session = TranscriptionSession(engine: engine)
+        try await session.prepare(model: .base)
+        #expect(UserDefaults.standard.string(forKey: key) == "base")
+    }
+
+    @Test func unloadMakesTheNextTranscribePrepareAgain() async throws {
+        let engine = SlowEngine()
+        let session = TranscriptionSession(engine: engine)
+        try await session.prepare(model: .small)
+        try await session.prepare(model: .small)
+        #expect(await engine.prepareCalls == 1)
+        await session.unload()
+        try await session.prepare(model: .small)
+        #expect(await engine.prepareCalls == 2)
     }
 
     /// Whisper confuses close languages on short notes; the person's own languages win unless
@@ -407,5 +474,17 @@ actor SlowEngine: TranscriptionEngine {
         try await Task.sleep(for: .milliseconds(60))
         running -= 1
         return TranscriptionOutput(text: "ok", language: "en", confidence: 1)
+    }
+}
+
+/// A do-nothing engine with a chosen id, for ready-marker tests.
+struct IdentifiedEngine: TranscriptionEngine {
+    let id: String
+    func prepare(model: TranscriptionModelID, progress: (@Sendable (Double) -> Void)?) async throws {}
+    func transcribe(fileURL: URL, request: TranscriptionRequest) async throws -> TranscriptionOutput {
+        TranscriptionOutput(text: "", language: nil, confidence: 0)
+    }
+    func transcribe(samples: [Float], sampleRate: Double, request: TranscriptionRequest) async throws -> TranscriptionOutput {
+        TranscriptionOutput(text: "", language: nil, confidence: 0)
     }
 }

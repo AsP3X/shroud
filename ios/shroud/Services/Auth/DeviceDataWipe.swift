@@ -229,10 +229,11 @@ struct DeviceDataWipe {
         ]
     }
 
-    /// Public model weights, and shader caches the GPU driver holds open. Nothing of the account.
+    /// Public model weights (Whisper and the debug Qwen3-ASR test engine), and shader caches the GPU driver holds open. Nothing of the account.
     private var keptPaths: [URL] {
         [
             locations.applicationSupport.appendingPathComponent("huggingface", isDirectory: true),
+            locations.applicationSupport.appendingPathComponent("qwen3-asr", isDirectory: true),
             locations.documents.appendingPathComponent("huggingface", isDirectory: true),
         ]
     }
