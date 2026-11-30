@@ -15,6 +15,10 @@ enum SettingsRoute: Hashable {
     case licenses
     /// One component's license text; the value is `OpenSourceLicense.id`.
     case license(String)
+    #if DEBUG
+    /// Settings › Developer: the test transcription model (debug builds only).
+    case developer
+    #endif
 }
 
 /// Settings tab — Telegram-style profile hero for the **title-only** sticky bar
@@ -226,6 +230,10 @@ struct SettingsView: View {
                         OpenSourceLicensesView(navigationPath: $navigationPath)
                     case let .license(id):
                         OpenSourceLicenseDetailView(licenseID: id)
+                    #if DEBUG
+                    case .developer:
+                        DeveloperSettingsView()
+                    #endif
                     }
                 }
         }
@@ -501,6 +509,16 @@ struct SettingsView: View {
             ) {
                 navigationPath.append(.transcription)
             }
+            #if DEBUG
+            groupDivider()
+            SettingsRowView(
+                title: "Developer",
+                systemImage: "hammer.fill",
+                iconBackground: Theme.textSecondary
+            ) {
+                navigationPath.append(.developer)
+            }
+            #endif
             groupDivider()
             Button {
                 // HighlightRowButtonStyle already ticks on press-down.

@@ -785,6 +785,11 @@ struct MessageMenuOverlay<Hero: View, Card: View>: View {
 
 enum MessageMenuAction: String, Identifiable {
     case reply, copy, copyLink, share, edit, pin, forward, select, delete, moreReactions
+    #if DEBUG
+    /// Debug builds only: runs the Settings › Developer test model on a voice note
+    /// (`TestTranscriptionMenu`).
+    case transcribeWithTestModel
+    #endif
 
     var id: String { rawValue }
 
@@ -800,6 +805,9 @@ enum MessageMenuAction: String, Identifiable {
         case .select: "Select"
         case .delete: "Delete"
         case .moreReactions: "More"
+        #if DEBUG
+        case .transcribeWithTestModel: "Transcribe with test model"
+        #endif
         }
     }
 
@@ -815,6 +823,9 @@ enum MessageMenuAction: String, Identifiable {
         case .select: "checkmark.circle"
         case .delete: "trash"
         case .moreReactions: "chevron.down"
+        #if DEBUG
+        case .transcribeWithTestModel: "waveform"
+        #endif
         }
     }
 

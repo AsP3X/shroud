@@ -251,7 +251,14 @@ final class TestTranscription {
         defer { sampler.cancel() }
         // True once the run may have loaded something; a decode failure leaves it false.
         var engineTouched = false
-        defer { if engineTouched { engineRuns -= 1 } }
+        // Ending a counted run also bumps `loadStamp`, so an unload that began before this run
+        // ended cannot clear `mayHoldModel` (the run may have loaded after the unload freed it).
+        defer {
+            if engineTouched {
+                engineRuns -= 1
+                loadStamp &+= 1
+            }
+        }
         do {
             let pcm = try await decode(audio)
             try Task.checkCancellation()
@@ -355,9 +362,10 @@ final class TestTranscription {
         let targets = families.map { $0.compactMap { sessions[$0] } } ?? Array(sessions.values)
         let slot = slot
         // Human: Taking the slot as `.test` evicts the normal model, so do it only when a test model
-        // may be loaded: one is warm, or a run is between starting `prepare` and ending. The slot's
-        // own `.test` evictor (`release`) clears `warmModel`, so after the normal path evicted the
-        // test model nothing is left to free.
+        // may be loaded (`mayHoldModel`): it is set before every call that can load and cleared only
+        // by an unload that finished with no run in flight and no load or run end since it began
+        // (`loadStamp`). When the normal path evicted the test model through `release`, the flag is
+        // already clear and nothing is left to free.
         // Agent: READS mayHoldModel; skips the slot-routed unload when it is false.
         let mayHold = mayHoldModel
         let stamp = loadStamp
@@ -444,6 +452,14 @@ final class TestTranscription {
 
     // MARK: App wiring
 
+    /// True when a Whisper model was downloaded: the normal engine (or the test one) last prepared
+    /// exactly this model. The coordinator checks it before a run; the Developer screen shows it.
+    static func whisperModelIsDownloaded(_ model: TranscriptionModelID) -> Bool {
+        [WhisperKitEngine.defaultID, whisperTestEngineID].contains { id in
+            UserDefaults.standard.string(forKey: TranscriptionSession.readyKey(engineID: id)) == model.rawValue
+        }
+    }
+
     // Human: The real collaborators. None of them can reach a message store, sharing or the language
     // history: the closures capture only the model store, the decoder and the language pin. App lock
     // is signalled by `RootView` (the app posts no notification for it); memory warnings arrive here.
@@ -460,12 +476,7 @@ final class TestTranscription {
             qwenEngine: { SherpaQwenEngine(store: QwenModelStore.shared) },
             whisperTestEngine: { WhisperKitEngine(id: whisperTestEngineID) },
             qwenInstalled: { await QwenModelStore.shared.isInstalled($0) },
-            whisperInstalled: { model in
-                // Downloaded when the normal engine (or this one) last prepared exactly this model.
-                [WhisperKitEngine.defaultID, whisperTestEngineID].contains { id in
-                    UserDefaults.standard.string(forKey: TranscriptionSession.readyKey(engineID: id)) == model.rawValue
-                }
-            },
+            whisperInstalled: { whisperModelIsDownloaded($0) },
             decode: { data in
                 // Decoding a long note takes a moment; keep it off the main actor, as the normal path does.
                 try await Task.detached(priority: .userInitiated) {
