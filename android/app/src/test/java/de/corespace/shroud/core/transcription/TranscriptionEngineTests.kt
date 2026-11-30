@@ -221,9 +221,49 @@ class TranscriptionEngineTests {
     }
 
     @Test
+    fun qwenIdsRoundTripAndAreNotWhisper() {
+        assertEquals(TranscriptionModelId.Qwen3_0_6B, TranscriptionModelId.fromRaw("qwen3-0.6b"))
+        assertEquals(TranscriptionModelFamily.Qwen3, TranscriptionModelId.Qwen3_1_7B.family)
+        assertEquals(TranscriptionModelFamily.Whisper, TranscriptionModelId.Small.family)
+        assertEquals(listOf(TranscriptionModelId.Base, TranscriptionModelId.Small), TranscriptionModelId.whisperModels)
+        assertEquals(TranscriptionModelId.Base, TranscriptionModelId.DEFAULT)
+        assertNull(TranscriptionModelId.fromRaw("qwen3-9b"))
+    }
+
+    @Test
+    fun whisperEngineRefusesAQwenModel() = runBlocking {
+        val harness = tinyEngine(install = false)
+        try {
+            harness.engine.prepare(TranscriptionModelId.Qwen3_0_6B)
+            error("expected the Qwen model to be refused")
+        } catch (e: TranscriptionEngineError.ModelUnavailable) {
+            assertEquals(TranscriptionEngineError.MODEL_UNAVAILABLE, e.message)
+        }
+        assertTrue(harness.runners.isEmpty())
+    }
+
+    @Test
+    fun aSessionWithItsOwnKeyLeavesTheNormalSelectionAlone() {
+        val prefs = FakeSharedPreferences()
+        val normal = TranscriptionSession(FakeEngine(), prefs, StorageSeal())
+        val test = TranscriptionSession(IdEngine("b"), prefs, StorageSeal(), modelKey = "transcription.test.model")
+        test.selectModel(TranscriptionModelId.Qwen3_0_6B)
+        assertEquals(TranscriptionModelId.DEFAULT, normal.selectedModel)
+        assertEquals(TranscriptionModelId.Qwen3_0_6B, test.selectedModel)
+        assertNull(prefs.getString(TranscriptionSession.MODEL_KEY, null))
+    }
+
+    @Test
+    fun sessionReleaseReachesTheEngine() = runTest {
+        val engine = FakeEngine()
+        TranscriptionSession(engine, FakeSharedPreferences(), StorageSeal()).release()
+        assertEquals(1, engine.releases)
+    }
+
+    @Test
     fun modelCatalogIsStableForSettings() {
         assertEquals(TranscriptionModelId.Base, TranscriptionModelId.DEFAULT)
-        assertEquals(setOf("base", "small"), TranscriptionModelId.entries.map { it.raw }.toSet())
+        assertEquals(setOf("base", "small"), TranscriptionModelId.whisperModels.map { it.raw }.toSet())
         assertEquals("base", WhisperModelFile.DEFAULT.id)
         assertEquals(setOf("base", "small"), WhisperModelFile.entries.map { it.id }.toSet())
     }
@@ -398,6 +438,11 @@ class TranscriptionEngineTests {
         var prepared: TranscriptionModelId? = null
         var output = TranscriptionOutput("", null, 0.0)
         var lastRequest: TranscriptionRequest? = null
+        var releases = 0
+
+        override suspend fun release() {
+            releases += 1
+        }
 
         override suspend fun prepare(model: TranscriptionModelId, progress: ((Double) -> Unit)?) {
             prepareCalls += 1

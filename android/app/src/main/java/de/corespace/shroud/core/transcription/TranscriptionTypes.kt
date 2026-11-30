@@ -12,14 +12,33 @@ package de.corespace.shroud.core.transcription
 enum class TranscriptionModelId(val raw: String, val displayName: String) {
     Base("base", "Base"),
     Small("small", "Small"),
+
+    /** Debug-build test engine only (Qwen3-ASR). Never offered to users, never the default. */
+    Qwen3_0_6B("qwen3-0.6b", "Qwen3-ASR 0.6B"),
+
+    /** Debug-build test engine only (Qwen3-ASR). Never offered to users, never the default. */
+    Qwen3_1_7B("qwen3-1.7b", "Qwen3-ASR 1.7B"),
     ;
 
     companion object {
         val DEFAULT = Base
 
+        /** The models users can pick: Whisper's. Every list shown to a user uses this, not [entries]. */
+        val whisperModels: List<TranscriptionModelId> = listOf(Base, Small)
+
         fun fromRaw(raw: String?): TranscriptionModelId? = entries.firstOrNull { it.raw == raw }
     }
 }
+
+/** Which backend family a [TranscriptionModelId] belongs to. */
+enum class TranscriptionModelFamily { Whisper, Qwen3 }
+
+/** The backend family of this model; a Whisper engine refuses [TranscriptionModelFamily.Qwen3]. */
+val TranscriptionModelId.family: TranscriptionModelFamily
+    get() = when (this) {
+        TranscriptionModelId.Base, TranscriptionModelId.Small -> TranscriptionModelFamily.Whisper
+        TranscriptionModelId.Qwen3_0_6B, TranscriptionModelId.Qwen3_1_7B -> TranscriptionModelFamily.Qwen3
+    }
 
 /** Decode knobs that differ between a finished voice note and a live-call chunk (`TranscriptionTypes.swift:27-51`). */
 data class TranscriptionProfile(

@@ -16,4 +16,7 @@ interface TranscriptionEngine {
 
     /** Transcribes [pcm16k]. Detects the language when [TranscriptionRequest.language] is null. */
     suspend fun transcribe(pcm16k: FloatArray, request: TranscriptionRequest): TranscriptionOutput
+
+    /** Frees whatever the loaded model holds. The next [transcribe] may need [prepare] again. Default: nothing to free. */
+    suspend fun release() {}
 }

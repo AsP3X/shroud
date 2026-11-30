@@ -78,7 +78,7 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
     private val whisperEngine: WhisperCppEngine by lazy {
         val engine = WhisperCppEngine(models = whisperModels, state = container.keys.sealedLocalState)
         (container.appContext as? ShroudApplication)?.addOnTrimMemoryListener { level ->
-            if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) engine.release()
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) engine.releaseWeights()
         }
         engine
     }

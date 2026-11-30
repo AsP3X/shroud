@@ -17,12 +17,14 @@ import kotlin.coroutines.coroutineContext
  *
  * Prefs `transcription.model` and `transcription.<engine id>.ready` live in `shroud.voice` and
  * are kept across Log Out. A test engine's id is not `whispercpp`, so it cannot mark the real
- * model ready. [StorageSeal] drops that write during a wipe. Model ids are not secrets.
+ * model ready. A session built with its own [modelKey] (a test engine) keeps its selection apart
+ * from `transcription.model`. [StorageSeal] drops that write during a wipe. Model ids are not secrets.
  */
 class TranscriptionSession(
     engine: TranscriptionEngine,
     private val prefs: SharedPreferences,
     private val seal: StorageSeal,
+    private val modelKey: String = MODEL_KEY,
 ) {
     private val gate = Mutex()
     private val queue = Mutex()
@@ -42,13 +44,13 @@ class TranscriptionSession(
         val deferred: CompletableDeferred<Unit>,
     )
 
-    /** `transcription.model`, or [TranscriptionModelId.DEFAULT] (`selectedModel`, `:34-41`). */
+    /** The [modelKey] pref (`transcription.model` by default), or [TranscriptionModelId.DEFAULT] (`selectedModel`, `:34-41`). */
     val selectedModel: TranscriptionModelId
-        get() = TranscriptionModelId.fromRaw(prefs.getString(MODEL_KEY, null)) ?: TranscriptionModelId.DEFAULT
+        get() = TranscriptionModelId.fromRaw(prefs.getString(modelKey, null)) ?: TranscriptionModelId.DEFAULT
 
     fun selectModel(model: TranscriptionModelId) {
         if (seal.isSealed) return
-        prefs.edit(commit = true) { putString(MODEL_KEY, model.raw) }
+        prefs.edit(commit = true) { putString(modelKey, model.raw) }
     }
 
     /**
@@ -57,6 +59,11 @@ class TranscriptionSession(
      */
     val isPrepared: Boolean
         get() = loaded != null || prefs.getString(readyKey(engine.id), null) == selectedModel.raw
+
+    /** Forwards to the active engine's [TranscriptionEngine.release]. */
+    suspend fun release() {
+        gate.withLock { engine }.release()
+    }
 
     /** Swaps the backend. The next [prepare] loads its model (`use`, `:27-32`). */
     suspend fun use(engine: TranscriptionEngine) {
