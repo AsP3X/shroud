@@ -60,11 +60,19 @@ class SherpaQwenEngine internal constructor(
         if (model.family != TranscriptionModelFamily.Qwen3) throw TranscriptionEngineError.ModelUnavailable()
         if (!store.isInstalled(model)) throw TranscriptionEngineError.ModelUnavailable()
         withContext(dispatcher) {
-            // Recorded first: after a failed load, transcribe retries this model, not the one before.
-            prepared = model
-            if (loaded?.model != model) {
-                freeLoaded()
-                loaded = load(model)
+            try {
+                // Recorded first: after a failed load, transcribe retries this model, not the one before.
+                prepared = model
+                if (loaded?.model != model) {
+                    freeLoaded()
+                    loaded = load(model)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: TranscriptionEngineError) {
+                throw e
+            } catch (_: Exception) {
+                throw TranscriptionEngineError.Failed(TranscriptionEngineError.FAILED)
             }
         }
         progress?.invoke(1.0)
@@ -135,15 +143,12 @@ class SherpaQwenEngine internal constructor(
             currentCoroutineContext().ensureActive()
             val samples = live.vad.front().samples
             live.vad.pop()
-            // The VAD cuts long speech near maxSpeechDuration but does not promise it; a hard cap
-            // keeps every decode inside Qwen3-ASR's token budget.
-            var start = 0
-            while (start < samples.size) {
-                if (start > 0) currentCoroutineContext().ensureActive()
-                val end = minOf(start + MAX_SEGMENT_SAMPLES, samples.size)
-                val piece = if (start == 0 && end == samples.size) samples else samples.copyOfRange(start, end)
-                parts += decode(live.recognizer, piece, language)
-                start = end
+            // The VAD cuts long speech near maxSpeechDuration but does not promise it; equal pieces
+            // keep every decode inside Qwen3-ASR's token budget and leave no tiny tail.
+            for ((index, piece) in QwenSegments.split(samples.size, MAX_SEGMENT_SAMPLES).withIndex()) {
+                if (index > 0) currentCoroutineContext().ensureActive()
+                val part = if (piece.first == 0 && piece.last == samples.size - 1) samples else samples.copyOfRange(piece.first, piece.last + 1)
+                parts += decode(live.recognizer, part, language)
             }
         }
     }
@@ -204,6 +209,9 @@ class SherpaQwenEngine internal constructor(
         /** Longest speech segment decoded at once. Measured: complete text up to 26 s; 20 s leaves room. */
         const val MAX_SEGMENT_SECONDS = 20f
 
+        /** Silence that ends a speech segment. A first guess, to be tuned on a device: the library's 0.25 s splits speech too often. */
+        const val MIN_SILENCE_SECONDS = 0.5f
+
         /** sherpa-onnx `numThreads` for the recogniser. */
         const val THREADS = 4
 
@@ -243,6 +251,7 @@ class SherpaQwenEngine internal constructor(
             sileroVadModelConfig = SileroVadModelConfig(
                 model = model.path,
                 maxSpeechDuration = MAX_SEGMENT_SECONDS,
+                minSilenceDuration = MIN_SILENCE_SECONDS,
             ),
             sampleRate = SAMPLE_RATE,
             numThreads = 1,

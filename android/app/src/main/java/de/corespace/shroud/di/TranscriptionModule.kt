@@ -8,7 +8,12 @@ import de.corespace.shroud.AppContainer
 import de.corespace.shroud.AppModule
 import de.corespace.shroud.BuildConfig
 import de.corespace.shroud.ShroudApplication
+import de.corespace.shroud.core.keys.SealedLocalState
 import de.corespace.shroud.core.storage.PrefsFiles
+import de.corespace.shroud.core.transcription.PinnedFileDownloader
+import de.corespace.shroud.core.transcription.ProcessMemory
+import de.corespace.shroud.core.transcription.QwenEngineProvider
+import de.corespace.shroud.core.transcription.QwenModelStore
 import de.corespace.shroud.core.transcription.TranscriptionBenchmark
 import de.corespace.shroud.core.transcription.TranscriptionLanguage
 import de.corespace.shroud.core.transcription.SlotOwner
@@ -16,11 +21,17 @@ import de.corespace.shroud.core.transcription.TranscriptionLanguageMemory
 import de.corespace.shroud.core.transcription.TranscriptionModelSlot
 import de.corespace.shroud.core.transcription.TranscriptionSession
 import de.corespace.shroud.core.transcription.VoiceTranscriber
+import de.corespace.shroud.core.transcription.VoiceTranscript
 import de.corespace.shroud.core.transcription.VoiceTranscription
 import de.corespace.shroud.core.transcription.WhisperCppEngine
 import de.corespace.shroud.core.transcription.WhisperModelStore
 import de.corespace.shroud.core.transcription.WhisperNative
+import de.corespace.shroud.core.transcription.test.TestTranscription
 import de.corespace.shroud.core.voice.AudioPcmDecoder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 
@@ -43,6 +54,17 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
             directory = File(container.appContext.noBackupFilesDir, WhisperModelStore.DIRECTORY),
             http = container.net.http,
             usableSpace = ::allocatableBytes,
+        )
+    }
+
+    /**
+     * Qwen3-ASR weights (debug test engine) in `noBackupFilesDir/qwen3-asr`: public files, kept
+     * across Log Out, downloaded through the same client and free-space check as [whisperModels].
+     */
+    val qwenModels: QwenModelStore by lazy {
+        QwenModelStore(
+            directory = File(container.appContext.noBackupFilesDir, QwenModelStore.DIRECTORY),
+            downloader = PinnedFileDownloader(container.net.http, ::allocatableBytes),
         )
     }
 
@@ -118,6 +140,48 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
         )
     }
 
+    private val testScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
+
+    /**
+     * Debug-only: runs a test model (Qwen3-ASR, or a second Whisper) on a voice note beside the
+     * normal transcript. Null in release builds. Its session shares [modelSlot] with the normal
+     * one; the coordinator is handed no store, no sharing and no language history, so a test
+     * transcript stays in its own memory. It frees its model on memory trim and when chats lock.
+     */
+    val testTranscription: TestTranscription? by lazy {
+        if (!BuildConfig.DEBUG) return@lazy null
+        val slot = modelSlot
+        val state = container.keys.sealedLocalState
+        val coordinator = TestTranscription(
+            prefs = voicePrefs,
+            seal = container.storageSeal,
+            newSession = { engine ->
+                TranscriptionSession(
+                    engine, voicePrefs, container.storageSeal,
+                    modelKey = TestTranscription.MODEL_KEY, slot = slot, slotOwner = SlotOwner.Test,
+                )
+            },
+            qwenEngine = { QwenEngineProvider.create(qwenModels) },
+            whisperTestEngine = { WhisperCppEngine(models = whisperModels, state = state, id = TEST_WHISPER_ENGINE_ID) },
+            qwenInstalled = qwenModels::isInstalled,
+            decode = { bytes -> withContext(Dispatchers.Default) { AudioPcmDecoder.decodeMono16k(bytes) } },
+            clean = VoiceTranscript::cleaned,
+            pinnedLanguage = language::pinnedLanguage,
+            peakMemoryBytes = ProcessMemory::peakRssBytes,
+            clock = System::nanoTime,
+            scope = testScope,
+        )
+        slot?.register(SlotOwner.Test) { coordinator.release() }
+        (container.appContext as? ShroudApplication)?.addOnTrimMemoryListener { level ->
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) coordinator.releaseInBackground()
+        }
+        state.addListener(object : SealedLocalState.Listener {
+            override fun onUnlock(historyKey: ByteArray) = Unit
+            override fun onLock() = coordinator.releaseInBackground()
+        })
+        coordinator
+    }
+
     /** The P7 benchmark (speed and memory of each model on this device), for the instrumented test and diagnostics. */
     val benchmark: TranscriptionBenchmark by lazy { TranscriptionBenchmark(container.appContext, whisperModels) }
 
@@ -128,5 +192,10 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
         storage.getAllocatableBytes(storage.getUuidForPath(directory))
     } catch (_: IOException) {
         directory.usableSpace
+    }
+
+    private companion object {
+        /** The second Whisper instance's engine id; its ready marker is apart from the normal engine's. */
+        const val TEST_WHISPER_ENGINE_ID = "whispercpp-test"
     }
 }
