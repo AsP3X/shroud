@@ -8,6 +8,7 @@ import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.model.canBeQuoted
 import de.corespace.shroud.core.model.fileType
+import de.corespace.shroud.core.transcription.TranscriptionModelId
 import de.corespace.shroud.ui.theme.ShroudIcons
 
 /**
@@ -26,6 +27,9 @@ enum class MessageMenuAction(val title: String, val isDestructive: Boolean = fal
     Select("Select"),
     Delete("Delete", isDestructive = true),
     MoreReactions("More"),
+
+    /** Debug builds only, and only with a test model chosen in Settings › Developer ([MessageActions.offersTestTranscription]). */
+    TranscribeWithTestModel("Transcribe with test model"),
     ;
 
     /** The row's glyph (read lazily: icons are built on first use). */
@@ -42,6 +46,7 @@ enum class MessageMenuAction(val title: String, val isDestructive: Boolean = fal
             Select -> ShroudIcons.CircleCheck
             Delete -> ShroudIcons.Trash
             MoreReactions -> ShroudIcons.ChevronDown
+            TranscribeWithTestModel -> ShroudIcons.AudioLines
         }
 
     companion object {
@@ -50,14 +55,22 @@ enum class MessageMenuAction(val title: String, val isDestructive: Boolean = fal
          * can't do: "Reply" on one that can't be quoted (sending, failed, deleted), "Copy" when it
          * has no real text (a photo's "Photo" stand-in), "Copy Link" when it has no link
          * (`MessageActionMenu.swift:821-830`). A file message adds "Save to Downloads" and "Share"
-         * ([fileActions], docs/file-sharing.md §7). The card always appends [Select].
+         * ([fileActions], docs/file-sharing.md §7). A voice note offers [TranscribeWithTestModel]
+         * ([testTranscription]) right after "Copy". The card always appends [Select].
          */
-        fun primary(canReply: Boolean = true, canCopy: Boolean = true, hasLink: Boolean = false, fileActions: Boolean = false): List<MessageMenuAction> {
+        fun primary(
+            canReply: Boolean = true,
+            canCopy: Boolean = true,
+            hasLink: Boolean = false,
+            fileActions: Boolean = false,
+            testTranscription: Boolean = false,
+        ): List<MessageMenuAction> {
             val actions = ArrayList<MessageMenuAction>(8)
             if (canReply) actions += Reply
             if (canCopy) actions += Copy
             if (hasLink) actions += CopyLink
             if (fileActions) actions += listOf(SaveToDownloads, Share)
+            if (testTranscription) actions += TranscribeWithTestModel
             actions += listOf(Pin, Forward, Delete)
             return actions
         }
@@ -115,14 +128,27 @@ object MessageActions {
     fun menuReceipt(message: ChatMessage, isNotes: Boolean): ReceiptStatus? =
         if (message.isMine && !isNotes && !message.deleted) message.receipt else null
 
-    /** The card's actions for [live] (`ConversationView.swift:2037-2042`); [hasLink] from the snapshot the menu opened on. */
-    fun menuActions(live: ChatMessage, hasLink: Boolean): List<MessageMenuAction> =
+    /**
+     * The card's actions for [live] (`ConversationView.swift:2037-2042`); [hasLink] from the snapshot
+     * the menu opened on; [testModel] the test model chosen in Settings › Developer, null when there is
+     * none (always null in a release build).
+     */
+    fun menuActions(live: ChatMessage, hasLink: Boolean, testModel: TranscriptionModelId? = null): List<MessageMenuAction> =
         MessageMenuAction.primary(
             canReply = live.canBeQuoted,
             canCopy = copyableText(live) != null,
             hasLink = hasLink,
             fileActions = hasFileActions(live),
+            testTranscription = offersTestTranscription(live, testModel),
         )
+
+    /**
+     * "Transcribe with test model" (debug builds): a voice note whose audio is on this phone, sent or
+     * received, with or without a normal transcript, while a test model is chosen. [testModel] is
+     * null when there is no test coordinator (a release build) or the model is Off; then nothing is offered.
+     */
+    fun offersTestTranscription(message: ChatMessage, testModel: TranscriptionModelId?): Boolean =
+        testModel != null && message.kind == ChatMessageKind.Voice && !message.deleted && message.hasFullMedia
 
     /**
      * "Save to Downloads" and "Share" for a file of a supported type that is not a tombstone or a

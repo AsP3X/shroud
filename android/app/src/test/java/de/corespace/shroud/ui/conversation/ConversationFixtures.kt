@@ -3,6 +3,7 @@ package de.corespace.shroud.ui.conversation
 import de.corespace.shroud.core.messaging.MessageArtifactSinks
 import de.corespace.shroud.core.model.ChatDeleteOutcome
 import de.corespace.shroud.core.model.ChatMessage
+import de.corespace.shroud.core.transcription.test.TestTranscription
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.ChatPeerActivity
 import de.corespace.shroud.core.model.MediaTransfer
@@ -77,6 +78,17 @@ internal class FakeConversationBackend(override val myUserId: UUID? = Conversati
     var clipboard: String? = null
     var confirmsCopies = false
     val sinks = ArrayList<MessageArtifactSinks>()
+
+    /** The debug test-model coordinator, when a test wants one. */
+    override var testTranscription: TestTranscription? = null
+
+    /** The decrypted audio of each note, when a test wants one; asked for through [voiceAudio]. */
+    val audioById = HashMap<UUID, ByteArray>()
+
+    override suspend fun voiceAudio(message: ChatMessage): ByteArray? {
+        log += "voiceAudio"
+        return audioById[message.id]
+    }
 
     fun setThread(peer: UUID, messages: List<ChatMessage>) {
         threads.value = threads.value + (peer to messages)

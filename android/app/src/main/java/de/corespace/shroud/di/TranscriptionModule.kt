@@ -27,6 +27,7 @@ import de.corespace.shroud.core.transcription.WhisperCppEngine
 import de.corespace.shroud.core.transcription.WhisperModelFile
 import de.corespace.shroud.core.transcription.WhisperModelStore
 import de.corespace.shroud.core.transcription.WhisperNative
+import de.corespace.shroud.core.transcription.test.QwenDownloads
 import de.corespace.shroud.core.transcription.test.TestTranscription
 import de.corespace.shroud.core.voice.AudioPcmDecoder
 import kotlinx.coroutines.CoroutineScope
@@ -67,6 +68,15 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
             directory = File(container.appContext.noBackupFilesDir, QwenModelStore.DIRECTORY),
             downloader = PinnedFileDownloader(container.net.http, ::allocatableBytes),
         )
+    }
+
+    /**
+     * Debug-only: Settings › Developer's Qwen download, kept here so it outlives the screen and
+     * cannot be started twice. Selects a model only after its install succeeded. Not touched in a
+     * release build.
+     */
+    val qwenDownloads: QwenDownloads by lazy {
+        QwenDownloads(install = { id, progress -> qwenModels.install(id, progress) }, deleteAll = qwenModels::deleteAll, scope = testScope)
     }
 
     /**

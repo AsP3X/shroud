@@ -53,6 +53,7 @@ class SettingsDestinationTest {
         SettingsRoute.PrivacySecurity -> "Privacy and Security"
         SettingsRoute.DeleteAccount -> "Delete Account"
         SettingsRoute.PushDelivery -> "Delivery"
+        SettingsRoute.Developer -> "Developer"
         SettingsRoute.SavedMessages -> null
         SettingsRoute.About -> "About Shroud"
         SettingsRoute.Licenses -> "Open-Source Licenses"
@@ -69,6 +70,7 @@ class SettingsDestinationTest {
         SettingsRoute.PrivacySecurity,
         SettingsRoute.DeleteAccount,
         SettingsRoute.PushDelivery,
+        SettingsRoute.Developer,
         SettingsRoute.About,
         SettingsRoute.Licenses,
         SettingsRoute.License("haze"),

@@ -264,10 +264,11 @@ class TestTranscription(
         live
     }
 
-    private fun modelName(model: TranscriptionModelId) =
-        if (model.family == TranscriptionModelFamily.Whisper) "Whisper ${model.displayName}" else model.displayName
-
     companion object {
+        /** How a test model is named beside a result: "Qwen3-ASR 0.6B", "Whisper Base". */
+        fun modelName(model: TranscriptionModelId): String =
+            if (model.family == TranscriptionModelFamily.Whisper) "Whisper ${model.displayName}" else model.displayName
+
         const val MODEL_KEY = "transcription.test.model"
         const val NO_SPEECH = "No speech found"
         const val NOT_DOWNLOADED = "This test model is not downloaded."

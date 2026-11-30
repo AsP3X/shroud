@@ -627,7 +627,13 @@ internal fun VoiceMessageBubble(parts: BubbleParts, context: BubbleContext, serv
     }
     if (parts.embedded) {
         Box(modifier.fillMaxWidth(), contentAlignment = if (isMine) Alignment.BottomEnd else Alignment.BottomStart) {
-            Box(Modifier.widthIn(max = parts.rowWidth - VOICE_GUTTER)) { bubble() }
+            Box(Modifier.widthIn(max = parts.rowWidth - VOICE_GUTTER)) {
+                Column(horizontalAlignment = if (isMine) Alignment.End else Alignment.Start) {
+                    bubble()
+                    // Debug builds: the "Transcribe with test model" result, apart from the transcript above.
+                    TestTranscriptPanel(id, services, Modifier.width(contentWidth.dp))
+                }
+            }
         }
     } else {
         Box(modifier) { bubble() }

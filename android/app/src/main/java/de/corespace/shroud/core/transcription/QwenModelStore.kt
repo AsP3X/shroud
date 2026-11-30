@@ -1,7 +1,9 @@
 package de.corespace.shroud.core.transcription
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -137,9 +139,13 @@ class QwenModelStore(
         }
     }
 
-    /** Deletes every model, the VAD and any partial download. */
-    fun deleteAll() {
-        directory.deleteRecursively()
+    /**
+     * Deletes every model, the VAD and any partial download. Takes the install lock, so it waits for
+     * a running [install] to end instead of pulling the folder out from under it; cancel the install
+     * first to make it end sooner.
+     */
+    suspend fun deleteAll() {
+        lock.withLock { withContext(Dispatchers.IO) { directory.deleteRecursively() } }
     }
 
     private fun specOf(id: TranscriptionModelId) = catalog.firstOrNull { it.id == id }

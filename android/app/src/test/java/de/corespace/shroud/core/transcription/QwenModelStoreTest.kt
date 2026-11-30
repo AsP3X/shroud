@@ -2,6 +2,9 @@ package de.corespace.shroud.core.transcription
 
 import de.corespace.shroud.core.net.ApiClient
 import de.corespace.shroud.testing.TempDirRule
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -15,6 +18,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.security.MessageDigest
 import kotlin.random.Random
 
@@ -204,6 +209,37 @@ class QwenModelStoreTest {
 
         store.deleteAll()
 
+        assertFalse(directory.exists())
+        assertFalse(store.isInstalled(model.id))
+    }
+
+    @Test
+    fun deleteAllWaitsForARunningInstall() = runBlocking {
+        val atDecoder = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+                val path = request.url.encodedPath
+                if (path.endsWith("decoder.int8.onnx")) {
+                    atDecoder.countDown()
+                    release.await(20, TimeUnit.SECONDS)
+                }
+                val body = contents[path] ?: return MockResponse.Builder().code(404).build()
+                return MockResponse.Builder().code(200).body(Buffer().write(body)).build()
+            }
+        }
+        val store = store()
+        val install = launch(Dispatchers.IO) { store.install(model.id) {} }
+        assertTrue(atDecoder.await(20, TimeUnit.SECONDS))
+        val delete = launch(Dispatchers.IO) { store.deleteAll() }
+
+        delay(400)
+        assertTrue("delete waits for the install's lock", delete.isActive)
+        assertTrue("nothing is removed under a running install", store.vadFile().exists())
+
+        release.countDown()
+        install.join()
+        delete.join()
         assertFalse(directory.exists())
         assertFalse(store.isInstalled(model.id))
     }

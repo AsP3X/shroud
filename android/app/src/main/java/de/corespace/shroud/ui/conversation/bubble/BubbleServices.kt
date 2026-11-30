@@ -21,6 +21,7 @@ import de.corespace.shroud.ui.conversation.LinkPreviewImageCache
 import de.corespace.shroud.ui.conversation.PdfCardCache
 import de.corespace.shroud.ui.media.pdf.PdfReadingMemory
 import de.corespace.shroud.ui.conversation.links.MessageLinkText
+import de.corespace.shroud.core.transcription.test.TestTranscription
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.asExecutor
@@ -74,6 +75,12 @@ interface BubbleServices {
 
     /** On-device transcription (unavailable until W3-TRANSCRIPTION). */
     val transcription: VoiceTranscription
+
+    /**
+     * Debug builds: the test-model coordinator whose in-memory results the voice bubble's test panel
+     * shows. Null in a release build, in tests and in previews: no panel is drawn then.
+     */
+    val testTranscription: TestTranscription? get() = null
 
     /**
      * Names to bias the recogniser toward: the peer and every contact, de-duplicated, sorted, the
@@ -169,6 +176,7 @@ private class ContainerBubbleServices(private val container: AppContainer) : Bub
     override val playback: VoicePlaybackCoordinator get() = container.voice.playback
     override val audioFiles: AudioFilePlaybackCoordinator get() = container.voice.audioFiles
     override val transcription: VoiceTranscription get() = container.transcription.voice
+    override val testTranscription: TestTranscription? get() = container.transcription.testTranscription
 
     override fun transcriptionHints(peerName: String): List<String> =
         BubbleServices.hints(peerName, container.contacts.controller.contacts.value.map { it.username })
