@@ -11,10 +11,12 @@ import de.corespace.shroud.core.transcription.TranscriptionRequest
 import de.corespace.shroud.core.transcription.TranscriptionSession
 import de.corespace.shroud.testing.FakeSharedPreferences
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -37,6 +39,16 @@ class TestTranscriptionTest {
         var failure: Throwable? = null
         var lastRequest: TranscriptionRequest? = null
         var releases = 0
+        var prepares = 0
+
+        /** Thrown by [prepare] after it is counted, as a model that is installed but will not load. */
+        var prepareFailure: Throwable? = null
+
+        /** Thrown by [release] after it is counted. */
+        var releaseFailure: Throwable? = null
+
+        /** Runs once at the end of the next [prepare], inside its slot turn. */
+        var afterPrepare: (() -> Unit)? = null
 
         /** When true the gate wait ignores cancellation, so the job resumes after a cancel and tries to write. */
         var ignoreCancel = false
@@ -46,8 +58,11 @@ class TestTranscriptionTest {
 
         override suspend fun prepare(model: TranscriptionModelId, progress: ((Double) -> Unit)?) {
             events += "$id prepare ${model.raw}"
+            prepares += 1
             prepareGate?.let { withContext(NonCancellable) { it.await() } }
             clock.now += prepareNanos
+            prepareFailure?.let { throw it }
+            afterPrepare?.also { afterPrepare = null }?.invoke()
         }
 
         override suspend fun transcribe(pcm16k: FloatArray, request: TranscriptionRequest): TranscriptionOutput {
@@ -63,6 +78,7 @@ class TestTranscriptionTest {
         override suspend fun release() {
             events += "$id release"
             releases += 1
+            releaseFailure?.let { throw it }
         }
     }
 
@@ -84,6 +100,7 @@ class TestTranscriptionTest {
         var decodeNanos = 0L
         var pin: String? = null
         var decodes = 0
+        var peakResets = 0
         val normalEvictions = mutableListOf<String>()
         val test = TestTranscription(
             prefs = prefs,
@@ -105,6 +122,10 @@ class TestTranscriptionTest {
             clean = { it.trim() },
             pinnedLanguage = { pin },
             peakMemoryBytes = { 777L },
+            resetPeakMemory = {
+                peakResets += 1
+                events += "reset peak"
+            },
             clock = { clock.now },
             scope = scope,
             slot = slot,
@@ -112,7 +133,7 @@ class TestTranscriptionTest {
 
         init {
             slot.register(SlotOwner.Normal) { normalEvictions += "normal" }
-            slot.register(SlotOwner.Test) { test.release() }
+            slot.register(SlotOwner.Test) { test.evict() }
         }
     }
 
@@ -175,7 +196,7 @@ class TestTranscriptionTest {
         rig.test.run("m1", ByteArray(10))
         runCurrent()
         assertEquals(
-            listOf("decode", "sherpa-qwen3 prepare qwen3-0.6b", "sherpa-qwen3 transcribe", "sherpa-qwen3 transcribe end"),
+            listOf("reset peak", "decode", "sherpa-qwen3 prepare qwen3-0.6b", "sherpa-qwen3 transcribe", "sherpa-qwen3 transcribe end"),
             rig.events,
         )
         assertEquals(1, rig.decodes)
@@ -324,6 +345,7 @@ class TestTranscriptionTest {
 
     @Test
     fun decodeTimeExcludesModelLoad() = runTest {
+        // Only the engine's own transcribe is timed: not the audio decode (7 s), not the load (5 s).
         val rig = Rig(this)
         rig.qwen.prepareNanos = 5_000_000_000
         rig.qwen.transcribeNanos = 2_000_000_000
@@ -333,6 +355,110 @@ class TestTranscriptionTest {
         runCurrent()
         val done = rig.test.states.value["m1"] as TestTranscriptState.Done
         assertEquals(2.0, done.result.decodeSeconds, 0.0001)
+    }
+
+    @Test
+    fun aRunAfterAnEvictionLoadsAgainShowsLoadingAndExcludesTheLoadFromDecodeTime() = runTest {
+        val rig = Rig(this)
+        rig.qwen.prepareNanos = 5_000_000_000
+        rig.qwen.transcribeNanos = 2_000_000_000
+        rig.test.select(TranscriptionModelId.Qwen3_0_6B)
+        rig.test.run("a", ByteArray(10))
+        runCurrent()
+        assertEquals(1, rig.qwen.prepares)
+        rig.slot.run(SlotOwner.Normal) { }
+        assertEquals(1, rig.qwen.releases)
+        rig.test.run("a", ByteArray(10))
+        assertEquals(TestTranscriptState.LoadingModel, rig.test.states.value["a"])
+        runCurrent()
+        assertEquals(2, rig.qwen.prepares)
+        val done = rig.test.states.value["a"] as TestTranscriptState.Done
+        assertEquals(2.0, done.result.decodeSeconds, 0.0001)
+    }
+
+    @Test
+    fun aRunAfterLockLoadsAgainAndShowsLoading() = runTest {
+        val rig = Rig(this)
+        rig.test.select(TranscriptionModelId.Qwen3_0_6B)
+        rig.test.run("a", ByteArray(10))
+        runCurrent()
+        rig.test.onAppLocked()
+        runCurrent()
+        rig.test.run("b", ByteArray(10))
+        assertEquals(TestTranscriptState.LoadingModel, rig.test.states.value["b"])
+        runCurrent()
+        assertEquals(2, rig.qwen.prepares)
+    }
+
+    @Test
+    fun decodeTimeExcludesTheWaitForTheSlot() = runTest {
+        // Between this run's prepare and its transcribe a normal job takes the slot and holds it for
+        // 100 s (and evicts the test model, so transcribe loads it again for 5 s). Only the engine's
+        // own 2 s transcribe counts.
+        val rig = Rig(this)
+        rig.qwen.prepareNanos = 5_000_000_000
+        rig.qwen.transcribeNanos = 2_000_000_000
+        val normalGate = CompletableDeferred<Unit>()
+        rig.qwen.afterPrepare = {
+            // Undispatched, so it queues for the slot while this prepare still holds it.
+            launch(start = CoroutineStart.UNDISPATCHED) { rig.slot.run(SlotOwner.Normal) { normalGate.await() } }
+        }
+        rig.test.select(TranscriptionModelId.Qwen3_0_6B)
+        rig.test.run("m1", ByteArray(10))
+        runCurrent()
+        assertEquals(TestTranscriptState.Transcribing, rig.test.states.value["m1"])
+        assertFalse(rig.events.contains("sherpa-qwen3 transcribe"))
+        rig.clock.now += 100_000_000_000
+        normalGate.complete(Unit)
+        runCurrent()
+        val done = rig.test.states.value["m1"] as TestTranscriptState.Done
+        assertEquals(2.0, done.result.decodeSeconds, 0.0001)
+    }
+
+    @Test
+    fun anInstalledModelThatCannotLoadSaysSo() = runTest {
+        val rig = Rig(this)
+        rig.qwen.prepareFailure = TranscriptionEngineError.Failed(TestTranscription.COULD_NOT_LOAD)
+        rig.test.select(TranscriptionModelId.Qwen3_1_7B)
+        rig.test.run("m1", ByteArray(10))
+        runCurrent()
+        assertEquals(
+            TestTranscriptState.Failed("The test model could not be loaded on this phone."),
+            rig.test.states.value["m1"],
+        )
+        // Nothing was marked warm: the next run shows the load again.
+        rig.qwen.prepareFailure = null
+        rig.test.run("m2", ByteArray(10))
+        assertEquals(TestTranscriptState.LoadingModel, rig.test.states.value["m2"])
+        runCurrent()
+    }
+
+    @Test
+    fun eachRunResetsThePeakMemoryBeforeItStarts() = runTest {
+        val rig = Rig(this)
+        rig.test.select(TranscriptionModelId.Qwen3_0_6B)
+        rig.test.run("a", ByteArray(10))
+        runCurrent()
+        rig.test.run("b", ByteArray(10))
+        runCurrent()
+        assertEquals(2, rig.peakResets)
+        assertTrue(rig.events.indexOf("reset peak") < rig.events.indexOf("decode"))
+    }
+
+    @Test
+    fun aThrowingTestEvictorDoesNotFailANormalRun() = runTest {
+        val rig = Rig(this)
+        rig.test.select(TranscriptionModelId.Qwen3_0_6B)
+        rig.test.run("a", ByteArray(10))
+        runCurrent()
+        rig.qwen.releaseFailure = IllegalStateException("native free failed")
+        assertEquals(42, rig.slot.run(SlotOwner.Normal) { 42 })
+        assertEquals(1, rig.qwen.releases)
+        // The model may still be loaded, so the next run prepares again.
+        rig.qwen.releaseFailure = null
+        rig.test.run("b", ByteArray(10))
+        assertEquals(TestTranscriptState.LoadingModel, rig.test.states.value["b"])
+        runCurrent()
     }
 
     @Test

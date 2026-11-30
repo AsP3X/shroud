@@ -7,6 +7,7 @@ import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
+import de.corespace.shroud.core.transcription.test.TestTranscription
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -52,7 +53,9 @@ class SherpaQwenEngine internal constructor(
      * Loads [model], first freeing a different one that is loaded. Answers
      * [TranscriptionEngineError.ModelUnavailable] for a Whisper model or when any of [model]'s
      * files or the VAD is missing — checked before any native object is built, because a native
-     * constructor can abort the process on a missing file — and
+     * constructor can abort the process on a missing file —,
+     * [TranscriptionEngineError.Failed] with [TestTranscription.COULD_NOT_LOAD] when the files are
+     * there but sherpa-onnx cannot build the model from them, and
      * [TranscriptionEngineError.Unavailable] when the native library cannot load. [progress] gets
      * 1.0 once the model is loaded.
      */
@@ -177,7 +180,7 @@ class SherpaQwenEngine internal constructor(
             throw TranscriptionEngineError.Unavailable()
         } catch (_: IllegalArgumentException) {
             // sherpa-onnx's `require(ptr != 0L)`: the files are there but could not be loaded.
-            throw TranscriptionEngineError.ModelUnavailable()
+            throw couldNotLoad()
         }
         val vad = try {
             Vad(assetManager = null, config = vadConfig(store.vadFile()))
@@ -185,12 +188,18 @@ class SherpaQwenEngine internal constructor(
             recognizer.release()
             throw when (e) {
                 is LinkageError -> TranscriptionEngineError.Unavailable()
-                is IllegalArgumentException -> TranscriptionEngineError.ModelUnavailable()
+                is IllegalArgumentException -> couldNotLoad()
                 else -> e
             }
         }
         return Loaded(model, recognizer, vad)
     }
+
+    /**
+     * An installed model sherpa-onnx refused to build. Not [TranscriptionEngineError.ModelUnavailable],
+     * whose sentence blames the connection; the panel shows this fixed sentence as it is.
+     */
+    private fun couldNotLoad() = TranscriptionEngineError.Failed(TestTranscription.COULD_NOT_LOAD)
 
     /** Runs on [dispatcher]. */
     private fun freeLoaded() {

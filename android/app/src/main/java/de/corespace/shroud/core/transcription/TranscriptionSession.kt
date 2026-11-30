@@ -66,9 +66,19 @@ class TranscriptionSession(
     val isPrepared: Boolean
         get() = loaded != null || prefs.getString(readyKey(engine.id), null) == selectedModel.raw
 
-    /** Forwards to the active engine's [TranscriptionEngine.release]. */
+    /**
+     * Forwards to the active engine's [TranscriptionEngine.release] and forgets that a model is
+     * loaded, so the next [prepare] really loads it again (as iOS `unload()` does). The ready
+     * marker stays: [isPrepared] still means "was downloaded before".
+     *
+     * Only the debug test path calls this; the normal session's evictor calls the Whisper engine's
+     * own release, and its next transcribe reloads inside the engine as before.
+     */
     suspend fun release() {
-        gate.withLock { engine }.release()
+        gate.withLock {
+            loaded = null
+            engine
+        }.release()
     }
 
     /** Swaps the backend. The next [prepare] loads its model (`use`, `:27-32`). */

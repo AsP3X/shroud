@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -37,8 +38,8 @@ import kotlin.coroutines.coroutineContext
  *
  * The chosen model is kept in [prefs] under [MODEL_KEY]; a missing or unknown value is Off (null).
  * The test session shares the model slot with normal transcription, so the two never hold a model
- * at once. Qwen and Whisper engines are each created once and reused; switching family releases
- * the one that is no longer used.
+ * at once. Qwen and Whisper engines are each created once, wrapped in [TimedEngine] and reused;
+ * switching family releases the one that is no longer used.
  */
 class TestTranscription(
     private val prefs: SharedPreferences,
@@ -61,14 +62,16 @@ class TestTranscription(
     private val pinnedLanguage: () -> String?,
     /** The process's peak resident memory in bytes. */
     private val peakMemoryBytes: () -> Long,
-    /** Monotonic nanoseconds. */
+    /** Lowers that peak to the current resident memory, where the kernel allows; called as each run starts. */
+    private val resetPeakMemory: () -> Unit = {},
+    /** Monotonic nanoseconds, for the engine's transcribe time ([TimedEngine]). */
     private val clock: () -> Long,
     private val scope: CoroutineScope,
     /** The debug model slot shared with normal transcription, or null. Releases from a suspending context run inside it. */
     private val slot: TranscriptionModelSlot? = null,
 ) {
-    private val qwen by lazy(qwenEngine)
-    private val whisper by lazy(whisperTestEngine)
+    private val qwen by lazy { qwenEngine()?.let { TimedEngine(it, clock) } }
+    private val whisper by lazy { TimedEngine(whisperTestEngine(), clock) }
 
     private val _selectedModel = MutableStateFlow(TranscriptionModelId.fromRaw(prefs.getString(MODEL_KEY, null)))
 
@@ -81,7 +84,7 @@ class TestTranscription(
     val states: StateFlow<Map<String, TestTranscriptState>> = _states.asStateFlow()
 
     /**
-     * Guards [jobs], [session], [current] and every write to [_states] and [_selectedModel]. Nothing
+     * Guards [jobs], [session], [current], [warmModel], [releases] and every write to [_states] and [_selectedModel]. Nothing
      * suspends while it is held. A running job writes a state only while it is still its message's
      * job in [jobs], so [cancel], [clear] and [select] cannot be undone by a late write.
      */
@@ -90,6 +93,16 @@ class TestTranscription(
     private val jobs = HashMap<String, Job>()
     private var session: TranscriptionSession? = null
     private var current: TranscriptionEngine? = null
+
+    /**
+     * The model the test session holds as far as this coordinator knows; picks a run's first state.
+     * Conservative: forgotten when any release starts, even one that then fails. The session's
+     * `isPrepared` cannot tell this: its ready marker stays true after the model was freed.
+     */
+    private var warmModel: TranscriptionModelId? = null
+
+    /** Bumped by every release, so a load that raced one does not mark its model warm. */
+    private var releases = 0
 
     /** Chooses the test model; null is Off. A change cancels every run and clears [states]. Off also frees the engine. */
     fun select(model: TranscriptionModelId?) {
@@ -114,7 +127,7 @@ class TestTranscription(
         synchronized(lock) {
             val model = _selectedModel.value ?: return
             if (jobs[messageId]?.isActive == true) return
-            val ready = session?.let { it.isPrepared && it.selectedModel == model } == true
+            val ready = warmModel == model
             _states.update { it + (messageId to if (ready) TestTranscriptState.Transcribing else TestTranscriptState.LoadingModel) }
             val job = scope.launch(start = CoroutineStart.LAZY) { execute(messageId, model, audio) }
             jobs[messageId] = job
@@ -146,25 +159,49 @@ class TestTranscription(
     }
 
     /**
-     * Frees the test engine's model. This is the slot's own evictor, which already runs inside the
-     * slot; any other caller uses [releaseInBackground].
+     * Frees the test engine's model and makes the next run load it again. Runs inside the slot when
+     * the slot calls it as the evictor (through [evict]); any other caller uses [releaseInBackground].
      */
     suspend fun release() {
-        synchronized(lock) { session }?.release()
+        val live = synchronized(lock) {
+            markColdLocked()
+            session
+        }
+        live?.release()
+    }
+
+    /**
+     * The slot's `Test` evictor: [release], except that a failure to free is swallowed, so it can
+     * never fail the normal transcription that triggered the eviction. The model may then still be
+     * loaded; [warmModel] was already forgotten, and lock, trim and Off still release it.
+     */
+    suspend fun evict() {
+        try {
+            release()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+        }
     }
 
     /** [release] for callers that cannot suspend (memory trim, app lock), after any decode in progress. */
     fun releaseInBackground() {
-        scope.launch { releaseAfterDecode(synchronized(lock) { current }) }
+        scope.launch { releaseAfterDecode() }
     }
 
     /**
-     * Releases [engine] inside the slot when there is one, so it waits for a decode in progress.
-     * Never call this from inside a slot block: the slot is not re-entrant.
+     * [release] inside the slot when there is one, so it waits for a decode in progress. It frees
+     * the session's engine at the moment it runs. Never call this from inside a slot block: the
+     * slot is not re-entrant.
      */
-    private suspend fun releaseAfterDecode(engine: TranscriptionEngine?) {
-        if (engine == null) return
-        if (slot == null) engine.release() else slot.run(SlotOwner.Test) { engine.release() }
+    private suspend fun releaseAfterDecode() {
+        if (synchronized(lock) { session } == null) return
+        if (slot == null) release() else slot.run(SlotOwner.Test) { release() }
+    }
+
+    private fun markColdLocked() {
+        warmModel = null
+        releases += 1
     }
 
     private fun clearLocked() {
@@ -192,14 +229,24 @@ class TestTranscription(
                 write(messageId, me, TestTranscriptState.Failed(NOT_DOWNLOADED))
                 return
             }
+            // A per-run peak where the kernel allows it. A run started while another is in progress
+            // lowers that run's figure too.
+            resetPeakMemory()
             val pcm = decode(audio)
             val live = swapTo(engine)
-            if (!live.isPrepared) write(messageId, me, TestTranscriptState.LoadingModel)
+            val releasesAtStart = synchronized(lock) {
+                if (warmModel != model) write(messageId, me, TestTranscriptState.LoadingModel)
+                releases
+            }
             live.prepare(model)
+            synchronized(lock) { if (releases == releasesAtStart) warmModel = model }
             write(messageId, me, TestTranscriptState.Transcribing)
-            val started = clock()
-            val output = live.transcribe(pcm, TranscriptionRequest.voiceNote(language = pinnedLanguage()))
-            val seconds = (clock() - started) / NANOS_PER_SECOND
+            // The engine's own transcribe only: not the slot or queue wait, nor a reload by the session.
+            val span = DecodeSpan()
+            val output = withContext(span) {
+                live.transcribe(pcm, TranscriptionRequest.voiceNote(language = pinnedLanguage()))
+            }
+            val seconds = (span.nanos ?: error("untimed engine")) / NANOS_PER_SECOND
             val text = clean(output.text)
             write(
                 messageId, me,
@@ -226,7 +273,7 @@ class TestTranscription(
             // A load that ran out of memory must not leave the half-loaded model behind.
             if (e is Error) {
                 try {
-                    releaseAfterDecode(synchronized(lock) { current })
+                    releaseAfterDecode()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Throwable) {
@@ -257,7 +304,8 @@ class TestTranscription(
             }
         }
         if (previous != null && previous !== engine) {
-            releaseAfterDecode(previous)
+            // Frees the session's engine, which is still [previous] here.
+            releaseAfterDecode()
             live.use(engine)
             synchronized(lock) { current = engine }
         }
@@ -273,6 +321,8 @@ class TestTranscription(
         const val NO_SPEECH = "No speech found"
         const val NOT_DOWNLOADED = "This test model is not downloaded."
         const val GENERIC_FAILURE = "The test model could not transcribe this note."
+        /** The Qwen engine's sentence for installed files it could not load; the same text as iOS. */
+        const val COULD_NOT_LOAD = "The test model could not be loaded on this phone."
         private const val SAMPLE_RATE = 16_000.0
         private const val NANOS_PER_SECOND = 1_000_000_000.0
     }

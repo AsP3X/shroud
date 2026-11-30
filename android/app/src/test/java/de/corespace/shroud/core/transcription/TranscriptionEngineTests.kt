@@ -46,6 +46,19 @@ class TranscriptionEngineTests {
     }
 
     @Test
+    fun releaseMakesTheNextPrepareLoadAgainAndKeepsTheReadyMarker() = runTest {
+        val fake = FakeEngine()
+        val session = TranscriptionSession(fake, FakeSharedPreferences(), StorageSeal())
+        session.prepare(TranscriptionModelId.Small)
+        session.selectModel(TranscriptionModelId.Small)
+        session.release()
+        // "Downloaded before" still holds, so Settings › Transcription shows the model as installed.
+        assertTrue(session.isPrepared)
+        session.prepare(TranscriptionModelId.Small)
+        assertEquals(2, fake.prepareCalls)
+    }
+
+    @Test
     fun concurrentPreparesShareOneDownload() = runTest {
         val engine = SlowEngine()
         val session = TranscriptionSession(engine, FakeSharedPreferences(), StorageSeal())

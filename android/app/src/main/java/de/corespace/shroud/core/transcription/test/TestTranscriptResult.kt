@@ -7,8 +7,12 @@ import java.util.Locale
  * beside the normal transcript and never stored or sent.
  *
  * [peakMemoryBytes] is the process's high-water mark of resident memory (`VmHWM`) when the run
- * ended. It is a process-lifetime peak that never goes down between runs, and it counts the whole
- * app, not only the test model; label it as such.
+ * ended. Each run first lowers that mark to the resident memory of the moment (`5` written to
+ * `/proc/self/clear_refs`), so it is a per-run peak covering the audio decode, any model load and
+ * the transcription, like the iOS figure. Two exceptions: when the kernel refuses the reset (it
+ * fails silently to the panel) the figure is the process-lifetime peak, and a run started while
+ * another is in progress lowers the other run's figure too. It counts the whole app, not only the
+ * test model; label it as such.
  */
 data class TestTranscriptResult(
     val modelName: String,
@@ -17,9 +21,12 @@ data class TestTranscriptResult(
     val language: String?,
     val audioSeconds: Double,
     /**
-     * Seconds the model took to decode, excluding the model load and the audio decode to PCM. In
-     * the rare case the normal path evicts the test model between the load and the decode, it
-     * includes a reload.
+     * Seconds the test engine spent in its own `transcribe` ([TimedEngine]): segmenting and decoding
+     * 16 kHz PCM. It excludes the audio decode to PCM, the model load (the coordinator prepares again
+     * after every release it makes, and the session reloads through `prepare` after an eviction),
+     * and any wait for the model slot or the session's queue. It still includes a reload the engine
+     * makes inside `transcribe` when its model was freed without the session knowing, for example by
+     * the Whisper test engine's own lock listener between prepare and transcribe.
      */
     val decodeSeconds: Double,
     val peakMemoryBytes: Long,

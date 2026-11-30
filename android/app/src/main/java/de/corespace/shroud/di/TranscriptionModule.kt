@@ -186,11 +186,15 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
             clean = VoiceTranscript::cleaned,
             pinnedLanguage = language::pinnedLanguage,
             peakMemoryBytes = ProcessMemory::peakRssBytes,
+            // Its false (refused by the kernel) leaves a process-lifetime peak; the result's KDoc says so.
+            resetPeakMemory = { ProcessMemory.resetPeak() },
             clock = System::nanoTime,
             scope = testScope,
             slot = slot,
         )
-        slot?.register(SlotOwner.Test) { coordinator.release() }
+        // `evict`, not `release`: a failure to free the test model must not fail the normal
+        // transcription whose turn triggered the eviction.
+        slot?.register(SlotOwner.Test) { coordinator.evict() }
         (container.appContext as? ShroudApplication)?.addOnTrimMemoryListener { level ->
             if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) coordinator.releaseInBackground()
         }
