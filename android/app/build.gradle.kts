@@ -226,6 +226,9 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.unifiedpush.embedded.fcm)
 
+    // Debug builds only: the Qwen3-ASR test engine (src/debug). Release code never references it.
+    debugImplementation(libs.sherpa.onnx)
+
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)

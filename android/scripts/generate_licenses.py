@@ -276,6 +276,44 @@ EXTRA = [
         "kind": "Model",
         "artifacts": ["Downloaded on first use from huggingface.co/ggerganov/whisper.cpp; not in the APK"],
     },
+    # Debug builds only (the Qwen3-ASR test engine): a debugImplementation dependency the release
+    # classpath this script reads does not see, and the models it downloads.
+    {
+        "id": "sherpa-onnx",
+        "name": "sherpa-onnx",
+        "version": "2.0.3",
+        "license": "Apache-2.0",
+        "text": "sherpa-onnx-LICENSE.txt",
+        "kind": "Native code",
+        "artifacts": ["libsherpa-onnx-jni.so (com.k2fsa.sherpa:sherpa-onnx:2.0.3, android/vendor/sherpa-onnx); debug builds only"],
+    },
+    {
+        "id": "onnxruntime",
+        "name": "ONNX Runtime",
+        "version": "1.28.2",
+        "license": "MIT",
+        "text": "ONNXRuntime-LICENSE.txt",
+        "kind": "Native code",
+        "artifacts": ["libonnxruntime.so (com.k2fsa.sherpa:sherpa-onnx:2.0.3); debug builds only"],
+    },
+    {
+        "id": "qwen3-asr-models",
+        "name": "Qwen3-ASR models",
+        "version": "0.6B / 1.7B, int8",
+        "license": "Apache-2.0",
+        "text": "Qwen3-ASR-LICENSE.txt",
+        "kind": "Model",
+        "artifacts": ["Debug builds only: downloaded by the test engine from huggingface.co; not in the APK"],
+    },
+    {
+        "id": "silero-vad",
+        "name": "Silero VAD",
+        "version": "v4",
+        "license": "MIT",
+        "text": "Silero-VAD-LICENSE.txt",
+        "kind": "Model",
+        "artifacts": ["Debug builds only: downloaded by the test engine from huggingface.co/csukuangfj/vad; not in the APK"],
+    },
 ]
 
 LINE = re.compile(r"^[| ]*[+\\]--- (?P<coord>[^ ]+)(?: -> (?P<resolved>[^ ]+))?(?P<rest>.*)$")

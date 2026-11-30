@@ -32,6 +32,8 @@ webrtc = "150.7871.01"
 coreTelecom = "1.0.1"
 work = "2.12.0"
 unifiedpushEmbeddedFcm = "3.1.0"
+# Debug builds only: the Qwen3-ASR test engine. Vendored in vendor/sherpa-onnx (see VENDORED.md).
+sherpaOnnx = "2.0.3"
 junit = "4.13.2"
 icu4j = "78.3"
 turbine = "1.2.1"
@@ -104,6 +106,9 @@ androidx-work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version
 # Delivery: UnifiedPush's embedded FCM distributor. No Play Services SDK; degoogled phones
 # never register it because Play Services is absent.
 unifiedpush-embedded-fcm = { module = "org.unifiedpush.android:embedded-fcm-distributor", version.ref = "unifiedpushEmbeddedFcm" }
+# Debug builds only: sherpa-onnx with ONNX Runtime for the Qwen3-ASR test engine, from the
+# file repository vendor/sherpa-onnx (arm64-v8a and x86_64 only; see its VENDORED.md).
+sherpa-onnx = { module = "com.k2fsa.sherpa:sherpa-onnx", version.ref = "sherpaOnnx" }
 
 junit = { module = "junit:junit", version.ref = "junit" }
 icu4j = { module = "com.ibm.icu:icu4j", version.ref = "icu4j" }

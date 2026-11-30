@@ -26,4 +26,5 @@
 *.aiff binary
 *.zip binary
 *.jar binary
+*.aar binary
 *.onnx binary
