@@ -7,7 +7,8 @@ import Testing
 /// The test-transcription coordinator against fake engines: Android's `TestTranscriptionTest`
 /// translated one to one, plus the iOS memory-warning entry point. Nothing here touches a store,
 /// sharing or the language history. Ordering is driven by gates, the slot's waiter count and the
-/// coordinator's own `waitUntilIdle`, never by sleeps.
+/// coordinator's own `waitUntilIdle`. The `until` helper pauses 1 ms between polls only to pace
+/// them; no assertion depends on that pause.
 @MainActor
 struct TestTranscriptionTests {
     // MARK: Results
@@ -49,17 +50,58 @@ struct TestTranscriptionTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func anEngineErrorShowsItsOwnSentenceAndOtherErrorsAGenericOne() async {
+    func anEngineErrorWithAFixedSentenceShowsItAndOtherErrorsAGenericOne() async {
         let rig = await Rig.make()
         rig.test.select(.qwen3_0_6b)
-        rig.qwen.set { $0.failure = TranscriptionEngineError.failed("It broke.") }
+        rig.qwen.set { $0.failure = TranscriptionEngineError.unavailable }
         rig.test.run(messageID: "m1", audioData: Data(count: 10))
         await rig.test.waitUntilIdle()
-        #expect(rig.test.states["m1"] == .failed("It broke."))
+        #expect(rig.test.states["m1"] == .failed("On-device transcription is not available on this device."))
         rig.qwen.set { $0.failure = FakeError.carrying("/data/secret/path hello") }
         rig.test.run(messageID: "m2", audioData: Data(count: 10))
         await rig.test.waitUntilIdle()
         #expect(rig.test.states["m2"] == .failed("The test model could not transcribe this note."))
+    }
+
+    /// Raw engine text (WhisperKit and CoreML descriptions can carry file paths) never reaches state.
+    @Test(.timeLimit(.minutes(1)))
+    func rawFailedTextOnTheWhisperFamilyBecomesTheGenericSentence() async {
+        let rig = await Rig.make()
+        rig.test.select(.base)
+        rig.whisper.set { $0.failure = TranscriptionEngineError.failed("/var/x hello") }
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states["m1"] == .failed(TestTranscription.genericFailure))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func rawFailedTextOnTheQwenFamilyBecomesTheGenericSentence() async {
+        let rig = await Rig.make()
+        rig.test.select(.qwen3_0_6b)
+        rig.qwen.set { $0.failure = TranscriptionEngineError.failed("/var/x hello") }
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states["m1"] == .failed(TestTranscription.genericFailure))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aModelUnavailableErrorSaysTheTestModelIsNotDownloaded() async {
+        let rig = await Rig.make()
+        rig.test.select(.qwen3_0_6b)
+        rig.qwen.set { $0.failure = TranscriptionEngineError.modelUnavailable }
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states["m1"] == .failed("This test model is not downloaded."))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theQwenEnginesFixedSentencePassesThroughUnchanged() async {
+        let rig = await Rig.make()
+        rig.test.select(.qwen3_0_6b)
+        rig.qwen.set { $0.failure = TranscriptionEngineError.failed(SherpaQwenEngine.failedMessage) }
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states["m1"] == .failed(SherpaQwenEngine.failedMessage))
     }
 
     // MARK: Isolation
@@ -350,6 +392,9 @@ struct TestTranscriptionTests {
         #expect(rig.test.states.isEmpty)
     }
 
+    /// The stale run's late `done` would land after the new run's last write: the new run sits in
+    /// `.transcribing` (queued behind the stale one in the slot) while the stale one is released.
+    /// Without the token check in `write` the state would be `.done`, so this fails under that mutation.
     @Test(.timeLimit(.minutes(1)))
     func aStaleJobsLateWriteDoesNotOverwriteTheNewRun() async throws {
         let rig = await Rig.make()
@@ -363,9 +408,12 @@ struct TestTranscriptionTests {
         }
         rig.test.run(messageID: "m1", audioData: Data(count: 10))
         await until { rig.decodes == 2 }
+        #expect(rig.test.states["m1"] == .transcribing)
         first.open()
-        await until { rig.events.all.contains("sherpa-qwen3 transcribe end") }
+        // The new run reaches the engine only after the stale one has left the slot, which is after
+        // the stale one's write attempt.
         await until { rig.events.count("sherpa-qwen3 transcribe") == 2 }
+        #expect(rig.test.states["m1"] == .transcribing)
         #expect(rig.done("m1") == nil)
         rig.qwen.set { $0.text = "fresh" }
         second.open()
@@ -509,8 +557,10 @@ struct TestTranscriptionTests {
         #expect(rig.normalEvictions.all == ["normal"])
     }
 
+    /// A decode failure happens before the test path loads anything, so it frees nothing: the
+    /// parked decode of another run is untouched and the engine is never unloaded.
     @Test(.timeLimit(.minutes(1)))
-    func aFailureElsewhereDoesNotReleaseTheEngineUnderARunningDecode() async {
+    func aDecodeFailureElsewhereDoesNotReleaseTheEngineUnderARunningDecode() async {
         let rig = await Rig.make()
         let gate = await parkedRun(rig, "b")
         rig.test.run(messageID: "a", audioData: Data(count: Rig.failingAudio))
@@ -518,15 +568,63 @@ struct TestTranscriptionTests {
             if case .failed = rig.test.states["a"] { return true }
             return false
         }
-        await until { await rig.slot.waitingCount == 1 }
-        #expect(!rig.events.all.contains("sherpa-qwen3 unload"))
+        #expect(rig.test.states["a"] == .failed(TestTranscription.genericFailure))
         gate.open()
         await rig.test.waitUntilIdle()
-        let events = rig.events.all
-        let end = events.firstIndex(of: "sherpa-qwen3 transcribe end")
-        let unload = events.firstIndex(of: "sherpa-qwen3 unload")
-        #expect(end != nil && unload != nil && unload! > end!)
+        #expect(!rig.events.all.contains("sherpa-qwen3 unload"))
         #expect(rig.done("b") != nil)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aFailingDecodeUnloadsNothingAndDoesNotEvictTheNormalModel() async throws {
+        let rig = await Rig.make()
+        try await rig.slot.run(.normal) {}
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "m1", audioData: Data(count: Rig.failingAudio))
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states["m1"] == .failed(TestTranscription.genericFailure))
+        #expect(rig.qwen.unloads == 0)
+        #expect(rig.normalEvictions.all.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aFailingTranscribeStillUnloadsOnce() async {
+        let rig = await Rig.make()
+        rig.qwen.set { $0.failure = FakeError.carrying("oom /data/x") }
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states["m1"] == .failed(TestTranscription.genericFailure))
+        #expect(rig.qwen.unloads == 1)
+    }
+
+    /// The normal path evicted the test model, so the coordinator is cold: locking or a memory
+    /// warning has nothing to free and must not take the slot back from the normal model.
+    @Test(.timeLimit(.minutes(1)))
+    func lockingAfterTheNormalPathEvictedTheTestModelEvictsNothing() async throws {
+        let rig = await Rig.make()
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        try await rig.slot.run(.normal) {}
+        #expect(rig.qwen.unloads == 1)
+        rig.test.onAppLocked()
+        rig.test.onMemoryWarning()
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states.isEmpty)
+        #expect(rig.qwen.unloads == 1)
+        #expect(rig.normalEvictions.all.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func lockingWithNothingEverLoadedEvictsNothing() async throws {
+        let rig = await Rig.make()
+        try await rig.slot.run(.normal) {}
+        rig.test.select(.qwen3_0_6b)
+        rig.test.onAppLocked()
+        await rig.test.waitUntilIdle()
+        #expect(rig.normalEvictions.all.isEmpty)
+        #expect(rig.qwen.unloads == 0)
     }
 
     @Test(.timeLimit(.minutes(1)))

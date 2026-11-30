@@ -8,8 +8,10 @@ import UIKit
 /// It is handed only what it needs: a session factory, the two engines, a PCM decoder and a few
 /// readers. It has no message store, no way to share or send a transcript and no per-chat language
 /// history, so a test result cannot reach any of them. It keeps no file and writes no log;
-/// failures reach `states` as fixed sentences (or a `TranscriptionEngineError`'s own user
-/// sentence), never as an error's raw description.
+/// failures reach `states` only as one of a few fixed sentences chosen by `sentence(for:)`. An
+/// engine error's own text is shown only for the cases whose text is fixed (`.unavailable`, and the
+/// Qwen engine's own `.failed` sentence); any other `.failed(_)` text (WhisperKit and CoreML
+/// descriptions can carry model file paths) and every other error becomes `genericFailure`.
 ///
 /// The chosen model is kept in `defaults` under `modelKey`; a missing or unknown value is Off (nil).
 /// Each engine family gets its own `.test` session in the model slot shared with normal
@@ -84,6 +86,9 @@ final class TestTranscription {
     /// The model a test session holds in memory as far as this coordinator knows; picks the first
     /// state of a run. Conservative: nil whenever an unload may have freed it.
     @ObservationIgnored private var warmModel: TranscriptionModelID?
+    /// How many runs are between starting `prepare` and the end of their engine work. While it is
+    /// above zero a model may be loaded (or loading) even though `warmModel` is nil.
+    @ObservationIgnored private var engineRuns = 0
     /// Bumped by every unload, so a load that raced an unload does not mark its model warm.
     @ObservationIgnored private var unloadGeneration = 0
     /// The unload of the previous family after a family switch; a run waits for it before loading.
@@ -99,7 +104,8 @@ final class TestTranscription {
     ///   - whisperTestEngine: The second Whisper instance. Called at most once.
     ///   - qwenInstalled: True when the Qwen model's files are on disk.
     ///   - whisperInstalled: True when the Whisper model was downloaded; checked first so a run
-    ///     never starts a download.
+    ///     never starts a download. That guarantee rests on the ready marker alone: the Whisper
+    ///     test engine's `prepare` would download if the marker were stale (files gone, marker kept).
     ///   - decode: Mono PCM of the voice note's container, decoded in memory.
     ///   - clean: The cleaning the normal transcript gets.
     ///   - pinnedLanguage: The global language pin, or nil on Automatic.
@@ -214,8 +220,13 @@ final class TestTranscription {
     // Human: The order matters for the numbers: the clock starts after `prepare` returns and stops
     // when `transcribe` returns, so neither the model load nor the audio decode counts. The peak
     // footprint is sampled on a timer for the whole run. Every write re-checks the run's token.
+    // The decode time is accurate only when nothing else is transcribing: `session.transcribe` first
+    // waits for the model slot and the session's one-at-a-time queue, so a run started while another
+    // test run or a normal transcription is in flight includes that waiting, and it can also include
+    // a model reload after an eviction. Its RTF is then too high.
     // Agent: CALLS qwenInstalled/whisperInstalled, decode, session.prepare, session.transcribe;
-    // WRITES states via write(); on an unexpected error CALLS unloadInBackground after the slot block.
+    // WRITES states via write(); after an error from prepare or transcribe (never from decode)
+    // CALLS unloadInBackground after the slot block.
     private func execute(messageID: String, token: UUID, model: TranscriptionModelID, audio: Data) async {
         defer { finish(messageID: messageID, token: token) }
         await registerEvictor()
@@ -230,21 +241,29 @@ final class TestTranscription {
         }
         let sampler = startPeakSampler()
         defer { sampler.cancel() }
+        // True once the run may have loaded something; a decode failure leaves it false.
+        var engineTouched = false
+        defer { if engineTouched { engineRuns -= 1 } }
         do {
             let pcm = try await decode(audio)
             try Task.checkCancellation()
             await familyUnload?.value
             if warmModel != model { write(messageID, token, .loadingModel) }
             let generation = unloadGeneration
+            engineTouched = true
+            engineRuns += 1
             try await session.prepare(model: model)
             if unloadGeneration == generation { warmModel = model }
             write(messageID, token, .transcribing)
+            // The wait for the slot and the session queue is inside this span (see the Human note).
             let started = clock()
             let output = try await session.transcribe(
                 samples: pcm.samples,
                 sampleRate: pcm.sampleRate,
                 request: .voiceNote(language: pinnedLanguage())
             )
+            // Accurate only when nothing else is transcribing: this span includes the wait for the slot
+            // and the session queue, and any model reload after an eviction, so the RTF can be too high.
             let decodeSeconds = Self.seconds(clock() - started)
             sampler.cancel()
             let peak = max(await sampler.value, memoryFootprint())
@@ -267,9 +286,11 @@ final class TestTranscription {
             write(messageID, token, .failed(Self.sentence(for: error)))
         } catch {
             write(messageID, token, .failed(Self.genericFailure))
-            // A load or decode that failed this way must not leave a half-loaded model behind. This
-            // runs after the run's slot blocks have ended, and waits for any other decode.
-            await unloadInBackground([model.family]).value
+            // A load or transcribe that failed this way must not leave a half-loaded model behind.
+            // This runs after the run's slot blocks have ended, and waits for any other decode. A
+            // failed decode loaded nothing, so it frees nothing (and must not take the slot, which
+            // would evict the normal model for no reason).
+            if engineTouched { await unloadInBackground([model.family]).value }
         }
     }
 
@@ -319,8 +340,14 @@ final class TestTranscription {
     private func unloadInBackground(_ families: [TranscriptionModelFamily]?) -> Task<Void, Never> {
         let targets = families.map { $0.compactMap { sessions[$0] } } ?? Array(sessions.values)
         let slot = slot
+        // Human: Taking the slot as `.test` evicts the normal model, so do it only when a test model
+        // may be loaded: one is warm, or a run is between starting `prepare` and ending. The slot's
+        // own `.test` evictor (`release`) clears `warmModel`, so after the normal path evicted the
+        // test model nothing is left to free.
+        // Agent: READS warmModel, engineRuns; skips the slot-routed unload when both say cold.
+        let mayHoldModel = warmModel != nil || engineRuns > 0
         return track(UUID()) { [weak self] in
-            guard !targets.isEmpty else { return }
+            guard !targets.isEmpty, mayHoldModel else { return }
             _ = try? await slot.run(.test) {
                 for session in targets {
                     await session.unload()
@@ -374,10 +401,21 @@ final class TestTranscription {
         model.family == .whisper ? "Whisper \(model.displayName)" : model.displayName
     }
 
-    /// The engine error's own user sentence, or the generic one when it has none.
-    private static func sentence(for error: TranscriptionEngineError) -> String {
-        guard let sentence = error.errorDescription, !sentence.isEmpty else { return genericFailure }
-        return sentence
+    /// The fixed sentence a test run shows for an engine error. The switch is exhaustive on purpose,
+    /// with no `default`: a new `TranscriptionEngineError` case does not compile until someone
+    /// decides its sentence, so no future raw text can slip into `states`.
+    static func sentence(for error: TranscriptionEngineError) -> String {
+        switch error {
+        case .unavailable:
+            // Fixed text in `TranscriptionEngineError`.
+            error.errorDescription ?? genericFailure
+        case .modelUnavailable:
+            // The normal sentence says to check the connection; a test model never downloads on demand.
+            notDownloaded
+        case let .failed(text):
+            // Only the Qwen engine's own constant is safe; any other text may carry a path or content.
+            text == SherpaQwenEngine.failedMessage ? text : genericFailure
+        }
     }
 
     // MARK: App wiring
