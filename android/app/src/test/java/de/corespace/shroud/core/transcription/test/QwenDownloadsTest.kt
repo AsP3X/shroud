@@ -16,6 +16,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -178,6 +180,33 @@ class QwenDownloadsTest {
         assertNull(cancelled.downloading)
         assertEquals(QwenDownloads.CANCELLED, cancelled.failure)
         assertTrue(events.none { it == "installed" })
+    }
+
+    @Test
+    fun aCancelBeforeTheDownloadFirstRunsStillSaysSoAndFreesTheRow() {
+        // A dispatcher that is never advanced before the cancel: the job is started but its body has
+        // not run, so only its completion can write the end state.
+        val scheduler = TestCoroutineScheduler()
+        val testScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
+        var installs = 0
+        val d = QwenDownloads({ _, _ -> installs++ }, {}, testScope, selection = { null }, isInstalled = { true })
+
+        d.start(TranscriptionModelId.Qwen3_0_6B) { events += "installed" }
+        assertEquals(TranscriptionModelId.Qwen3_0_6B, d.state.value.downloading)
+        d.cancel()
+        scheduler.advanceUntilIdle()
+
+        val state = d.state.value
+        assertNull("the row is not stuck on Downloading", state.downloading)
+        assertEquals(TranscriptionModelId.Qwen3_0_6B, state.failedModel)
+        assertEquals(QwenDownloads.CANCELLED, state.failure)
+        assertEquals(0, installs)
+        // The row can be tapped again: a new start runs.
+        d.start(TranscriptionModelId.Qwen3_0_6B) { events += "installed" }
+        scheduler.advanceUntilIdle()
+        assertEquals(1, installs)
+        assertEquals(QwenDownloadState(), d.state.value)
+        testScope.cancel()
     }
 
     @Test

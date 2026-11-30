@@ -77,7 +77,7 @@ class QwenDownloads(
             _state.value = QwenDownloadState(downloading = model)
             val started = scope.launch(start = CoroutineStart.LAZY) { run(model, chosenAtStart, onInstalled) }
             job = started
-            started.invokeOnCompletion { synchronized(lock) { if (job === started) job = null } }
+            started.invokeOnCompletion { cause -> ended(started, model, cause) }
             started.start()
         }
     }
@@ -116,6 +116,21 @@ class QwenDownloads(
             throw cancelled
         } catch (e: Exception) {
             write(me, QwenDownloadState(failedModel = model, failure = downloadFailureSentence(e)))
+        }
+    }
+
+    /**
+     * The run [started] for [model] ended. A job cancelled before its first dispatch never runs its
+     * body, so [run]'s `catch` never wrote "cancelled"; while the state still shows this run as
+     * downloading, write it here, so every way a run ends leaves a terminal, tappable row.
+     */
+    private fun ended(started: Job, model: TranscriptionModelId, cause: Throwable?) {
+        synchronized(lock) {
+            if (job !== started) return
+            if (cause is CancellationException && _state.value.downloading == model) {
+                _state.value = QwenDownloadState(failedModel = model, failure = CANCELLED)
+            }
+            job = null
         }
     }
 
