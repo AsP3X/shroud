@@ -21,10 +21,29 @@ actor TranscriptionSession {
     /// Completes when the most recently queued transcription has finished.
     private var queueTail: Task<Void, Never>?
 
+#if DEBUG
+    /// Which side of the model slot this session is, and the slot it takes turns in. The debug test
+    /// engine's session is `.test`; everything else is `.normal`. Tests pass a slot of their own.
+    private let slotOwner: SlotOwner
+    private let slot: TranscriptionModelSlot
+
+    init(
+        engine: any TranscriptionEngine = WhisperKitEngine(),
+        modelKey: String = "transcription.model",
+        slotOwner: SlotOwner = .normal,
+        slot: TranscriptionModelSlot = .shared
+    ) {
+        self.engine = engine
+        self.modelDefaultsKey = modelKey
+        self.slotOwner = slotOwner
+        self.slot = slot
+    }
+#else
     init(engine: any TranscriptionEngine = WhisperKitEngine(), modelKey: String = "transcription.model") {
         self.engine = engine
         self.modelDefaultsKey = modelKey
     }
+#endif
 
     /// Replace the backend. The next `prepare` loads its model. Used by tests and, later, Settings.
     func use(_ engine: any TranscriptionEngine) {
@@ -74,6 +93,15 @@ actor TranscriptionSession {
         model: TranscriptionModelID? = nil,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async throws {
+        try await inSlot { try await self.prepareUnslotted(model: model, progress: progress) }
+    }
+
+    /// `prepare` without the slot. `transcribe` calls this from inside its own slot turn: the slot
+    /// is not re-entrant, so going through the public `prepare` there would wait on itself.
+    private func prepareUnslotted(
+        model: TranscriptionModelID?,
+        progress: (@Sendable (Double) -> Void)?
+    ) async throws {
         let target = model ?? selectedModel
         if loaded == target { return }
         if let preparing, preparing.model == target {
@@ -97,10 +125,12 @@ actor TranscriptionSession {
     }
 
     func transcribe(fileURL: URL, request: TranscriptionRequest) async throws -> TranscriptionOutput {
-        try await prepare()
-        let engine = self.engine
-        return try await oneAtATime {
-            try await engine.transcribe(fileURL: fileURL, request: request)
+        try await inSlot {
+            try await self.prepareUnslotted(model: nil, progress: nil)
+            let engine = await self.currentEngine()
+            return try await self.oneAtATime {
+                try await engine.transcribe(fileURL: fileURL, request: request)
+            }
         }
     }
 
@@ -109,15 +139,41 @@ actor TranscriptionSession {
         sampleRate: Double,
         request: TranscriptionRequest
     ) async throws -> TranscriptionOutput {
-        try await prepare()
-        let engine = self.engine
-        return try await oneAtATime {
-            try await engine.transcribe(samples: samples, sampleRate: sampleRate, request: request)
+        try await inSlot {
+            try await self.prepareUnslotted(model: nil, progress: nil)
+            let engine = await self.currentEngine()
+            return try await self.oneAtATime {
+                try await engine.transcribe(samples: samples, sampleRate: sampleRate, request: request)
+            }
         }
     }
 
     func detectLanguage(fileURL: URL) async -> String? {
         try? await transcribe(fileURL: fileURL, request: .detectLanguage()).language
+    }
+
+    /// The engine as of now. The slot bodies are not actor-isolated closures, so they read it here.
+    private func currentEngine() -> any TranscriptionEngine { engine }
+
+    /// Runs `body` as this session's turn in the model slot (debug builds), so this session never
+    /// loads or decodes while the other owner holds a model. Release builds have no slot and just
+    /// run `body`, which is exactly what the normal path did before.
+    ///
+    /// Human: the app-wide session registers `unload()` as the `.normal` evictor the first time it
+    /// takes a turn. The slot only calls an evictor between turns, while no `.normal` body runs, so
+    /// it never cuts a normal decode short, and it cannot deadlock: this actor is idle then (the
+    /// caller waits inside the slot, not in an actor method) and `unload()` touches no queue.
+    /// Agent: CALLS slot.registerIfAbsent(.normal, unload) once (the slot is an actor, so
+    /// first-come registration is race-free); CALLS slot.run(slotOwner, body). Not re-entrant.
+    private func inSlot<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
+#if DEBUG
+        if self === Self.shared {
+            await slot.registerIfAbsent(.normal) { await Self.shared.unload() }
+        }
+        return try await slot.run(slotOwner, body)
+#else
+        return try await body()
+#endif
     }
 
     /// Runs `work` after every transcription queued before it. Whisper keeps the whole model in
