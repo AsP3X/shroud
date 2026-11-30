@@ -192,6 +192,27 @@ struct QwenModelStoreTests {
         #expect(leftovers(in: fixture.directory).isEmpty)
     }
 
+    /// An install that starts already cancelled must return, not hang on a continuation nobody resumes.
+    @Test(.timeLimit(.minutes(1)))
+    func anInstallStartedAlreadyCancelledReturnsWithoutARequest() async throws {
+        let fixture = Fixture()
+        defer { fixture.cleanup() }
+        fixture.serve()
+        let store = fixture.store()
+        for _ in 0 ..< 250 {
+            let run = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try await store.install(.qwen3_0_6b)
+            }
+            await #expect(throws: (any Error).self) { try await run.value }
+        }
+        #expect(StubProtocol.requestCount(host: fixture.host) == 0)
+        #expect(await !store.isInstalled(.qwen3_0_6b))
+        let target = await store.directory(for: .qwen3_0_6b).appendingPathComponent("a.bin")
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+        #expect(leftovers(in: fixture.directory).isEmpty)
+    }
+
     @Test func aServerErrorIsReportedWithItsStatus() async throws {
         let fixture = Fixture()
         defer { fixture.cleanup() }

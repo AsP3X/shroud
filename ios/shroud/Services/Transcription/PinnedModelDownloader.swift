@@ -60,6 +60,8 @@ nonisolated struct PinnedModelDownloader: Sendable {
         file: PinnedFile,
         onBytes: @escaping @Sendable (Int64) -> Void
     ) async throws {
+        // A cancelled caller makes no request and leaves nothing behind.
+        try Task.checkCancellation()
         let files = FileManager.default
         let folder = target.deletingLastPathComponent()
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -76,6 +78,8 @@ nonisolated struct PinnedModelDownloader: Sendable {
         defer { if !finished { try? files.removeItem(at: part) } }
 
         let sink = ChunkSink(handle: try FileHandle(forWritingTo: part), file: file, onBytes: onBytes)
+        // Declared after the `.part` cleanup above, so it runs first: the handle is closed on every path.
+        defer { sink.close() }
         let task = session.dataTask(with: URLRequest(url: url))
         task.delegate = sink
         try await withTaskCancellationHandler {
@@ -104,18 +108,28 @@ nonisolated struct PinnedModelDownloader: Sendable {
 /// Receives one download's chunks: checks the response, hashes and writes each chunk, stops early
 /// on a bad status or a body longer than the pinned size.
 ///
-/// Human: URLSession calls these methods one at a time on its delegate queue, so the state needs
-/// no lock; `start` runs before the task resumes and the continuation is resumed exactly once, from
-/// `didCompleteWithError`.
-/// Agent: WRITES the .part handle; CALLS onBytes per chunk; RETURNS failure via the continuation.
+/// Human: URLSession calls the delegate methods one at a time on its delegate queue, so the chunk
+/// state (hasher, byte count, failure) is only touched there, and is read by `fetch` only after the
+/// continuation resumed. The hand-off between `fetch` (`start`) and the delegate queue
+/// (`didCompleteWithError`) happens on two threads in either order, so `continuation` and
+/// `completion` sit behind `lock`; whichever of the two arrives second resumes the continuation, and
+/// exactly once. That is what makes `@unchecked Sendable` true.
+/// Agent: WRITES the .part handle; CALLS onBytes per chunk; RETURNS the outcome via the continuation;
+/// `lock` guards continuation + completion only.
 private final class ChunkSink: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let handle: FileHandle
     private let file: PinnedFile
     private let onBytes: @Sendable (Int64) -> Void
+    // Delegate-queue only.
     private var hasher = SHA256()
-    private var continuation: CheckedContinuation<Void, Error>?
     private var failure: Error?
     private(set) var received: Int64 = 0
+    private var closed = false
+
+    // Guarded by `lock`.
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var completion: Result<Void, Error>?
 
     init(handle: FileHandle, file: PinnedFile, onBytes: @escaping @Sendable (Int64) -> Void) {
         self.handle = handle
@@ -123,15 +137,33 @@ private final class ChunkSink: NSObject, URLSessionDataDelegate, @unchecked Send
         self.onBytes = onBytes
     }
 
+    /// Stores the continuation, or resumes it at once when the task already finished (a task
+    /// cancelled before it ever ran completes before this is called).
     func start(task: URLSessionTask, continuation: CheckedContinuation<Void, Error>) {
+        lock.lock()
+        if let completion {
+            lock.unlock()
+            continuation.resume(with: completion)
+            return
+        }
         self.continuation = continuation
+        lock.unlock()
         task.resume()
     }
 
-    /// Closes the file and returns the hex SHA-256 of everything received.
+    /// Closes the file (once) and returns the hex SHA-256 of everything received.
     func finish() -> String {
-        try? handle.close()
+        close()
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Closes the `.part` handle explicitly; safe to call repeatedly.
+    func close() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return }
+        closed = true
+        try? handle.close()
     }
 
     func urlSession(
@@ -174,13 +206,20 @@ private final class ChunkSink: NSObject, URLSessionDataDelegate, @unchecked Send
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let outcome: Result<Void, Error>
         if let failure {
-            continuation?.resume(throwing: failure)
+            outcome = .failure(failure)
         } else if let error {
-            continuation?.resume(throwing: error)
+            outcome = .failure(error)
         } else {
-            continuation?.resume()
+            outcome = .success(())
         }
+        lock.lock()
+        let waiting = continuation
         continuation = nil
+        // Kept when nobody waits yet, so `start` resumes at once.
+        if waiting == nil { completion = outcome }
+        lock.unlock()
+        waiting?.resume(with: outcome)
     }
 }
