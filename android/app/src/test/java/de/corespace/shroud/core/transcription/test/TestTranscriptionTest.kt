@@ -41,8 +41,12 @@ class TestTranscriptionTest {
         /** When true the gate wait ignores cancellation, so the job resumes after a cancel and tries to write. */
         var ignoreCancel = false
 
+        /** Parks [prepare] the same way, so a run can be caught while loading a cold model. */
+        var prepareGate: CompletableDeferred<Unit>? = null
+
         override suspend fun prepare(model: TranscriptionModelId, progress: ((Double) -> Unit)?) {
             events += "$id prepare ${model.raw}"
+            prepareGate?.let { withContext(NonCancellable) { it.await() } }
             clock.now += prepareNanos
         }
 
@@ -50,14 +54,20 @@ class TestTranscriptionTest {
             events += "$id transcribe"
             lastRequest = request
             gate?.let { if (ignoreCancel) withContext(NonCancellable) { it.await() } else it.await() }
+            events += "$id transcribe end"
             failure?.let { throw it }
             clock.now += transcribeNanos
             return TranscriptionOutput(text, language, 0.0, null)
         }
 
         override suspend fun release() {
+            events += "$id release"
             releases += 1
         }
+    }
+
+    private companion object {
+        const val FAILING_AUDIO = 99
     }
 
     private class Clock { var now = 0L }
@@ -86,6 +96,7 @@ class TestTranscriptionTest {
             qwenInstalled = { qwenInstalled },
             whisperInstalled = { whisperInstalled },
             decode = { bytes ->
+                if (bytes.size == FAILING_AUDIO) throw OutOfMemoryError("decode")
                 decodes += 1
                 clock.now += decodeNanos
                 events += "decode"
@@ -96,6 +107,7 @@ class TestTranscriptionTest {
             peakMemoryBytes = { 777L },
             clock = { clock.now },
             scope = scope,
+            slot = slot,
         )
 
         init {
@@ -163,7 +175,7 @@ class TestTranscriptionTest {
         rig.test.run("m1", ByteArray(10))
         runCurrent()
         assertEquals(
-            listOf("decode", "sherpa-qwen3 prepare qwen3-0.6b", "sherpa-qwen3 transcribe"),
+            listOf("decode", "sherpa-qwen3 prepare qwen3-0.6b", "sherpa-qwen3 transcribe", "sherpa-qwen3 transcribe end"),
             rig.events,
         )
         assertEquals(1, rig.decodes)
@@ -455,5 +467,92 @@ class TestTranscriptionTest {
         rig.test.run("a", ByteArray(10))
         runCurrent()
         assertEquals(listOf("normal"), rig.normalEvictions)
+    }
+
+    /** Parks a run in `prepare` of a cold model, past the point where cancellation can reach it. */
+    private suspend fun TestScope.parkedLoad(rig: Rig, id: String = "m1"): CompletableDeferred<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        rig.qwen.prepareGate = gate
+        rig.test.select(TranscriptionModelId.Qwen3_0_6B)
+        rig.test.run(id, ByteArray(10))
+        runCurrent()
+        assertEquals(TestTranscriptState.LoadingModel, rig.test.states.value[id])
+        assertTrue(rig.events.contains("sherpa-qwen3 prepare qwen3-0.6b"))
+        return gate
+    }
+
+    @Test
+    fun aRunParkedInLoadingLeavesNoStateAfterCancel() = runTest {
+        val rig = Rig(this)
+        val gate = parkedLoad(rig)
+        rig.test.cancel("m1")
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(rig.test.states.value.isEmpty())
+    }
+
+    @Test
+    fun aRunParkedInLoadingLeavesNoStateAfterClear() = runTest {
+        val rig = Rig(this)
+        val gate = parkedLoad(rig)
+        rig.test.clear()
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(rig.test.states.value.isEmpty())
+    }
+
+    @Test
+    fun aRunParkedInLoadingLeavesNoStateAfterSelectingOff() = runTest {
+        val rig = Rig(this)
+        val gate = parkedLoad(rig)
+        rig.test.select(null)
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(rig.test.states.value.isEmpty())
+    }
+
+    @Test
+    fun aStaleJobFinishingItsLoadDoesNotOverwriteTheNewRun() = runTest {
+        val rig = Rig(this)
+        val first = parkedLoad(rig)
+        rig.test.cancel("m1")
+        // The new run ends at once, without touching the engine.
+        rig.qwenInstalled = false
+        rig.test.run("m1", ByteArray(10))
+        runCurrent()
+        val failed = TestTranscriptState.Failed("This test model is not downloaded.")
+        assertEquals(failed, rig.test.states.value["m1"])
+        first.complete(Unit)
+        runCurrent()
+        // The first job's late Transcribing must not replace the new run's result.
+        assertEquals(failed, rig.test.states.value["m1"])
+    }
+
+    @Test
+    fun aFailureElsewhereDoesNotReleaseTheEngineUnderARunningDecode() = runTest {
+        val rig = Rig(this)
+        val gate = parkedRun(rig, "b")
+        rig.test.run("a", ByteArray(FAILING_AUDIO))
+        runCurrent()
+        assertTrue(rig.test.states.value["a"] is TestTranscriptState.Failed)
+        assertFalse(rig.events.contains("sherpa-qwen3 release"))
+        gate.complete(Unit)
+        runCurrent()
+        val end = rig.events.indexOf("sherpa-qwen3 transcribe end")
+        val release = rig.events.indexOf("sherpa-qwen3 release")
+        assertTrue(end >= 0 && release > end)
+        assertTrue(rig.test.states.value["b"] is TestTranscriptState.Done)
+    }
+
+    @Test
+    fun selectingOffDoesNotReleaseTheEngineUnderARunningDecode() = runTest {
+        val rig = Rig(this)
+        val gate = parkedRun(rig, "b")
+        rig.test.select(null)
+        runCurrent()
+        assertFalse(rig.events.contains("sherpa-qwen3 release"))
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(rig.events.indexOf("sherpa-qwen3 release") > rig.events.indexOf("sherpa-qwen3 transcribe end"))
     }
 }

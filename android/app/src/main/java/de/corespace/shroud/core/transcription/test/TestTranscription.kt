@@ -7,6 +7,8 @@ import de.corespace.shroud.core.transcription.TranscriptionEngine
 import de.corespace.shroud.core.transcription.TranscriptionEngineError
 import de.corespace.shroud.core.transcription.TranscriptionModelFamily
 import de.corespace.shroud.core.transcription.TranscriptionModelId
+import de.corespace.shroud.core.transcription.TranscriptionModelSlot
+import de.corespace.shroud.core.transcription.SlotOwner
 import de.corespace.shroud.core.transcription.TranscriptionRequest
 import de.corespace.shroud.core.transcription.TranscriptionSession
 import de.corespace.shroud.core.transcription.family
@@ -62,6 +64,8 @@ class TestTranscription(
     /** Monotonic nanoseconds. */
     private val clock: () -> Long,
     private val scope: CoroutineScope,
+    /** The debug model slot shared with normal transcription, or null. Releases from a suspending context run inside it. */
+    private val slot: TranscriptionModelSlot? = null,
 ) {
     private val qwen by lazy(qwenEngine)
     private val whisper by lazy(whisperTestEngine)
@@ -141,14 +145,26 @@ class TestTranscription(
         releaseInBackground()
     }
 
-    /** Frees the test engine's model. The slot calls this when normal transcription needs the memory. */
+    /**
+     * Frees the test engine's model. This is the slot's own evictor, which already runs inside the
+     * slot; any other caller uses [releaseInBackground].
+     */
     suspend fun release() {
         synchronized(lock) { session }?.release()
     }
 
-    /** [release] for callers that cannot suspend (memory trim, app lock). */
+    /** [release] for callers that cannot suspend (memory trim, app lock), after any decode in progress. */
     fun releaseInBackground() {
-        scope.launch { release() }
+        scope.launch { releaseAfterDecode(synchronized(lock) { current }) }
+    }
+
+    /**
+     * Releases [engine] inside the slot when there is one, so it waits for a decode in progress.
+     * Never call this from inside a slot block: the slot is not re-entrant.
+     */
+    private suspend fun releaseAfterDecode(engine: TranscriptionEngine?) {
+        if (engine == null) return
+        if (slot == null) engine.release() else slot.run(SlotOwner.Test) { engine.release() }
     }
 
     private fun clearLocked() {
@@ -210,7 +226,9 @@ class TestTranscription(
             // A load that ran out of memory must not leave the half-loaded model behind.
             if (e is Error) {
                 try {
-                    release()
+                    releaseAfterDecode(synchronized(lock) { current })
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (_: Throwable) {
                 }
             }
@@ -227,24 +245,19 @@ class TestTranscription(
      * in memory. Serialised by [swap]; the suspending calls run outside [lock].
      */
     private suspend fun swapTo(engine: TranscriptionEngine): TranscriptionSession = swap.withLock {
-        var existing: TranscriptionSession? = null
-        var previous: TranscriptionEngine? = null
-        val created = synchronized(lock) {
-            existing = session
-            previous = current
+        val (live, previous) = synchronized(lock) {
+            val existing = session
             if (existing == null) {
-                newSession(engine).also {
-                    session = it
-                    current = engine
-                }
+                val created = newSession(engine)
+                session = created
+                current = engine
+                created to null
             } else {
-                null
+                existing to current
             }
         }
-        if (created != null) return@withLock created
-        val live = existing!!
-        if (previous !== engine) {
-            previous?.release()
+        if (previous != null && previous !== engine) {
+            releaseAfterDecode(previous)
             live.use(engine)
             synchronized(lock) { current = engine }
         }

@@ -172,6 +172,7 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
             peakMemoryBytes = ProcessMemory::peakRssBytes,
             clock = System::nanoTime,
             scope = testScope,
+            slot = slot,
         )
         slot?.register(SlotOwner.Test) { coordinator.release() }
         (container.appContext as? ShroudApplication)?.addOnTrimMemoryListener { level ->
