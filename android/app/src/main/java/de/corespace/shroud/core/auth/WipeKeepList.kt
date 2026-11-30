@@ -1,5 +1,6 @@
 package de.corespace.shroud.core.auth
 
+import de.corespace.shroud.BuildConfig
 import de.corespace.shroud.core.storage.PrefsFiles
 import de.corespace.shroud.core.transcription.QwenModelStore
 import java.io.File
@@ -76,8 +77,12 @@ class WipeKeepList {
         /**
          * The app's keep-list: the kept rows of 00-plan §1.5 and the platform state of settings-lock
          * §14.3.2 — none of it the account's (`DeviceDataWipe.swift:78-89, 226-237`).
+         *
+         * [keepsTestModels] (debug builds) also keeps the debug-only Qwen3-ASR test models. A release
+         * build has no screen to delete them, and debug and release share the application id, so
+         * there the wipe deletes that directory like any other data that is not listed here.
          */
-        fun forApp(locations: WipeLocations): WipeKeepList = WipeKeepList().apply {
+        fun forApp(locations: WipeLocations, keepsTestModels: Boolean = BuildConfig.DEBUG): WipeKeepList = WipeKeepList().apply {
             // The server this app talks to.
             keepPrefsKey(PrefsFiles.SERVER, SERVER_CONFIGURATION_KEY)
             keepPrefsKey(PrefsFiles.WIPE, DeviceDataWipe.PENDING_KEY)
@@ -87,7 +92,7 @@ class WipeKeepList {
             keepPrefsKey(PrefsFiles.VOICE, "transcription.model")
             keepPrefsKeyPrefix(PrefsFiles.VOICE, "transcription.", ".ready")
             keepPath(File(locations.noBackupDir, WHISPER_DIR))
-            keepPath(File(locations.noBackupDir, QwenModelStore.DIRECTORY))
+            if (keepsTestModels) keepPath(File(locations.noBackupDir, QwenModelStore.DIRECTORY))
             // Platform and library state that breaks if deleted under a running process: the code
             // cache, androidx.profileinstaller's markers, WorkManager's database and old preferences.
             keepPath(locations.codeCacheDir)

@@ -79,7 +79,7 @@ object QwenModelCatalog {
  * Qwen3-ASR weights on disk: `noBackupFilesDir/qwen3-asr/<model id>/<path>` and
  * `noBackupFilesDir/qwen3-asr/vad/silero_vad.onnx`, apart from `whisper/` because
  * [WhisperModelStore.pruneUnknownFiles] deletes anything it does not know. Public weights, so
- * **kept** across Log Out (the wipe keep list names [DIRECTORY]).
+ * **kept** across Log Out in debug builds (the wipe keep list names [DIRECTORY] there only).
  *
  * Every file goes through [PinnedFileDownloader]: resumed from its `.part`, size and SHA-256
  * checked, then renamed into place. [install] is safe to repeat after a failure or a cancellation;

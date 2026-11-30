@@ -117,6 +117,40 @@ class DeviceDataWipeTest {
     }
 
     @Test
+    fun theTestModelDirectoryIsKeptInDebugBuildsOnly() {
+        val debug = WipeFixture(temp.root, keepsTestModels = true)
+        val release = WipeFixture(temp.root, keepsTestModels = false)
+        val model = File(debug.locations.noBackupDir, "qwen3-asr/qwen3-0.6b/encoder.int8.onnx")
+        assertTrue(debug.keepList.keepsPath(model))
+        assertFalse(release.keepList.keepsPath(model))
+        // The Whisper weights are kept in both.
+        assertTrue(release.keepList.keepsPath(File(release.locations.noBackupDir, "whisper/ggml-base-q5_1.bin")))
+    }
+
+    @Test
+    fun aDebugWipeKeepsTheTestModelsAndAReleaseWipeDeletesThem() = runTest {
+        val model = "no_backup/qwen3-asr/qwen3-0.6b/encoder.int8.onnx"
+        val vad = "no_backup/qwen3-asr/vad/silero_vad.onnx"
+        val debug = WipeFixture(File(temp.root, "debug"), keepsTestModels = true)
+        debug.seedAccount()
+        debug.write(model)
+        debug.write(vad)
+        debug.wipe.wipeEverything()
+        assertTrue(debug.exists(model))
+        assertTrue(debug.exists(vad))
+        assertTrue(debug.wipe.leftovers().isEmpty())
+
+        val release = WipeFixture(File(temp.root, "release"), keepsTestModels = false)
+        release.seedAccount()
+        release.write(model)
+        release.write(vad)
+        release.wipe.wipeEverything()
+        assertFalse(release.exists("no_backup/qwen3-asr"))
+        assertTrue(release.exists("no_backup/whisper/ggml-base-q5_1.bin"))
+        assertTrue(release.wipe.leftovers().isEmpty())
+    }
+
+    @Test
     fun keepListIsNarrow() {
         val keep = WipeFixture(temp.root).keepList
         assertTrue(keep.keepsPrefsKey(PrefsFiles.SERVER, "shroud.server.configuration"))

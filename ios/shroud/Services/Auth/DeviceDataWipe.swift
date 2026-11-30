@@ -97,6 +97,16 @@ struct DeviceDataWipe {
     let defaultsDomain: String
     /// URLCache, cookies, delivered notifications, the badge and the pasteboard. Off in tests.
     let touchesSystemState: Bool
+    /// Keep the debug-only Qwen3-ASR test models (`Application Support/qwen3-asr`). True only in
+    /// Debug builds: a Release build has no screen to delete them, and both builds share the bundle
+    /// id, so there the wipe deletes that folder like any other data it does not keep.
+    var keepsTestModels = DeviceDataWipe.buildKeepsTestModels
+
+    #if DEBUG
+    static let buildKeepsTestModels = true
+    #else
+    static let buildKeepsTestModels = false
+    #endif
 
     static var app: DeviceDataWipe {
         DeviceDataWipe(
@@ -229,13 +239,16 @@ struct DeviceDataWipe {
         ]
     }
 
-    /// Public model weights (Whisper and the debug Qwen3-ASR test engine), and shader caches the GPU driver holds open. Nothing of the account.
+    /// Public model weights (Whisper, and in Debug builds the Qwen3-ASR test engine's), and shader caches the GPU driver holds open. Nothing of the account.
     private var keptPaths: [URL] {
-        [
+        var paths = [
             locations.applicationSupport.appendingPathComponent("huggingface", isDirectory: true),
-            locations.applicationSupport.appendingPathComponent("qwen3-asr", isDirectory: true),
             locations.documents.appendingPathComponent("huggingface", isDirectory: true),
         ]
+        if keepsTestModels {
+            paths.append(locations.applicationSupport.appendingPathComponent("qwen3-asr", isDirectory: true))
+        }
+        return paths
     }
 
     /// `Library` children that are swept by their own step or only through an API.
