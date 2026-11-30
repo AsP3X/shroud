@@ -3,6 +3,16 @@ import Dispatch
 import Foundation
 import SherpaOnnxC
 
+/// Where the engine finds the model's files: the three questions it asks `QwenModelStore`. A seam
+/// so tests can make a load suspend at a point they control, without a model on disk.
+nonisolated protocol QwenModelFiles: Sendable {
+    func isInstalled(_ id: TranscriptionModelID) async -> Bool
+    func directory(for id: TranscriptionModelID) async -> URL
+    func vadFile() async -> URL
+}
+
+extension QwenModelStore: QwenModelFiles {}
+
 /// Qwen3-ASR through sherpa-onnx behind `TranscriptionEngine`: the **debug-only** test engine the
 /// owner compares with Whisper (design doc `2026-11-30-qwen3-asr-test-engine-design.md`, "Engine").
 /// The whole file is `#if DEBUG`, so a Release build has neither this type nor a reference to the
@@ -71,7 +81,7 @@ actor SherpaQwenEngine: TranscriptionEngine {
     /// The recogniser's thread count (default `threads`).
     nonisolated let threadCount: Int
 
-    private let store: QwenModelStore
+    private let store: any QwenModelFiles
     /// Serial queue every actor job runs on; see the type's Human note.
     private nonisolated let queue = DispatchSerialQueue(label: "shroud-qwen", qos: .userInitiated)
 
@@ -85,12 +95,19 @@ actor SherpaQwenEngine: TranscriptionEngine {
     /// The model the last `prepare` with installed files asked for; `transcribe` loads it again after `unload`.
     private var prepared: TranscriptionModelID?
 
-    /// True while a `prepare` or `transcribe` holds the engine; see `acquire`.
+    /// Whether a recogniser is in memory. Read-only, for tests that must see a model was freed.
+    var isLoaded: Bool { loaded != nil }
+
+    /// How many calls wait behind the one holding the engine. Read-only, for tests that must know a
+    /// call has queued.
+    var waiterCount: Int { waiters.count }
+
+    /// True while a `prepare`, `transcribe` or `unload` holds the engine; see `acquire`.
     private var busy = false
     /// Calls waiting for the engine, resumed in arrival order.
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
-    init(store: QwenModelStore, threads: Int = SherpaQwenEngine.threads) {
+    init(store: any QwenModelFiles, threads: Int = SherpaQwenEngine.threads) {
         self.store = store
         threadCount = max(1, threads)
     }
@@ -102,9 +119,10 @@ actor SherpaQwenEngine: TranscriptionEngine {
     /// sherpa object is built. `progress` gets 1.0 once the model is loaded.
     func prepare(model: TranscriptionModelID, progress: (@Sendable (Double) -> Void)?) async throws {
         guard model.family == .qwen3 else { throw TranscriptionEngineError.modelUnavailable }
-        guard await store.isInstalled(model) else { throw TranscriptionEngineError.modelUnavailable }
         await acquire()
         defer { release() }
+        // Inside the gate, so an `unload` or `transcribe` queued earlier has run before this call looks.
+        guard await store.isInstalled(model) else { throw TranscriptionEngineError.modelUnavailable }
         do {
             // Recorded first: after a failed load, transcribe retries this model, not the one before.
             prepared = model
@@ -160,8 +178,11 @@ actor SherpaQwenEngine: TranscriptionEngine {
     }
 
     /// Frees the recogniser and the VAD. The files stay; the next `transcribe` loads the last
-    /// prepared model again.
+    /// prepared model again. Takes its turn at the gate: it runs after any load or decode in flight,
+    /// so a model that load finishes building is freed too (as Android's `release()` on its one thread).
     func unload() async {
+        await acquire()
+        defer { release() }
         freeLoaded()
     }
 
@@ -316,6 +337,12 @@ actor SherpaQwenEngine: TranscriptionEngine {
     // on one VAD would mix their segments, and a prepare during a decode would hold two models in
     // memory, so prepare and transcribe take turns (Android gets the same from its one thread).
     // Agent: FIFO gate; `release` hands the engine straight to the next waiter.
+    //
+    // Cancellation: a cancelled caller still waits here for the load or decode in flight and only
+    // throws afterwards (its `Task.checkCancellation` runs inside the gate). Acceptable: the work in
+    // front of it is bounded (one load or a decode that itself stops at the next segment), and
+    // leaving the queue early would need a way to remove a continuation without ever resuming it
+    // twice or never, for no gain in a debug-only engine.
     private func acquire() async {
         guard busy else {
             busy = true

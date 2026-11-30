@@ -332,7 +332,7 @@ struct QwenModelStoreTests {
         fixture.serve()
         let store = fixture.store()
         let watched = Set(fixture.contents.keys.map { ($0 as NSString).lastPathComponent })
-        func suspicious() -> Set<String> {
+        let suspicious: @Sendable () -> Set<String> = {
             let names = (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? []
             return Set(names.filter { name in
                 name.hasPrefix("CFNetworkDownload") || name.hasSuffix(".part") || watched.contains(name)

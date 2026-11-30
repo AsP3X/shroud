@@ -72,15 +72,24 @@ enum QwenLoadTest {
         let engine = SherpaQwenEngine(store: store, threads: threads)
         for run in ["cold", "warm"] {
             let before = footprint()
+            // Printed and flushed before the load: if iOS kills the app inside it, this is the last
+            // line the owner sees, with the memory the app held when it began.
+            say(String(format: "stage=load_start run=%@ footprint_mb=%.1f", run, megabytes(before)))
+            fflush(stdout)
+            let loadSampler = PeakSampler(start: before)
+            let loadSampling = Task.detached(priority: .high) { await loadSampler.run() }
             let loadStart = ContinuousClock.now
             do {
                 try await engine.prepare(model: model, progress: nil)
             } catch {
+                loadSampling.cancel()
                 say("run=\(run) prepare=failed")
                 return
             }
             let loadSeconds = seconds(since: loadStart)
+            loadSampling.cancel()
             let afterLoad = footprint()
+            let loadPeak = max(loadSampler.peak, afterLoad)
 
             let sampler = PeakSampler(start: afterLoad)
             let sampling = Task.detached(priority: .high) { await sampler.run() }
@@ -102,10 +111,11 @@ enum QwenLoadTest {
             let peak = max(sampler.peak, footprint())
             say(String(
                 format: "run=%@ load_s=%.3f decode_s=%.3f audio_s=%.3f rtf=%.3f "
-                    + "footprint_before_mb=%.1f footprint_after_load_mb=%.1f footprint_peak_decode_mb=%.1f "
+                    + "footprint_before_mb=%.1f footprint_peak_load_mb=%.1f footprint_after_load_mb=%.1f "
+                    + "footprint_peak_decode_mb=%.1f "
                     + "chars=%d threads=%d",
                 run, loadSeconds, decodeSeconds, audioSeconds, decodeSeconds / audioSeconds,
-                megabytes(before), megabytes(afterLoad), megabytes(peak),
+                megabytes(before), megabytes(loadPeak), megabytes(afterLoad), megabytes(peak),
                 output.text.count, threads
             ))
         }
@@ -209,7 +219,7 @@ nonisolated private final class SpeechCollector: @unchecked Sendable {
     }
 }
 
-/// Samples `phys_footprint` every 50 ms while a decode runs and keeps the highest value. `@unchecked
+/// Samples `phys_footprint` every 50 ms while a load or a decode runs and keeps the highest value. `@unchecked
 /// Sendable` is true because `peakValue` is only touched while holding `lock`.
 nonisolated private final class PeakSampler: @unchecked Sendable {
     private let lock = NSLock()
