@@ -325,3 +325,149 @@ Only Niklas has the phones, so the plan has fixed points where he runs something
   vouches for them.
 - sherpa-onnx's prebuilt Android libraries may clash with the app's C++ runtime.
 - Downloading the library and the models during implementation needs Niklas's go-ahead each time.
+
+## Spike findings
+
+Task 0, run 2026-11-30 on an arm64 Mac (macOS 27.0.1) against the real downloads. Full log:
+`.superpowers/sdd/2026-11-30-qwen3-asr-test-engine/task-0-report.md`.
+
+### Facts
+
+| Fact (as stated under "The library") | Result | Evidence |
+| ------------------------------------ | ------ | -------- |
+| v2.0.3 is the current release (2026-11-22) | Confirmed | GitHub release published 2026-11-22T10:53:37Z, tag commit `38016c6e0622e90bf417c35e8b47e0eb805af417`; `sherpa-onnx-version` reports onnxruntime 1.28.2 |
+| Qwen3-ASR arrived in v1.12.34, the language option in v1.12.36 | Confirmed | `CHANGELOG.md` at v2.0.3: 1.12.34 "Add Qwen3-ASR support (#3399)", Kotlin API (#3420); 1.12.36 "Add per-stream language hint for Qwen3-ASR (#3472)" |
+| Root `Package.swift`, iOS 15+ | Confirmed | `platforms: [.iOS(.v15), .macOS(.v10_15)]`, swift-tools 5.9 |
+| Binary target `sherpa-onnx-v2.0.3-ios-static.xcframework.zip` | Confirmed, one detail differs | Target `SherpaOnnxIOS`. The zip lives under the release tag **`xcframework`**, not `v2.0.3`: `https://github.com/k2-fsa/sherpa-onnx/releases/download/xcframework/sherpa-onnx-v2.0.3-ios-static.xcframework.zip`, checksum `36603efc0908a18a3b4b5ec1a81a15accddbe9948720bf4d931ee14506f42481` (matches the download). 21,010,826 bytes. |
+| onnxruntime 1.28.2 from `csukuangfj/onnxruntime-libs` | Confirmed | `.package(url: "https://github.com/csukuangfj/onnxruntime-libs", exact: "1.28.2")`, tag commit `8ebc5ebf92190903c274a7621ba4c96a732335ec`; product `onnxruntime-ios` → binary target `OnnxruntimeIOS`, `onnxruntime-ios-static-xcframework-1.28.2.xcframework.zip` (33,821,118 bytes, checksum `2c2299acbb461d26d4bac4bc85985d40e7c7177ed6072703ae0846d88b0b4599`) |
+| onnxruntime for iOS is static | Confirmed (from the manifest; the onnxruntime zip itself was not downloaded) | The static product `sherpa-onnx` depends only on `onnxruntime-ios` (static); the shared variants are a separate product. `SherpaOnnxC.framework/SherpaOnnxC` (ios-arm64) is an `ar` archive (25.9 MB) with 546 undefined `Ort…` references and no onnxruntime inside |
+| Swift wrapper for the Qwen3 config | Confirmed | `swift-api-examples/SherpaOnnx.swift:504` `sherpaOnnxOfflineQwen3ASRModelConfig(convFrontend:encoder:decoder:tokenizer:maxTotalLen:maxNewTokens:temperature:topP:seed:hotwords:)` — note the capitals **ASR**; passed as `sherpaOnnxOfflineModelConfig(…, qwen3Asr:)` (line 623) |
+| Swift wrapper for the per-stream `language` option | Confirmed — the C API is not needed | `SherpaOnnxOfflineStreamWrapper.setOption(key:value:)` (line 845) over `SherpaOnnxOfflineStreamSetOption` (`c-api.h:1407`). The convenience `SherpaOnnxOfflineRecognizer.decode(samples:)` has no option, so use `createStream()` → `setOption` → `acceptWaveform` → `decode(stream:)` → `getResult(stream:)` |
+| Kotlin `OfflineQwen3AsrModelConfig` | Confirmed | `com.k2fsa.sherpa.onnx.OfflineQwen3AsrModelConfig` in the AAR's `classes.jar`; set on `OfflineModelConfig.qwen3Asr` |
+| Kotlin `OfflineStream.setOption` | Confirmed | `fun setOption(key: String, value: String)` (`OfflineStream.kt:11`), also `getOption` |
+| Config fields `convFrontend`, `encoder`, `decoder`, `tokenizer`, `maxTotalLen = 512`, `maxNewTokens = 128` | Confirmed, plus four more | Also `temperature = 1e-6`, `topP = 0.8`, `seed = 42`, `hotwords = ""` (Kotlin `OfflineRecognizer.kt:79`, Swift line 504) |
+| Language value | Confirmed: English name | The decoder prompt is `"language " + value` (`offline-recognizer-qwen3-asr-impl.cc:477`); upstream's Python example says "e.g. Korean, Chinese, English". So `German`, `English`. Not exercised: the CLI has no Qwen3 language flag |
+| sherpa-onnx does not return the detected language | Confirmed | CLI output `"lang": ""` on both clips |
+| AAR size 52 MB, ABIs | Confirmed | 52,411,426 bytes; `jni/` has `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` |
+| AAR bundles `libc++_shared.so` (and must match the app's) | **Wrong** | No `libc++_shared.so` in the AAR. No library lists it as `NEEDED` (only `libc`, `libm`, `libdl`, `liblog`, `libandroid`, `libonnxruntime.so`); libc++ is linked in statically and hidden. No STL clash, no packaging rule for it |
+| 1.7B has the same file layout as the 0.6B | Confirmed | Same six files at the same paths (listed below). Its README: exported with the same Wasser1462 script (`--max-total-len 512`), needs sherpa-onnx ≥ 1.13.4. The 0.6B README credits the same exporter |
+| `silero_vad.onnx` on huggingface.co in a k2-fsa or csukuangfj repo | Found | `csukuangfj/vad` (listed below). It is Silero v4 (same size as upstream's `silero_vad_v4.onnx`); the repo also has `silero_vad_v5.onnx`. The k2-fsa HF account has no VAD repo. Not exercised in a run |
+
+Further facts later tasks need:
+
+- **Swift product:** `.product(name: "sherpa-onnx", package: "sherpa-onnx")` (static; target `SherpaOnnx`,
+  module `SherpaOnnx`, which imports the C module `SherpaOnnxC`). Do not pick `sherpa-onnx-shared`.
+- **Swift initialisers crash on failure:** `SherpaOnnxOfflineRecognizer.init`, `createStream()` and
+  `SherpaOnnxVoiceActivityDetectorWrapper.init(config:buffer_size_in_seconds:)` call `fatalError`
+  when the C call returns nil. The engine must verify every model file (exists, size, SHA-256)
+  before constructing them, or call `SherpaOnnxCreateOfflineRecognizer` /
+  `SherpaOnnxCreateVoiceActivityDetector` directly and handle nil.
+- **VAD:** Kotlin `SileroVadModelConfig(model, threshold = 0.5, minSilenceDuration = 0.25,
+  minSpeechDuration = 0.25, windowSize = 512, maxSpeechDuration = 5.0)` inside
+  `VadModelConfig(sileroVadModelConfig, tenVadModelConfig, sampleRate = 16000, numThreads = 1,
+  provider = "cpu", debug)`, used as `Vad(assetManager = null, config)` with `acceptWaveform`,
+  `flush`, `empty`, `front(): SpeechSegment(start, samples)`, `pop`. Swift
+  `sherpaOnnxSileroVadModelConfig(…, maxSpeechDuration: 5.0)`. **The default `maxSpeechDuration`
+  is 5 s on both platforms**; the engine must set it to the segment cap explicitly.
+- **Kotlin recogniser:** `OfflineRecognizer(assetManager = null, config)` loads from files;
+  `createStream()`, `decode(stream)`, `getResult(stream).text`, `release()`.
+- **AAR contents:** `classes.jar` holds one package, `com.k2fsa.sherpa.onnx` (132 classes, Kotlin);
+  manifest `package="com.k2fsa.sherpa.onnx"`, `minSdkVersion 21`. Per ABI four libraries; for
+  arm64-v8a: `libonnxruntime.so` 22,249,560, `libsherpa-onnx-jni.so` 5,386,920,
+  `libsherpa-onnx-c-api.so` 5,055,368, `libsherpa-onnx-cxx-api.so` 277,632 bytes; x86_64:
+  25,581,120 / 5,913,864 / 5,619,648 / 272,672. The JNI library needs only `libonnxruntime.so`
+  from the set, so the repack can keep just `libsherpa-onnx-jni.so` and `libonnxruntime.so`
+  per ABI (about 27.6 MB arm64, 31.5 MB x86_64). Nothing in the app uses onnxruntime today, so
+  no name clash.
+
+### Catalogue
+
+Revisions are the `main` commit read from the Hugging Face API on 2026-11-30.
+
+**Qwen3-ASR 0.6B** — `csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25`, revision
+`68818b2313fe77bd06f6a7c5068ff3ef59d02b8a`. All six downloaded and hashed locally; the LFS
+SHA-256 values agree. Total 987,015,347 bytes.
+
+| Path | Size (bytes) | SHA-256 |
+| ---- | ------------ | ------- |
+| `conv_frontend.onnx` | 44,148,281 | `d22dc4423e0940e49884e903d2ea2f7e5567c14fc1aed97e4e26d6b8f208ef9e` |
+| `encoder.int8.onnx` | 182,491,662 | `60748d3e6744a57c9c91e1b17424a6c2990567e8adceb0783940c03ed98fa9d9` |
+| `decoder.int8.onnx` | 755,914,231 | `4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771` |
+| `tokenizer/merges.txt` | 1,671,853 | `8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5` |
+| `tokenizer/tokenizer_config.json` | 12,487 | `4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c` |
+| `tokenizer/vocab.json` | 2,776,833 | `ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910` |
+
+**Qwen3-ASR 1.7B** — `thieunv-asilla/sherpa-onnx-qwen3-asr-1.7B-int8`, revision
+`69eb686fd94a4a865bb5340a3d6ac0d7f1fec0d5`. The three ONNX files and `merges.txt` are from the API listing (LFS SHA-256, not downloaded); the two small tokenizer files were downloaded and hashed. Total
+2,404,222,421 bytes.
+
+| Path | Size (bytes) | SHA-256 |
+| ---- | ------------ | ------- |
+| `conv_frontend.onnx` | 48,080,441 | `3cb27a9fe94d95c938e476f2012b21aba2ec0bfceef33b0e58acd208946bafdd` |
+| `encoder.int8.onnx` | 314,222,162 | `a5deedae034ece715de8ed204378d8c77f889af3a60c2566581135e84cced7cd` |
+| `decoder.int8.onnx` | 2,037,458,645 | `c43c853fa6e97d08365cb8a5502b360b595cd43c00dc60e4d8ca7cc18cad460b` |
+| `tokenizer/merges.txt` | 1,671,853 | `8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5` (same git blob `31349551…` as the 0.6B's) |
+| `tokenizer/tokenizer_config.json` | 12,487 | `4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c` (downloaded at the pinned revision and hashed 2026-11-30; git blob `b9310984…` matches the listing; same bytes as the 0.6B's) |
+| `tokenizer/vocab.json` | 2,776,833 | `ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910` (downloaded at the pinned revision and hashed 2026-11-30; git blob `4783fe10…` matches the listing; same bytes as the 0.6B's) |
+
+**Silero VAD** — `csukuangfj/vad`, revision `fba88cd2e921609e7675c3aaf51e0b9b295da4bc`.
+
+| Path | Size (bytes) | SHA-256 |
+| ---- | ------------ | ------- |
+| `silero_vad.onnx` | 1,807,522 | `a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28` (downloaded and hashed) |
+| `silero_vad_v5.onnx` (alternative, not downloaded) | 2,313,101 | `6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396` (LFS) |
+
+### Command-line runs (0.6B, `sherpa-onnx-offline`, 4 threads, arm64 Mac)
+
+macOS `say` clips converted to 16 kHz mono 16-bit WAV. Gatekeeper did not block the binary.
+
+| Clip | Audio | Model load | Decode | RTF | Wall | Peak footprint | Text |
+| ---- | ----- | ---------- | ------ | --- | ---- | -------------- | ---- |
+| German (Anna) | 7.8 s | 2.85 s | 1.08 s | 0.14 | 3.99 s | 1.51 GB | "Kannst du mir bitte morgen das Buch mitbringen? Ich brauche es für die Prüfung am Freitag und danach gebe ich es dir sofort zurück." (one comma dropped) |
+| English (Samantha) | 6.4 s | 2.16 s | 1.35 s | 0.21 | 3.57 s | — | "Could you please bring the book tomorrow? I need it for the exam on Friday, and I will give it back to you right after." (exact) |
+| German, first 20 s of the long clip | 20 s | 2.26 s | 3.9 s | 0.20 | 6.24 s | 1.92 GB | correct to the cut |
+
+Peak footprint is macOS `time -l` "peak memory footprint"; resident set was 1.32 GB and 1.48 GB.
+
+### Segment cap
+
+`max_total_len = 512` is the whole KV budget: prompt (15 tokens, a few more with a language
+hint) **plus audio (13 tokens per second) plus the generated text**. When the audio alone
+overflows it, sherpa-onnx logs "Truncating audio placeholders" and the output is garbage (the
+40, 50 and 70 s runs returned the single word "language"). When the text runs into the limit,
+generation **stops silently, with no log**. Separately, `max_new_tokens = 128` cuts the text
+and logs "Result is truncated".
+
+Prefixes of one 70 s German clip (about 4.6 text tokens per second of this speech):
+
+| Audio | Text tokens | Prompt + audio + text | Outcome |
+| ----- | ----------- | --------------------- | ------- |
+| 10–26 s | 46–118 | 191–471 | complete |
+| 28 s | 125 | 504 | cut by `max_new_tokens` (logged) |
+| 30 s | 105 | 510 | cut by the KV budget, **silently** |
+| 35 s | 40 | 510 | cut by the KV budget, silently |
+| 40 s and longer | — | audio > 512 | audio truncated (logged), garbage output |
+
+Result: **the 20 s cap stands.** At 20 s, prompt + audio take about 275 of 512, leaving about 237
+text tokens (about 50 s worth of this speech rate). But `maxNewTokens = 128` is the tighter limit
+for fast speech (128 tokens in 20 s is about 6.4 tokens per second), so the engine sets
+`maxNewTokens = 256` and lets the KV budget be the only bound. Never raise the cap above about
+25 s.
+
+### Consequences for later tasks
+
+- The Swift package works as listed (manifest and binary checked, not built in Xcode), so Task 6
+  keeps the Swift package route; no vendoring switch.
+- Android: drop the "`libc++_shared.so` must agree" check and its packaging rule; the repack keeps
+  `libsherpa-onnx-jni.so` and `libonnxruntime.so` for `arm64-v8a` and `x86_64`.
+- Both engines set `maxSpeechDuration = 20` on the Silero config (default 5) and `maxNewTokens =
+  256` on the Qwen3 config.
+- iOS: verify the model files before building the recogniser, because the Swift wrapper crashes
+  instead of returning an error.
+- The 1.7B stays in the catalogue. Two of its files (`tokenizer/tokenizer_config.json`,
+  `tokenizer/vocab.json`, 2.8 MB together) have no SHA-256 in the API; the catalogue task must
+  download those two small files at the pinned revision to hash them (needs Niklas's go-ahead).
+- The VAD and the `language` option were not exercised on the Mac; the first device decode in
+  Task 2 / 7 covers them.
+- Memory: the 0.6B peaked at 1.5–1.9 GB footprint on the Mac for 8–20 s clips, consistent with the
+  iPhone risk already listed.
