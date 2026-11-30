@@ -114,6 +114,17 @@ NON_SPM = [
     # TranscriptionModelID.default; downloaded the first time a voice note is transcribed.
     {"id": "whisper-model", "name": "Whisper Speech Model", "version": "small", "license": "MIT",
      "url": "https://github.com/openai/whisper", "text": WHISPER_LICENSE},
+    # The debug-only Qwen3-ASR test engine: sherpa-onnx and its static ONNX Runtime, vendored in
+    # ios/Vendor/SherpaOnnx and linked into Debug builds only, and the models it downloads. Texts
+    # match android/app/src/main/assets/licenses/.
+    {"id": "sherpa-onnx", "name": "sherpa-onnx", "version": "2.0.3", "license": "Apache-2.0",
+     "url": "https://github.com/k2-fsa/sherpa-onnx", "file": "sherpa-onnx.txt"},
+    {"id": "onnxruntime", "name": "ONNX Runtime", "version": "1.28.2", "license": "MIT",
+     "url": "https://github.com/microsoft/onnxruntime", "file": "onnxruntime.txt"},
+    {"id": "qwen3-asr-models", "name": "Qwen3-ASR models", "version": "0.6B / 1.7B, int8",
+     "license": "Apache-2.0", "url": "https://github.com/QwenLM/Qwen3-ASR", "file": "qwen3-asr.txt"},
+    {"id": "silero-vad", "name": "Silero VAD", "version": "v4", "license": "MIT",
+     "url": "https://github.com/snakers4/silero-vad", "file": "silero-vad.txt"},
 ]
 
 

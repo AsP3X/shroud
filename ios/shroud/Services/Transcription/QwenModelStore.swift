@@ -146,7 +146,10 @@ actor QwenModelStore {
 }
 
 /// Adds up bytes from the downloader's callback and reports the overall fraction.
-private final class ByteCounter: @unchecked Sendable {
+/// `nonisolated`: the store actor creates it and the downloader calls it from its own context; the
+/// app's default main-actor isolation would make every call hop to (or wrongly assume) the main
+/// actor. `@unchecked Sendable` holds because `done` is read and written only under `lock`.
+nonisolated private final class ByteCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var done: Int64 = 0
     private let total: Int64

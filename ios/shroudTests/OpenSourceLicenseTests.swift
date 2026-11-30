@@ -35,6 +35,19 @@ struct OpenSourceLicenseTests {
         #expect(!ids.contains("swift-asn1"))
     }
 
+    /// The debug-only Qwen3-ASR test engine's library and models, listed once each instead of the
+    /// raw `sherpa-onnx` / `onnxruntime-libs` package pins.
+    @Test func listsTheQwenTestEngineComponents() {
+        let ids = Set(licenses.map(\.id))
+        for component in ["sherpa-onnx", "onnxruntime", "qwen3-asr-models", "silero-vad"] {
+            #expect(ids.contains(component), "\(component) is missing")
+        }
+        #expect(!ids.contains("onnxruntime-libs"))
+        for item in licenses where ["sherpa-onnx", "onnxruntime", "qwen3-asr-models", "silero-vad"].contains(item.id) {
+            #expect(item.text.contains("Debug builds only"), "\(item.id) does not say it is debug-only")
+        }
+    }
+
     @Test func sortedByName() {
         let names = licenses.map { $0.name.lowercased() }
         #expect(names == names.sorted())

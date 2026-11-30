@@ -73,15 +73,7 @@ actor WhisperKitEngine: TranscriptionEngine {
         sampleRate: Double,
         request: TranscriptionRequest
     ) async throws -> TranscriptionOutput {
-        let pcm: [Float]
-        if abs(sampleRate - 16_000) < 1 {
-            pcm = samples
-        } else {
-            guard let resampled = Self.resample(samples, from: sampleRate, to: 16_000) else {
-                throw TranscriptionEngineError.failed("Couldn't convert the audio for transcription.")
-            }
-            pcm = resampled
-        }
+        let pcm = try TranscriptionPCM.mono16k(samples, sampleRate: sampleRate)
         return try await transcribe(pcm: pcm, request: request)
     }
 
@@ -294,16 +286,38 @@ actor WhisperKitEngine: TranscriptionEngine {
         }
         return WhisperLanguageToken.firstCode(in: texts)
     }
+}
+
+/// Mono PCM brought to the 16 kHz both on-device engines decode (WhisperKit and the debug-only
+/// Qwen3-ASR test engine), so a note reaches either one through the same conversion.
+/// It lives here because it uses WhisperKit's `AudioProcessor`, and this is the one file that
+/// imports WhisperKit.
+nonisolated enum TranscriptionPCM {
+    /// The rate both engines take.
+    static let sampleRate = 16_000
+
+    /// `samples` (mono, [-1, 1]) at `sampleRate` as 16 kHz; passed through unchanged within 1 Hz.
+    /// Throws `.failed` with a generic sentence when the conversion cannot be set up.
+    static func mono16k(_ samples: [Float], sampleRate: Double) throws -> [Float] {
+        if abs(sampleRate - Double(Self.sampleRate)) < 1 { return samples }
+        guard let resampled = resample(samples, from: sampleRate, to: Double(Self.sampleRate)) else {
+            throw TranscriptionEngineError.failed("Couldn't convert the audio for transcription.")
+        }
+        return resampled
+    }
 
     /// Band-limited conversion through `AVAudioConverter`, the same path WhisperKit reads files
     /// with. Interpolating samples directly would fold everything above 8 kHz into speech.
-    nonisolated private static func resample(_ samples: [Float], from: Double, to: Double) -> [Float]? {
+    private static func resample(_ samples: [Float], from: Double, to: Double) -> [Float]? {
         if samples.isEmpty || from == to { return samples }
         guard let format = AVAudioFormat(standardFormatWithSampleRate: from, channels: 1),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
               let channel = buffer.floatChannelData?[0]
         else { return nil }
-        samples.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: samples.count) }
+        samples.withUnsafeBufferPointer { source in
+            guard let base = source.baseAddress else { return }
+            channel.update(from: base, count: samples.count)
+        }
         buffer.frameLength = AVAudioFrameCount(samples.count)
         guard let converted = AudioProcessor.resampleAudio(fromBuffer: buffer, toSampleRate: to, channelCount: 1)
         else { return nil }
