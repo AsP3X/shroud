@@ -1,6 +1,7 @@
 # Qwen3-ASR as a test transcription engine (iOS and Android)
 
-**Status:** approved by Niklas 2026-11-30. Plan:
+**Status:** approved by Niklas 2026-11-30; built on branch `feature/qwen3-asr-test-engine`, awaiting
+device testing (see "As built" at the end). Plan:
 `docs/superpowers/plans/2026-11-30-qwen3-asr-test-engine.md`.
 **Scope:** iOS/iPad and Android. Web is out.
 
@@ -471,3 +472,32 @@ for fast speech (128 tokens in 20 s is about 6.4 tokens per second), so the engi
   Task 2 / 7 covers them.
 - Memory: the 0.6B peaked at 1.5–1.9 GB footprint on the Mac for 8–20 s clips, consistent with the
   iPhone risk already listed.
+
+## As built (2026-11-30)
+
+Where the build differs from the design above:
+
+1. **iOS library packaging.** The upstream Swift package was tried and rejected: a static package
+   product is linked in every configuration, which added about 91 MB to the Release build. The
+   frameworks are vendored under `ios/Vendor/SherpaOnnx` and linked through Debug-only build
+   settings (Niklas's decision). The simulator slices are arm64 only. The vendored Swift wrapper is
+   patched by a documented script.
+2. **Release check pattern.** The check for library code in a Release binary uses the
+   case-sensitive pattern `SherpaOnnx|sherpa_onnx|OrtGetApiBase|onnxruntime`; the plan's first
+   pattern was corrected.
+3. **Android packaging.** No `libc++_shared.so` packaging rule was needed. The vendored repository
+   in `settings.gradle.kts` uses `exclusiveContent`, so only `com.k2fsa.sherpa` resolves from it.
+4. **Engine settings after the Mac check.** `maxNewTokens = 256`; VAD `maxSpeechDuration = 20`,
+   `minSilenceDuration = 0.5` and `minSpeechDuration = 0.25`; a segment still longer than the cap is
+   split into equal pieces.
+5. **Early Android load test skipped.** The hand-off after the engine task was skipped; Android is
+   tested from the app.
+6. **iOS `-qwenLoadTest` launch argument kept.** The iPhone load test has not been run yet, so the
+   debug-only argument is still present.
+7. **Metrics caveats.** The Android peak-memory figure is the process high-water mark and never
+   decreases. The iOS figure is a per-run sampled peak. Decode time on both includes any time spent
+   waiting behind another transcription.
+8. **iOS Whisper rows show no size.**
+9. **Error text.** Download failures and engine failures are shown as a small set of fixed
+   sentences, never as raw error text.
+10. **Not yet run on a phone.** Both phone checks (iPhone and Android) are open.

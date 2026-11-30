@@ -326,6 +326,18 @@ content to send.
 4. **Local at-rest:** chats, notes, media, and decrypt caches on disk are AES-256-GCM sealed with the BIP39-derived `historyKey` (HKDF `shroud-history-aes`). Files are excluded from backups. Without the history key, sealed blobs are unreadable.
 5. **History key vault:** raw `historyKey` is **never** stored in the identity Keychain. It is AES-GCM wrapped under a device wrap key gated by **userPresence** (Face ID / Touch ID / passcode) via `HistoryKeyVault`. Phrase unlock re-derives and re-vaults the key. Backgrounding clears history key + decrypted threads from RAM.
 6. Voice transcription is **on-device** for v1 (no server transcript APIs yet). Android runs whisper.cpp in the app. Per-chat language stats are sealed with the history key (`shroud-local-language-stats-v1` at `language-stats.sealed`) and stay on the device; a locked history key still transcribes, and skips the write. Whisper detects the language once and the note is decoded in it; a note is never decoded again in a language Whisper did not hear (forced, Whisper translates). Its probabilities are weighed: the device languages and region plus English count fully, another language needs five times the probability, and the chat's history makes its language up to three times likelier. Only a note whose audio settled the language (Whisper above 50 %) teaches that history. Audio reaches Whisper through a band-limited resampler (windowed sinc on web and Android, `AVAudioConverter` on iOS), never plain interpolation.
+   **Test transcription models (debug builds).** A debug-only way to try Qwen3-ASR 0.6B or 1.7B, or a
+   second Whisper instance, on a voice note and see the text, the time and the memory in a panel
+   under the note. It exists only in debug builds of the iOS and Android apps; release builds
+   contain none of it, and web has no such feature. Test transcripts live in memory only: they are
+   never shared, stored, or fed to the language history, and normal transcription is untouched.
+   The models download from huggingface.co at a pinned revision, with pinned size and SHA-256, into
+   `qwen3-asr` directories that survive Log Out. The engine is sherpa-onnx 2.0.3, vendored in
+   `android/vendor/sherpa-onnx` (a `debugImplementation` dependency) and `ios/Vendor/SherpaOnnx`
+   (linked through Debug-only build settings), so release binaries carry no sherpa-onnx or
+   ONNX Runtime code. A debug-only model slot keeps the normal and the test model from being loaded
+   at the same time. Detail: `docs/superpowers/specs/2026-11-30-qwen3-asr-test-engine-design.md`.
+
 7. Contact requests and blocks are enforced on the server before full messaging.
 8. Push payloads carry **ids and a kind only** — no content or keys. A sender's name goes only to a device that asks for it, sealed so the relay (Apple, or the browser's push service) cannot read it.
 9. Sessions are **device-bound opaque tokens** with no time-based logout (revoke on logout / device remove / password change of other devices). Logout also forgets the device's push tokens, Web Push subscription and notification settings, so a logged-out device stops receiving the account's pushes.

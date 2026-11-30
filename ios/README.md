@@ -26,6 +26,16 @@ reports a missing app group, add it to that App ID in the developer portal.
 2. Open `shroud.xcodeproj` in Xcode
 3. Run on an iOS Simulator — Debug uses `http://127.0.0.1:8080/api/v1`
 
+## Test transcription models (debug builds)
+
+Debug builds can try Qwen3-ASR 0.6B and 1.7B (and a second Whisper) on a voice note. Open
+Settings › Developer, download a model, then long-press a voice note and choose Transcribe with
+test model. Test transcripts stay in memory only. The engine is sherpa-onnx, vendored under
+`ios/Vendor/SherpaOnnx` and linked through Debug-only build settings; Release builds contain none
+of it. To measure load time and memory on a device, run the Debug scheme with the launch argument
+`-qwenLoadTest` (optionally `-qwenLoadTestThreads 2`) and filter the Xcode console for
+`QWEN-LOAD-TEST`; it prints numbers only.
+
 ## Onboarding flow (implemented)
 
 `Welcome` → `Sign Up` or `Log In Flow` (Zoom transition from the Welcome brand mark) → main shell placeholder.

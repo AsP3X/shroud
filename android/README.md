@@ -149,6 +149,14 @@ adb shell am instrument -w -e class de.corespace.shroud.core.transcription.Trans
   [-e models base,small] de.corespace.shroud.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+### Test transcription models (debug builds)
+
+Debug builds can try Qwen3-ASR 0.6B and 1.7B (and a second Whisper) on a voice note. Open
+Settings › Developer, download a model, then long-press a voice note and choose Transcribe with
+test model; the panel shows the text, the time and the memory. Test transcripts stay in memory
+only. The engine is sherpa-onnx, vendored under `android/vendor/sherpa-onnx` (see its
+`VENDORED.md`) and linked into debug builds only; release builds contain none of it.
+
 ### Transcription benchmark (P7)
 
 The P7 gate asks for a worst real-time factor (transcription time ÷ audio length) of at most 0.3
