@@ -139,6 +139,19 @@ struct TranscriptionModelSlotTests {
         #expect(try await slot.run(.test) { "free" } == "free")
     }
 
+    /// `registerIfAbsent` (the app-wide session's lazy registration) keeps an evictor that
+    /// `register` set earlier: the manual one stays.
+    @Test(.timeLimit(.minutes(1)))
+    func registerIfAbsentKeepsAnEvictorRegisteredEarlier() async throws {
+        let log = EventLog()
+        let slot = TranscriptionModelSlot()
+        await slot.register(.normal) { await log.add("manual") }
+        await slot.registerIfAbsent(.normal) { await log.add("lazy") }
+        try await slot.run(.normal) {}
+        try await slot.run(.test) {}
+        #expect(await log.events == ["manual"])
+    }
+
     // MARK: Session
 
     @Test(.timeLimit(.minutes(1)))
@@ -180,6 +193,19 @@ struct TranscriptionModelSlotTests {
         try await slot.run(.test) { await log.add("test body") }
         _ = try await session.transcribe(samples: [0, 0], sampleRate: 16_000, request: .voiceNote())
         #expect(await log.events == ["test body", "evict test", "prepare", "transcribe"])
+    }
+
+    /// The public `prepare` takes its own turn in the slot too, not only `transcribe`.
+    @Test(.timeLimit(.minutes(1)))
+    func aSessionsPrepareRunsInsideTheSlot() async throws {
+        let log = EventLog()
+        let engine = LoggingEngine(log: log)
+        let slot = TranscriptionModelSlot()
+        await slot.register(.test) { await log.add("evict test") }
+        let session = TranscriptionSession(engine: engine, modelKey: "slot.test.prepare-inside", slot: slot)
+        try await slot.run(.test) { await log.add("test body") }
+        try await session.prepare()
+        #expect(await log.events == ["test body", "evict test", "prepare"])
     }
 }
 

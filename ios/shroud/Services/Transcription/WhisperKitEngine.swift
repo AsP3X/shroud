@@ -11,7 +11,10 @@ actor WhisperKitEngine: TranscriptionEngine {
     /// Whisper) never marks the real model as installed.
     nonisolated let id: String
 
-    init(id: String = "whisperkit") {
+    /// The app-wide instance's id; real notes' ready marker is derived from it.
+    nonisolated static let defaultID = "whisperkit"
+
+    init(id: String = WhisperKitEngine.defaultID) {
         self.id = id
     }
 

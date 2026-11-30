@@ -168,3 +168,13 @@ nonisolated private final class ByteCounter: @unchecked Sendable {
         report?(fraction)
     }
 }
+
+#if DEBUG
+extension QwenModelStore {
+    /// The app's one store for the debug test path: the test coordinator's engine, the Developer
+    /// screen and the load test all see the same files through it. Tests build their own stores.
+    static let shared = QwenModelStore(
+        downloader: PinnedModelDownloader(session: URLSession(configuration: .default))
+    )
+}
+#endif

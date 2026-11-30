@@ -312,6 +312,10 @@ struct RootView: View {
         .onChange(of: router.isUnlocked) { _, unlocked in
             notifications.isUnlocked = unlocked
             if !unlocked { notifications.dismissBanner() }
+#if DEBUG
+            // Decrypted test transcripts must not stay in memory behind the lock; frees the test model too.
+            if !unlocked { TestTranscription.shared.onAppLocked() }
+#endif
             if unlocked, !deviceWipe.isPresented {
                 // Drop any leftover onboarding path before the main shell appears.
                 router.path = []

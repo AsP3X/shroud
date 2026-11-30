@@ -49,7 +49,8 @@ enum QwenLoadTest {
 
     nonisolated private static func run(audio: (samples: [Float], sampleRate: Double)?, threads: Int) async {
         say("start threads=\(threads)")
-        let store = QwenModelStore(downloader: PinnedModelDownloader(session: URLSession(configuration: .default)))
+        // The app's one store, so the test path and this load test see the same files.
+        let store = QwenModelStore.shared
         let model = TranscriptionModelID.qwen3_0_6b
         if await !store.isInstalled(model) {
             let reporter = PercentReporter()
@@ -71,7 +72,7 @@ enum QwenLoadTest {
         let audioSeconds = Double(pcm.count) / Double(TranscriptionPCM.sampleRate)
         let engine = SherpaQwenEngine(store: store, threads: threads)
         for run in ["cold", "warm"] {
-            let before = footprint()
+            let before = ProcessMemory.footprint()
             // Printed and flushed before the load: if iOS kills the app inside it, this is the last
             // line the owner sees, with the memory the app held when it began.
             say(String(format: "stage=load_start run=%@ footprint_mb=%.1f", run, megabytes(before)))
@@ -88,7 +89,7 @@ enum QwenLoadTest {
             }
             let loadSeconds = seconds(since: loadStart)
             loadSampling.cancel()
-            let afterLoad = footprint()
+            let afterLoad = ProcessMemory.footprint()
             let loadPeak = max(loadSampler.peak, afterLoad)
 
             let sampler = PeakSampler(start: afterLoad)
@@ -108,7 +109,7 @@ enum QwenLoadTest {
             }
             let decodeSeconds = seconds(since: decodeStart)
             sampling.cancel()
-            let peak = max(sampler.peak, footprint())
+            let peak = max(sampler.peak, ProcessMemory.footprint())
             say(String(
                 format: "run=%@ load_s=%.3f decode_s=%.3f audio_s=%.3f rtf=%.3f "
                     + "footprint_before_mb=%.1f footprint_peak_load_mb=%.1f footprint_after_load_mb=%.1f "
@@ -133,18 +134,6 @@ enum QwenLoadTest {
 
     nonisolated private static func megabytes(_ bytes: UInt64) -> Double {
         Double(bytes) / 1_048_576
-    }
-
-    /// The process's `phys_footprint` (what jetsam judges), or 0 when the kernel call fails.
-    nonisolated static func footprint() -> UInt64 {
-        var info = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
-        let result = withUnsafeMutablePointer(to: &info) { pointer in
-            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
-            }
-        }
-        return result == KERN_SUCCESS ? info.phys_footprint : 0
     }
 
     // MARK: - Speech
@@ -233,7 +222,7 @@ nonisolated private final class PeakSampler: @unchecked Sendable {
 
     func run() async {
         while !Task.isCancelled {
-            let now = QwenLoadTest.footprint()
+            let now = ProcessMemory.footprint()
             lock.withLock { peakValue = max(peakValue, now) }
             try? await Task.sleep(for: .milliseconds(50))
         }

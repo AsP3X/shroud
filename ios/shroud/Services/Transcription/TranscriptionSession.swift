@@ -14,6 +14,9 @@ actor TranscriptionSession {
     /// UserDefaults key the selected model is read from. The debug test engine passes its own, so
     /// choosing a model there never changes the one real notes use.
     private let modelDefaultsKey: String
+    /// Where the selected model and the ready marker live. `.standard` for the app; the debug test
+    /// coordinator's tests pass a suite of their own so they can see every key a run wrote.
+    private let defaults: UserDefaults
     private var engine: any TranscriptionEngine
     private var loaded: TranscriptionModelID?
     /// The download/load in flight; later callers for the same model wait on it.
@@ -30,18 +33,25 @@ actor TranscriptionSession {
     init(
         engine: any TranscriptionEngine = WhisperKitEngine(),
         modelKey: String = "transcription.model",
+        defaults: UserDefaults = .standard,
         slotOwner: SlotOwner = .normal,
         slot: TranscriptionModelSlot = .shared
     ) {
         self.engine = engine
         self.modelDefaultsKey = modelKey
+        self.defaults = defaults
         self.slotOwner = slotOwner
         self.slot = slot
     }
 #else
-    init(engine: any TranscriptionEngine = WhisperKitEngine(), modelKey: String = "transcription.model") {
+    init(
+        engine: any TranscriptionEngine = WhisperKitEngine(),
+        modelKey: String = "transcription.model",
+        defaults: UserDefaults = .standard
+    ) {
         self.engine = engine
         self.modelDefaultsKey = modelKey
+        self.defaults = defaults
     }
 #endif
 
@@ -57,7 +67,7 @@ actor TranscriptionSession {
     /// `.default`, so real notes never run on the test engine's model. A custom key returns any
     /// valid id.
     var selectedModel: TranscriptionModelID {
-        if let raw = UserDefaults.standard.string(forKey: modelDefaultsKey),
+        if let raw = defaults.string(forKey: modelDefaultsKey),
            let model = TranscriptionModelID(rawValue: raw),
            modelDefaultsKey != Self.standardModelKey || model.family == .whisper
         {
@@ -78,22 +88,25 @@ actor TranscriptionSession {
     }
 
     func selectModel(_ model: TranscriptionModelID) {
-        UserDefaults.standard.set(model.rawValue, forKey: modelDefaultsKey)
+        defaults.set(model.rawValue, forKey: modelDefaultsKey)
     }
 
     /// "This model was downloaded before" marker, per engine, so a test double can never mark
     /// the real Whisper model as installed (that made guarded tests download it mid-run).
-    private var readyKey: String { "transcription.\(engine.id).ready" }
+    private var readyKey: String { Self.readyKey(engineID: engine.id) }
+
+    /// The ready-marker key of the engine with `engineID`; its value is the model it last prepared.
+    nonisolated static func readyKey(engineID: String) -> String { "transcription.\(engineID).ready" }
 
     var isPrepared: Bool {
-        loaded != nil || UserDefaults.standard.string(forKey: readyKey) == selectedModel.rawValue
+        loaded != nil || defaults.string(forKey: readyKey) == selectedModel.rawValue
     }
 
     func prepare(
         model: TranscriptionModelID? = nil,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async throws {
-        try await inSlot { try await self.prepareUnslotted(model: model, progress: progress) }
+        try await inSlot { session in try await session.prepareUnslotted(model: model, progress: progress) }
     }
 
     /// `prepare` without the slot. `transcribe` calls this from inside its own slot turn: the slot
@@ -121,14 +134,14 @@ actor TranscriptionSession {
         // `use(_:)` may have swapped the backend while we were downloading.
         guard self.engine.id == engine.id else { return }
         loaded = target
-        UserDefaults.standard.set(target.rawValue, forKey: readyKey)
+        defaults.set(target.rawValue, forKey: readyKey)
     }
 
     func transcribe(fileURL: URL, request: TranscriptionRequest) async throws -> TranscriptionOutput {
-        try await inSlot {
-            try await self.prepareUnslotted(model: nil, progress: nil)
-            let engine = await self.currentEngine()
-            return try await self.oneAtATime {
+        try await inSlot { session in
+            try await session.prepareUnslotted(model: nil, progress: nil)
+            let engine = session.engine
+            return try await session.oneAtATime {
                 try await engine.transcribe(fileURL: fileURL, request: request)
             }
         }
@@ -139,10 +152,10 @@ actor TranscriptionSession {
         sampleRate: Double,
         request: TranscriptionRequest
     ) async throws -> TranscriptionOutput {
-        try await inSlot {
-            try await self.prepareUnslotted(model: nil, progress: nil)
-            let engine = await self.currentEngine()
-            return try await self.oneAtATime {
+        try await inSlot { session in
+            try await session.prepareUnslotted(model: nil, progress: nil)
+            let engine = session.engine
+            return try await session.oneAtATime {
                 try await engine.transcribe(samples: samples, sampleRate: sampleRate, request: request)
             }
         }
@@ -152,12 +165,15 @@ actor TranscriptionSession {
         try? await transcribe(fileURL: fileURL, request: .detectLanguage()).language
     }
 
-    /// The engine as of now. The slot bodies are not actor-isolated closures, so they read it here.
-    private func currentEngine() -> any TranscriptionEngine { engine }
-
     /// Runs `body` as this session's turn in the model slot (debug builds), so this session never
     /// loads or decodes while the other owner holds a model. Release builds have no slot and just
     /// run `body`, which is exactly what the normal path did before.
+    ///
+    /// `body` takes the session as an `isolated` parameter, so it runs on this actor in both builds,
+    /// as the code before the slot did, whatever the `NonisolatedNonsendingByDefault` setting. In
+    /// Debug a task that is already cancelled when it reaches the slot throws `CancellationError`
+    /// without running `body`: at once when the slot is free, otherwise when its turn comes
+    /// (`TranscriptionModelSlot.run`). Release has no such check and runs `body` as before.
     ///
     /// Human: the app-wide session registers `unload()` as the `.normal` evictor the first time it
     /// takes a turn. The slot only calls an evictor between turns, while no `.normal` body runs, so
@@ -165,14 +181,16 @@ actor TranscriptionSession {
     /// caller waits inside the slot, not in an actor method) and `unload()` touches no queue.
     /// Agent: CALLS slot.registerIfAbsent(.normal, unload) once (the slot is an actor, so
     /// first-come registration is race-free); CALLS slot.run(slotOwner, body). Not re-entrant.
-    private func inSlot<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
+    private func inSlot<T: Sendable>(
+        _ body: @Sendable (isolated TranscriptionSession) async throws -> T
+    ) async throws -> T {
 #if DEBUG
         if self === Self.shared {
             await slot.registerIfAbsent(.normal) { await Self.shared.unload() }
         }
-        return try await slot.run(slotOwner, body)
+        return try await slot.run(slotOwner) { try await body(self) }
 #else
-        return try await body()
+        return try await body(self)
 #endif
     }
 

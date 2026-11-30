@@ -1,0 +1,780 @@
+#if DEBUG
+import Foundation
+import Synchronization
+import Testing
+@testable import shroud
+
+/// The test-transcription coordinator against fake engines: Android's `TestTranscriptionTest`
+/// translated one to one, plus the iOS memory-warning entry point. Nothing here touches a store,
+/// sharing or the language history. Ordering is driven by gates, the slot's waiter count and the
+/// coordinator's own `waitUntilIdle`, never by sleeps.
+@MainActor
+struct TestTranscriptionTests {
+    // MARK: Results
+
+    @Test(.timeLimit(.minutes(1)))
+    func aRunEndsInDoneWithCleanedTextAndTheModelName() async throws {
+        let rig = await Rig.make()
+        rig.test.select(.qwen3_0_6b)
+        rig.qwen.set { $0.transcribeTime = .seconds(2) }
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        let done = try #require(rig.done("m1"))
+        #expect(done.text == "hello world")
+        #expect(done.modelName == "Qwen3-ASR 0.6B")
+        #expect(done.language == "en")
+        #expect(abs(done.audioSeconds - 1.0) < 0.0001)
+        #expect(done.peakMemoryBytes == 777)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func emptyTextBecomesNoSpeechFound() async {
+        let rig = await Rig.make()
+        rig.qwen.set { $0.text = "   " }
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states["m1"] == .failed("No speech found"))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aMissingModelFailsWithTheDownloadSentence() async {
+        let rig = await Rig.make()
+        rig.qwenInstalled = false
+        rig.test.select(.qwen3_1_7b)
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states["m1"] == .failed("This test model is not downloaded."))
+        #expect(rig.decodes == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anEngineErrorShowsItsOwnSentenceAndOtherErrorsAGenericOne() async {
+        let rig = await Rig.make()
+        rig.test.select(.qwen3_0_6b)
+        rig.qwen.set { $0.failure = TranscriptionEngineError.failed("It broke.") }
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states["m1"] == .failed("It broke."))
+        rig.qwen.set { $0.failure = FakeError.carrying("/data/secret/path hello") }
+        rig.test.run(messageID: "m2", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states["m2"] == .failed("The test model could not transcribe this note."))
+    }
+
+    // MARK: Isolation
+
+    /// Part 2, behavioural: the only effects of a run are its `states` entry, the two UserDefaults
+    /// keys of the test path, and the calls on the injected fakes.
+    @Test(.timeLimit(.minutes(1)))
+    func aRunNeverTouchesStoreSharingOrLanguageHistory() async {
+        let rig = await Rig.make()
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.events.all == [
+            "decode", "sherpa-qwen3 prepare qwen3-0.6b", "sherpa-qwen3 transcribe", "sherpa-qwen3 transcribe end",
+        ])
+        #expect(rig.decodes == 1)
+        #expect(Set(rig.test.states.keys) == ["m1"])
+        #expect(rig.writtenKeys == ["transcription.test.model", "transcription.sherpa-qwen3.ready"])
+    }
+
+    /// Part 1, structural: the coordinator cannot reach what it never names, and names nothing that
+    /// logs or writes a temp file.
+    @Test func theCoordinatorSourceNamesNoStoreSharingOrLanguageHistoryAndWritesNoFiles() throws {
+        let forbidden = [
+            "MessagingController", "LocalMessageStore", "TranscriptionLanguageMemory", "shareTranscript",
+            "applyOwnVoiceTranscript", "MessageAnnotation", "print(", "NSLog", "os_log", "Logger(",
+            "temporaryDirectory", "NSTemporaryDirectory",
+        ]
+        let folder = try #require(Self.transcriptionSourceFolder())
+        for name in ["TestTranscription.swift", "TestTranscriptResult.swift"] {
+            let file = folder.appendingPathComponent(name)
+            #expect(FileManager.default.fileExists(atPath: file.path), "\(file.path) must exist")
+            let text = try String(contentsOf: file, encoding: .utf8)
+            #expect(!text.isEmpty)
+            for token in forbidden {
+                #expect(!Self.names(token, in: text), "\(name) mentions \(token)")
+            }
+        }
+    }
+
+    /// True when `token` appears in `text` as a name of its own: not preceded by a letter, digit or
+    /// underscore, so `print(` matches a call but not the end of `memoryFootprint(`.
+    private static func names(_ token: String, in text: String) -> Bool {
+        var searchStart = text.startIndex
+        while let range = text.range(of: token, range: searchStart ..< text.endIndex) {
+            if range.lowerBound == text.startIndex { return true }
+            let before = text[text.index(before: range.lowerBound)]
+            if !(before.isLetter || before.isNumber || before == "_") { return true }
+            searchStart = range.upperBound
+        }
+        return false
+    }
+
+    /// The matcher itself: a call is found, a longer name ending in the token is not.
+    @Test func theNameMatcherFindsCallsButNotLongerNames() {
+        #expect(Self.names("print(", in: "x\n    print(1)"))
+        #expect(Self.names("print(", in: "print(1)"))
+        #expect(Self.names("LocalMessageStore", in: "let s: LocalMessageStore"))
+        #expect(!Self.names("print(", in: "memoryFootprint()"))
+    }
+
+    /// `ios/shroud/Services/Transcription/`, found by walking up from this file.
+    private static func transcriptionSourceFolder(from file: String = #filePath) -> URL? {
+        var directory = URL(fileURLWithPath: file).deletingLastPathComponent()
+        while directory.path != "/" {
+            let candidate = directory.appendingPathComponent("shroud/Services/Transcription", isDirectory: true)
+            if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+            directory = directory.deletingLastPathComponent()
+        }
+        return nil
+    }
+
+    // MARK: Engines and requests
+
+    @Test(.timeLimit(.minutes(1)))
+    func aQwenModelUsesTheQwenEngineAndAWhisperModelTheTestWhisperEngine() async throws {
+        let rig = await Rig.make()
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "q", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        rig.test.select(.base)
+        rig.test.run(messageID: "w", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.events.all.contains("sherpa-qwen3 transcribe"))
+        #expect(rig.events.all.contains("whisperkit-test prepare base"))
+        #expect(rig.events.all.contains("whisperkit-test transcribe"))
+        #expect(try #require(rig.done("w")).modelName == "Whisper Base")
+        #expect(rig.qwen.unloads == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theGlobalPinIsPassedAsTheRequestLanguage() async {
+        let rig = await Rig.make()
+        rig.pin = "de"
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.qwen.lastLanguage == "de")
+        rig.pin = nil
+        rig.test.run(messageID: "m2", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.qwen.lastLanguage == nil)
+        #expect(rig.qwen.requests == 2)
+    }
+
+    // MARK: Run lifecycle
+
+    @Test(.timeLimit(.minutes(1)))
+    func cancelStopsTheRunRemovesItsStateAndFreesTheSlot() async throws {
+        let rig = await Rig.make()
+        let gate = Gate()
+        rig.qwen.set { $0.gate = gate }
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await until { rig.events.all.contains("sherpa-qwen3 transcribe") }
+        #expect(rig.test.states["m1"] == .transcribing)
+        rig.test.cancel(messageID: "m1")
+        #expect(rig.test.states.isEmpty)
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states.isEmpty)
+        #expect(try await rig.slot.run(.normal) { 1 } == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aRunInProgressIsNotStartedTwiceButAFinishedOneRunsAgain() async {
+        let rig = await Rig.make()
+        let gate = Gate()
+        rig.qwen.set { $0.gate = gate }
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await until { rig.events.all.contains("sherpa-qwen3 transcribe") }
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        #expect(rig.decodes == 1)
+        gate.open()
+        await rig.test.waitUntilIdle()
+        #expect(rig.done("m1") != nil)
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.decodes == 2)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func clearCancelsEverythingAndEmptiesStates() async {
+        let rig = await Rig.make()
+        let gate = Gate()
+        rig.qwen.set { $0.gate = gate }
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        rig.test.run(messageID: "b", audioData: Data(count: 10))
+        await until { rig.events.all.contains("sherpa-qwen3 transcribe") && rig.decodes == 2 }
+        rig.test.clear()
+        #expect(rig.test.states.isEmpty)
+        gate.open()
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func selectingOffReleasesTheTestEngineAndForgetsTheChoice() async {
+        let rig = await Rig.make()
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.selectedModel == .qwen3_0_6b)
+        rig.test.select(nil)
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.selectedModel == nil)
+        #expect(rig.defaults.object(forKey: "transcription.test.model") == nil)
+        #expect(rig.test.states.isEmpty)
+        #expect(rig.qwen.unloads == 1)
+        rig.test.run(messageID: "b", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states.isEmpty)
+    }
+
+    /// iOS addition: choosing a different model cancels the runs and clears every state, as Off does.
+    @Test(.timeLimit(.minutes(1)))
+    func selectingAnotherModelCancelsRunsAndClearsStates() async {
+        let rig = await Rig.make()
+        let gate = Gate()
+        rig.qwen.set { $0.gate = gate }
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        await until { rig.events.all.contains("sherpa-qwen3 transcribe") }
+        rig.test.selectedModel = .qwen3_1_7b
+        #expect(rig.test.states.isEmpty)
+        #expect(rig.defaults.string(forKey: "transcription.test.model") == "qwen3-1.7b")
+        gate.open()
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theStoredChoiceIsReadBackAndAnUnknownOneMeansOff() async {
+        let rig = await Rig.make()
+        rig.defaults.set("qwen3-1.7b", forKey: "transcription.test.model")
+        #expect(rig.coordinator(qwen: nil).selectedModel == .qwen3_1_7b)
+        rig.defaults.set("bogus", forKey: "transcription.test.model")
+        #expect(rig.coordinator(qwen: nil).selectedModel == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anAbsentQwenEngineFailsWithTheDownloadSentence() async {
+        let rig = await Rig.make()
+        let noQwen = rig.coordinator(qwen: nil)
+        noQwen.select(.qwen3_0_6b)
+        noQwen.run(messageID: "m", audioData: Data(count: 1))
+        await noQwen.waitUntilIdle()
+        #expect(noQwen.states["m"] == .failed("This test model is not downloaded."))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func decodeTimeExcludesModelLoad() async throws {
+        let rig = await Rig.make()
+        rig.qwen.set {
+            $0.prepareTime = .seconds(5)
+            $0.transcribeTime = .seconds(2)
+        }
+        rig.decodeTime = .seconds(7)
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(abs(try #require(rig.done("m1")).decodeSeconds - 2.0) < 0.0001)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theLoadingStateShowsOnlyWhenTheModelIsNotYetPrepared() async {
+        let rig = await Rig.make()
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        #expect(rig.test.states["a"] == .loadingModel)
+        await rig.test.waitUntilIdle()
+        let gate = Gate()
+        rig.qwen.set { $0.gate = gate }
+        rig.test.run(messageID: "b", audioData: Data(count: 10))
+        #expect(rig.test.states["b"] == .transcribing)
+        gate.open()
+        await rig.test.waitUntilIdle()
+    }
+
+    // MARK: Late writes (atomic state writes)
+
+    /// Parks a run inside the engine's `transcribe`; the wait ignores cancellation, so the run
+    /// resumes after a cancel and tries to write its result.
+    private func parkedRun(_ rig: Rig, _ id: String = "m1") async -> Gate {
+        let gate = Gate()
+        rig.qwen.set {
+            $0.gate = gate
+            $0.ignoreCancel = true
+        }
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: id, audioData: Data(count: 10))
+        await until { rig.events.all.contains("sherpa-qwen3 transcribe") }
+        #expect(rig.test.states[id] == .transcribing)
+        return gate
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aLateWriteAfterCancelDoesNotBringTheStateBack() async {
+        let rig = await Rig.make()
+        let gate = await parkedRun(rig)
+        rig.test.cancel(messageID: "m1")
+        gate.open()
+        await rig.test.waitUntilIdle()
+        #expect(rig.events.all.contains("sherpa-qwen3 transcribe end"))
+        #expect(rig.test.states.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aLateWriteAfterClearDoesNotBringTheStateBack() async {
+        let rig = await Rig.make()
+        let gate = await parkedRun(rig)
+        rig.test.clear()
+        gate.open()
+        await rig.test.waitUntilIdle()
+        #expect(rig.events.all.contains("sherpa-qwen3 transcribe end"))
+        #expect(rig.test.states.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aLateWriteAfterSelectingOffDoesNotBringTheStateBack() async {
+        let rig = await Rig.make()
+        let gate = await parkedRun(rig)
+        rig.test.select(nil)
+        gate.open()
+        await rig.test.waitUntilIdle()
+        #expect(rig.events.all.contains("sherpa-qwen3 transcribe end"))
+        #expect(rig.test.states.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aStaleJobsLateWriteDoesNotOverwriteTheNewRun() async throws {
+        let rig = await Rig.make()
+        let first = await parkedRun(rig)
+        rig.test.cancel(messageID: "m1")
+        let second = Gate()
+        rig.qwen.set {
+            $0.gate = second
+            $0.ignoreCancel = false
+            $0.text = "stale"
+        }
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await until { rig.decodes == 2 }
+        first.open()
+        await until { rig.events.all.contains("sherpa-qwen3 transcribe end") }
+        await until { rig.events.count("sherpa-qwen3 transcribe") == 2 }
+        #expect(rig.done("m1") == nil)
+        rig.qwen.set { $0.text = "fresh" }
+        second.open()
+        await rig.test.waitUntilIdle()
+        #expect(try #require(rig.done("m1")).text == "fresh")
+    }
+
+    /// Parks a run in `prepare` of a cold model, past the point where cancellation can reach it.
+    private func parkedLoad(_ rig: Rig, _ id: String = "m1") async -> Gate {
+        let gate = Gate()
+        rig.qwen.set { $0.prepareGate = gate }
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: id, audioData: Data(count: 10))
+        await until { rig.events.all.contains("sherpa-qwen3 prepare qwen3-0.6b") }
+        #expect(rig.test.states[id] == .loadingModel)
+        return gate
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aRunParkedInLoadingLeavesNoStateAfterCancel() async {
+        let rig = await Rig.make()
+        let gate = await parkedLoad(rig)
+        rig.test.cancel(messageID: "m1")
+        gate.open()
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aRunParkedInLoadingLeavesNoStateAfterClear() async {
+        let rig = await Rig.make()
+        let gate = await parkedLoad(rig)
+        rig.test.clear()
+        gate.open()
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aRunParkedInLoadingLeavesNoStateAfterSelectingOff() async {
+        let rig = await Rig.make()
+        let gate = await parkedLoad(rig)
+        rig.test.select(nil)
+        gate.open()
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aStaleJobFinishingItsLoadDoesNotOverwriteTheNewRun() async {
+        let rig = await Rig.make()
+        let first = await parkedLoad(rig)
+        rig.test.cancel(messageID: "m1")
+        // The new run ends at once, without touching the engine.
+        rig.qwenInstalled = false
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        let failed = TestTranscriptState.failed("This test model is not downloaded.")
+        await until { rig.test.states["m1"] == failed }
+        first.open()
+        await rig.test.waitUntilIdle()
+        // The first run's late Transcribing must not replace the new run's result.
+        #expect(rig.test.states["m1"] == failed)
+    }
+
+    // MARK: Freeing the engine
+
+    @Test(.timeLimit(.minutes(1)))
+    func anErrorFailsTheRunWithTheGenericSentenceAndFreesTheEngine() async {
+        let rig = await Rig.make()
+        rig.qwen.set { $0.failure = FakeError.carrying("oom /data/x") }
+        rig.test.select(.qwen3_1_7b)
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states["m1"] == .failed("The test model could not transcribe this note."))
+        #expect(rig.qwen.unloads == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func lockingTheAppClearsResultsAndFreesTheEngine() async {
+        let rig = await Rig.make()
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.done("a") != nil)
+        rig.test.onAppLocked()
+        #expect(rig.test.states.isEmpty)
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states.isEmpty)
+        #expect(rig.qwen.unloads == 1)
+    }
+
+    /// iOS addition: memory pressure frees the model but keeps the results on screen.
+    @Test(.timeLimit(.minutes(1)))
+    func aMemoryWarningFreesTheEngineAndKeepsTheResults() async {
+        let rig = await Rig.make()
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        rig.test.onMemoryWarning()
+        await rig.test.waitUntilIdle()
+        #expect(rig.done("a") != nil)
+        #expect(rig.qwen.unloads == 1)
+        // The model is cold again, so the next run shows the loading state first.
+        rig.test.run(messageID: "b", audioData: Data(count: 10))
+        #expect(rig.test.states["b"] == .loadingModel)
+        await rig.test.waitUntilIdle()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anUndownloadedWhisperModelFailsBeforeAnyDecode() async {
+        let rig = await Rig.make()
+        rig.whisperInstalled = false
+        rig.test.select(.base)
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.test.states["m1"] == .failed("This test model is not downloaded."))
+        #expect(rig.decodes == 0)
+        #expect(rig.events.all.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theWhisperTestPathUsesItsOwnReadyMarkerOnly() async {
+        let rig = await Rig.make()
+        rig.test.select(.base)
+        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.writtenKeys == ["transcription.test.model", "transcription.whisperkit-test.ready"])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theNormalPathAndTheTestPathEvictEachOther() async throws {
+        let rig = await Rig.make()
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        try await rig.slot.run(.normal) {}
+        #expect(rig.qwen.unloads == 1)
+        #expect(rig.normalEvictions.all.isEmpty)
+        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        await rig.test.waitUntilIdle()
+        #expect(rig.normalEvictions.all == ["normal"])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aFailureElsewhereDoesNotReleaseTheEngineUnderARunningDecode() async {
+        let rig = await Rig.make()
+        let gate = await parkedRun(rig, "b")
+        rig.test.run(messageID: "a", audioData: Data(count: Rig.failingAudio))
+        await until {
+            if case .failed = rig.test.states["a"] { return true }
+            return false
+        }
+        await until { await rig.slot.waitingCount == 1 }
+        #expect(!rig.events.all.contains("sherpa-qwen3 unload"))
+        gate.open()
+        await rig.test.waitUntilIdle()
+        let events = rig.events.all
+        let end = events.firstIndex(of: "sherpa-qwen3 transcribe end")
+        let unload = events.firstIndex(of: "sherpa-qwen3 unload")
+        #expect(end != nil && unload != nil && unload! > end!)
+        #expect(rig.done("b") != nil)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func selectingOffDoesNotReleaseTheEngineUnderARunningDecode() async {
+        let rig = await Rig.make()
+        let gate = await parkedRun(rig, "b")
+        rig.test.select(nil)
+        await until { await rig.slot.waitingCount == 1 }
+        #expect(!rig.events.all.contains("sherpa-qwen3 unload"))
+        gate.open()
+        await rig.test.waitUntilIdle()
+        let events = rig.events.all
+        let end = events.firstIndex(of: "sherpa-qwen3 transcribe end")
+        let unload = events.firstIndex(of: "sherpa-qwen3 unload")
+        #expect(end != nil && unload != nil && unload! > end!)
+    }
+}
+
+// MARK: - Rig
+
+/// The coordinator wired to fakes, a private slot and a private UserDefaults suite, so tests can run
+/// in parallel and the suite shows exactly which keys a run wrote.
+@MainActor
+private final class Rig {
+    static let failingAudio = 99
+
+    let events = Recorder()
+    let normalEvictions = Recorder()
+    let clock = FakeClock()
+    let slot = TranscriptionModelSlot()
+    let suiteName = "TestTranscriptionTests.\(UUID().uuidString)"
+    let defaults: UserDefaults
+    let qwen: FakeEngine
+    let whisper: FakeEngine
+    var qwenInstalled = true
+    var whisperInstalled = true
+    var decodeTime: Duration = .zero
+    var pin: String?
+    var decodes = 0
+    private(set) var test: TestTranscription!
+
+    private init() {
+        defaults = UserDefaults(suiteName: suiteName) ?? .standard
+        qwen = FakeEngine(id: "sherpa-qwen3", events: events, clock: clock)
+        whisper = FakeEngine(id: "whisperkit-test", events: events, clock: clock)
+    }
+
+    static func make() async -> Rig {
+        let rig = Rig()
+        rig.test = rig.coordinator(qwen: rig.qwen)
+        let normal = rig.normalEvictions
+        await rig.slot.register(.normal) { normal.add("normal") }
+        return rig
+    }
+
+    /// A coordinator on this rig's fakes; `qwen: nil` is a build without the Qwen engine.
+    func coordinator(qwen: FakeEngine?) -> TestTranscription {
+        let defaults = defaults
+        let slot = slot
+        let whisper = whisper
+        let clock = clock
+        return TestTranscription(
+            defaults: defaults,
+            slot: slot,
+            makeSession: { engine in
+                TranscriptionSession(
+                    engine: engine,
+                    modelKey: TestTranscription.modelKey,
+                    defaults: defaults,
+                    slotOwner: .test,
+                    slot: slot
+                )
+            },
+            qwenEngine: { qwen },
+            whisperTestEngine: { whisper },
+            qwenInstalled: { [unowned self] _ in qwenInstalled },
+            whisperInstalled: { [unowned self] _ in whisperInstalled },
+            decode: { [unowned self] data in
+                if data.count == Self.failingAudio { throw FakeError.carrying("decode") }
+                decodes += 1
+                clock.advance(by: decodeTime)
+                events.add("decode")
+                return (samples: [Float](repeating: 0, count: data.count * 1600), sampleRate: 16_000)
+            },
+            clean: { $0.trimmingCharacters(in: .whitespaces) },
+            pinnedLanguage: { [unowned self] in pin },
+            memoryFootprint: { 777 },
+            clock: { clock.now() }
+        )
+    }
+
+    /// The keys a run wrote to this rig's own suite.
+    var writtenKeys: Set<String> {
+        Set(defaults.persistentDomain(forName: suiteName)?.keys ?? [String: Any]().keys)
+    }
+
+    func done(_ id: String) -> TestTranscriptResult? {
+        if case let .done(result) = test.states[id] { return result }
+        return nil
+    }
+
+    deinit {
+        UserDefaults().removePersistentDomain(forName: suiteName)
+    }
+}
+
+/// Polls until `condition` holds, or the test's time limit cancels it. The short pause only paces
+/// the poll so it does not starve the main actor; no assertion depends on its length.
+@MainActor
+private func until(_ condition: () async -> Bool) async {
+    while await !condition(), !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+}
+
+private enum FakeError: Error {
+    /// Carries text a failure sentence must never show.
+    case carrying(String)
+}
+
+/// Ordered event log, readable synchronously from the test.
+private final class Recorder: Sendable {
+    private let state = Mutex<[String]>([])
+    func add(_ event: String) { state.withLock { $0.append(event) } }
+    var all: [String] { state.withLock { $0 } }
+    func count(_ event: String) -> Int { all.filter { $0 == event }.count }
+}
+
+/// A monotonic clock the fakes advance by hand.
+private final class FakeClock: Sendable {
+    private let base = ContinuousClock.now
+    private let offset = Mutex<Duration>(.zero)
+    func now() -> ContinuousClock.Instant { base + offset.withLock { $0 } }
+    func advance(by duration: Duration) { offset.withLock { $0 += duration } }
+}
+
+/// One-shot latch. `wait(cancellable: true)` throws `CancellationError` when its task is cancelled;
+/// `cancellable: false` ignores cancellation and returns only once `open` was called.
+private final class Gate: Sendable {
+    private struct State {
+        var isOpen = false
+        var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+    }
+
+    private let state = Mutex(State())
+
+    func open() {
+        let waiters = state.withLock { state in
+            state.isOpen = true
+            defer { state.waiters = [:] }
+            return state.waiters.values
+        }
+        waiters.forEach { $0.resume() }
+    }
+
+    func wait(cancellable: Bool) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                enum Outcome { case wait, open, cancelled }
+                let outcome: Outcome = state.withLock { state in
+                    if state.isOpen { return .open }
+                    if cancellable, Task.isCancelled { return .cancelled }
+                    state.waiters[id] = continuation
+                    return .wait
+                }
+                switch outcome {
+                case .wait: break
+                case .open: continuation.resume()
+                case .cancelled: continuation.resume(throwing: CancellationError())
+                }
+            }
+        } onCancel: {
+            guard cancellable else { return }
+            let waiter = state.withLock { $0.waiters.removeValue(forKey: id) }
+            waiter?.resume(throwing: CancellationError())
+        }
+    }
+}
+
+/// A test engine: records each call, advances the fake clock, and can park in `prepare` or
+/// `transcribe` on a gate.
+private final class FakeEngine: TranscriptionEngine, Sendable {
+    struct Config: Sendable {
+        var text = "  hello world  "
+        var language: String? = "en"
+        var prepareTime: Duration = .zero
+        var transcribeTime: Duration = .zero
+        var gate: Gate?
+        /// When true the `transcribe` gate ignores cancellation, so the run resumes after a cancel.
+        var ignoreCancel = false
+        /// Parks `prepare` (always ignoring cancellation), so a run can be caught loading a cold model.
+        var prepareGate: Gate?
+        var failure: (any Error & Sendable)?
+    }
+
+    private struct Calls {
+        var unloads = 0
+        var requests = 0
+        var lastLanguage: String?
+    }
+
+    let id: String
+    private let events: Recorder
+    private let clock: FakeClock
+    private let config = Mutex(Config())
+    private let calls = Mutex(Calls())
+
+    init(id: String, events: Recorder, clock: FakeClock) {
+        self.id = id
+        self.events = events
+        self.clock = clock
+    }
+
+    func set(_ change: (inout Config) -> Void) { config.withLock { change(&$0) } }
+    var unloads: Int { calls.withLock { $0.unloads } }
+    var requests: Int { calls.withLock { $0.requests } }
+    var lastLanguage: String? { calls.withLock { $0.lastLanguage } }
+
+    func prepare(model: TranscriptionModelID, progress: (@Sendable (Double) -> Void)?) async throws {
+        events.add("\(id) prepare \(model.rawValue)")
+        let current = config.withLock { $0 }
+        try? await current.prepareGate?.wait(cancellable: false)
+        clock.advance(by: current.prepareTime)
+    }
+
+    func transcribe(fileURL: URL, request: TranscriptionRequest) async throws -> TranscriptionOutput {
+        throw TranscriptionEngineError.unavailable
+    }
+
+    func transcribe(samples: [Float], sampleRate: Double, request: TranscriptionRequest) async throws -> TranscriptionOutput {
+        events.add("\(id) transcribe")
+        calls.withLock {
+            $0.requests += 1
+            $0.lastLanguage = request.language
+        }
+        let gated = config.withLock { $0 }
+        try await gated.gate?.wait(cancellable: !gated.ignoreCancel)
+        events.add("\(id) transcribe end")
+        let current = config.withLock { $0 }
+        if let failure = current.failure { throw failure }
+        clock.advance(by: current.transcribeTime)
+        return TranscriptionOutput(text: current.text, language: current.language, confidence: 0)
+    }
+
+    func unload() async {
+        events.add("\(id) unload")
+        calls.withLock { $0.unloads += 1 }
+    }
+}
+#endif
