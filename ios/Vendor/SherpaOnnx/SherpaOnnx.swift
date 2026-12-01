@@ -1,6 +1,5 @@
 // Shroud: vendored from sherpa-onnx 2.0.3 (swift-api-examples/SherpaOnnx.swift); see VENDORED.md.
-// Debug builds only: Release neither compiles this nor links the library.
-#if DEBUG
+// Compiled into every build: the app's voice-note transcription (Qwen3-ASR) runs on it.
 /// swift-api-examples/SherpaOnnx.swift
 /// Copyright (c)  2023  Xiaomi Corporation
 
@@ -2702,4 +2701,3 @@ nonisolated public class ForcedAligner {
     return ForcedAlignmentResult(result: r)
   }
 }
-#endif

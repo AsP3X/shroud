@@ -1,4 +1,3 @@
-#if DEBUG
 import Dispatch
 import Foundation
 import SherpaOnnxC
@@ -13,10 +12,10 @@ nonisolated protocol QwenModelFiles: Sendable {
 
 extension QwenModelStore: QwenModelFiles {}
 
-/// Qwen3-ASR through sherpa-onnx behind `TranscriptionEngine`: the **debug-only** test engine the
-/// owner compares with Whisper (design doc `2026-11-30-qwen3-asr-test-engine-design.md`, "Engine").
-/// The whole file is `#if DEBUG`, so a Release build has neither this type nor a reference to the
-/// library. Behaves like Android's `SherpaQwenEngine` so results compare across the two phones.
+/// Qwen3-ASR through sherpa-onnx behind `TranscriptionEngine`: the test engine the owner compares
+/// with Whisper (design doc `2026-11-30-qwen3-asr-test-engine-design.md`, "Engine"). Compiled into
+/// every build, as the library is linked into every build. Behaves like Android's
+/// `SherpaQwenEngine` so results compare across the two phones.
 ///
 /// Qwen3-ASR takes a bounded input (`maxTotalLen` 512 tokens for prompt, audio and text). sherpa-onnx's
 /// Silero VAD, fed one `vadWindowSize` window at a time, finds the speech in a note and cuts it at
@@ -521,4 +520,3 @@ actor SherpaQwenEngine: TranscriptionEngine {
         }
     }
 }
-#endif

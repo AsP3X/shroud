@@ -1,32 +1,36 @@
-# Vendored: sherpa-onnx 2.0.3 and ONNX Runtime 1.28.2 (iOS static libraries, Debug only)
+# Vendored: sherpa-onnx 2.0.3 and ONNX Runtime 1.28.2 (iOS static libraries)
 
-On-device speech recognition for the **debug-only** Qwen3-ASR test engine
-(`shroud/Services/Transcription/SherpaQwenEngine.swift`; design doc
-`docs/superpowers/specs/2026-11-30-qwen3-asr-test-engine-design.md`). Release builds neither
-compile against nor link anything in this folder.
+On-device speech recognition for voice messages: the app's Qwen3-ASR engine
+(`shroud/Services/Transcription/SherpaQwenEngine.swift`), which replaced Whisper, and in debug
+builds also the Developer screen's test model (background: design doc
+`docs/superpowers/specs/2026-11-30-qwen3-asr-test-engine-design.md`, written when this was a
+debug-only test engine). Every build configuration compiles against and links this folder.
 
 ## Why vendored, and why not through SwiftPM
 
 The upstream Swift package (`https://github.com/k2-fsa/sherpa-onnx`, product `sherpa-onnx`) was
 tried first. It had two problems:
 
-- An Xcode package product is linked into every build configuration, so a Release build contained
-  the whole library: 1204 exported symbols and two embedded framework stubs.
+- An Xcode package product embedded two framework stubs in the app (the library is static, so
+  nothing needs embedding).
 - Resolving the package downloads every binary target of both manifests, including the macOS,
   visionOS and shared variants.
 
-Here the static frameworks are committed unpacked and linked by **Debug-only build settings** on
-the `shroud` app target. There is no package, no build-phase entry and no script, so nothing is
-downloaded or unpacked at build time.
+(The first reason this was vendored, that a package product cannot be linked into Debug alone,
+went away when the engine became the app's own; the static, unpacked frameworks stayed.)
 
-| Setting (app target, Debug configuration only) | Value |
+Here the static frameworks are committed unpacked and linked by **build settings** on the `shroud`
+app target, in both its Debug and Release configurations. There is no package, no build-phase
+entry and no script, so nothing is downloaded or unpacked at build time.
+
+| Setting (app target, Debug and Release configurations) | Value |
 | --- | --- |
 | `FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]` | `$(inherited) $(PROJECT_DIR)/Vendor/SherpaOnnx/iphoneos` |
 | `FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*]` | `$(inherited) $(PROJECT_DIR)/Vendor/SherpaOnnx/iphonesimulator` |
 | `OTHER_LDFLAGS` | `$(inherited) -framework SherpaOnnxC -framework onnxruntime -lc++` |
 
-The `shroudTests` target's Debug configuration has the same two `FRAMEWORK_SEARCH_PATHS` entries
-and no link flags. It needs them because `@testable import shroud` loads the app module, which
+The `shroudTests` target's Debug and Release configurations have the same two
+`FRAMEWORK_SEARCH_PATHS` entries and no link flags. It needs them because `@testable import shroud` loads the app module, which
 imports the `SherpaOnnxC` clang module. The tests run inside the app, which already contains the
 library.
 
@@ -61,9 +65,9 @@ Neither zip had macOS, Mac Catalyst or visionOS slices, so there were none to dr
 | `iphonesimulator/SherpaOnnxC.framework/SherpaOnnxC` (arm64 only) | 25,988,896 | `f7cd630fc89ad6bdeb08b1598dd9afaea70dd8466add00c890055c1d73c76b2a` |
 | `iphonesimulator/onnxruntime.framework/onnxruntime` (arm64 only) | 44,720,648 | `84abfb3c1e61a464befbfa794da237a6b61fbad909525533da63d7a1784bc9e7` |
 | `*/SherpaOnnxC.framework/Headers/sherpa-onnx/c-api/c-api.h` | 186,217 | `1f738de63a206328253ff471edda96b011fa1bd6f2a028f82967a7761abc2edd` |
-| `SherpaOnnx.swift` (patched, see below) | 86,873 | `3638f0e00f436b93a0927c0ab0cbb7e436b1ff75b11e85b862811e87ff447b05` |
+| `SherpaOnnx.swift` (patched, see below) | 86,870 | `7044202e55ee000888a09adeca2928198bfff8df33787b8c1030c8409ad972d3` |
 
-The folder holds 143,856,643 bytes in all, about 36 MB zlib-compressed in git. The binaries are
+The folder holds 143,856,640 bytes in all, about 36 MB zlib-compressed in git. The binaries are
 stored as plain git objects (`.gitattributes` makes no LFS rule for them), the same way
 `ios/Vendor/WebRTC` stores its zip.
 
@@ -74,8 +78,8 @@ bytes, SHA-256 `fe8d3dfc007c6bdaed5b221c3e66a10a2bed3f9e41cd952169186879373011ea
 copyright Xiaomi Corporation. The `shroud` target compiles it by an explicit file reference (it is
 outside the synchronised `shroud/` folder). It is **modified**, mechanically, in three ways:
 
-1. A two-line `// Shroud:` header and `#if DEBUG` go first, with `#endif` last. Release builds then
-   compile it to nothing and never need the `SherpaOnnxC` module.
+1. A two-line `// Shroud:` header goes first. (Until the engine became the app's own, the file was
+   also wrapped in `#if DEBUG` … `#endif`; that guard is gone, since every build compiles it.)
 2. `#if SWIFT_PACKAGE` / `import SherpaOnnxC` / `#endif` becomes a plain `import SherpaOnnxC`.
    Outside a package the guard is false, and upstream expects a bridging header instead.
 3. `nonisolated ` is put before every top-level `public class`, `public func`, `public struct` and
@@ -111,22 +115,23 @@ text = text.replace(old, "import SherpaOnnxC\n")
 text, n = re.subn(r"(?m)^(public (?:class|func|struct) |final class )", r"nonisolated \1", text)
 assert n == 103, n
 head = ("// Shroud: vendored from sherpa-onnx 2.0.3 (swift-api-examples/SherpaOnnx.swift); see VENDORED.md.\n"
-        "// Debug builds only: Release neither compiles this nor links the library.\n"
-        "#if DEBUG\n")
-open(sys.argv[2], "w", encoding="utf-8").write(head + text + ("" if text.endswith("\n") else "\n") + "#endif\n")
+        "// Compiled into every build: the app's voice-note transcription (Qwen3-ASR) runs on it.\n")
+open(sys.argv[2], "w", encoding="utf-8").write(head + text + ("" if text.endswith("\n") else "\n"))
 EOF
 ```
 
 With Xcode 27.2's `lipo`, a second `lipo -thin` run and the patch script each reproduced the
 hashes above exactly.
 
-## Checking that Release stays clean
+## Checking the Release build
+
+The library is static, so it ends up inside the app binary and nothing is embedded for it:
 
 ```bash
 xcodebuild build -project ios/shroud.xcodeproj -scheme shroud -configuration Release \
   -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
-nm -gU <Release-iphoneos>/shroud.app/shroud | grep -cE "SherpaOnnx|OrtGetApiBase|onnxruntime"   # 0
-ls <Release-iphoneos>/shroud.app/Frameworks                                                    # WebRTC.framework only
+nm <Release-iphoneos>/shroud.app/shroud | grep -cE "SherpaOnnx|OrtGetApiBase"   # > 0: the engine is in
+ls <Release-iphoneos>/shroud.app/Frameworks                                     # WebRTC.framework only
 ```
 
 To update: replace the frameworks and the Swift file as above from the new release, update the
