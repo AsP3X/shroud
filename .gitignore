@@ -45,3 +45,6 @@ Thumbs.db
 *.log
 /admin/ui/node_modules/
 /admin/ui/dist/
+
+# Transcription evaluation harness (SwiftPM build products)
+/tools/transcription-eval/QwenRunner/.build/

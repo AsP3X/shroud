@@ -51,42 +51,17 @@ extension QwenModelStore: QwenModelFiles {}
 actor SherpaQwenEngine: TranscriptionEngine {
     static let engineID = "sherpa-qwen3"
 
-    /// Longest stretch of audio decoded at once: the cap `QwenSegments.pack` packs speech up to.
-    /// Measured on the Mac: complete text up to 26 s; 20 s (260 audio tokens of the 512) leaves
-    /// room. Same as Android's `MAX_SEGMENT_SECONDS`.
-    nonisolated static let maxSegmentSeconds: Float = 20
-
-    /// Silero's `maxSpeechDuration`. It is a soft limit: past it the detector only raises its
-    /// threshold to encourage a cut, so a segment can run a few seconds longer. Kept below
-    /// `maxSegmentSeconds` so that such a late cut still lands inside the cap, and unbroken speech
-    /// is cut where the VAD finds a dip instead of blindly by `QwenSegments.split`. Same as
-    /// Android's `VAD_MAX_SPEECH_SECONDS`.
-    nonisolated static let vadMaxSpeechSeconds: Float = 15
-
-    /// Silence that ends a VAD speech segment. The VAD only finds speech; it no longer decides what
-    /// is decoded together, since neighbouring segments are packed into stretches of up to
-    /// `maxSegmentSeconds` with their pauses. The library's 0.25 s splits speech too often. Same as
-    /// Android's `MIN_SILENCE_SECONDS`.
-    nonisolated static let minSilenceSeconds: Float = 0.5
-
-    /// Shortest speech kept as a segment. Mirrors Android, which takes the Kotlin default 0.25 s;
-    /// the Swift wrapper's default is 0.5 s, so it is set explicitly here.
-    nonisolated static let minSpeechSeconds: Float = 0.25
-
-    /// Silero's speech-probability threshold; the library default on both platforms, set explicitly.
-    nonisolated static let vadThreshold: Float = 0.5
-
-    /// Silero's window in samples; the library default on both platforms, set explicitly. The VAD is
-    /// fed one window per call (Android's `VAD_WINDOW_SIZE`).
-    nonisolated static let vadWindowSize = 512
-
-    /// sherpa-onnx `numThreads` for the recogniser. Same as Android's `THREADS`; the load test can
-    /// override it per instance.
-    nonisolated static let threads = 4
-
-    /// Qwen3-ASR's text budget per segment; the library's 128 cuts fast speech inside 20 s.
-    /// Same as Android's `MAX_NEW_TOKENS`. `maxTotalLen` stays at the library's 512.
-    nonisolated static let maxNewTokens = 256
+    // Human: The tuning lives in `QwenDecodeSettings` (shared with the Mac evaluation harness);
+    // these names stay as forwards because `QwenLoadTest` and the tests read them here.
+    // Agent: READS QwenDecodeSettings only; change values there, never here.
+    nonisolated static let maxSegmentSeconds = QwenDecodeSettings.maxSegmentSeconds
+    nonisolated static let vadMaxSpeechSeconds = QwenDecodeSettings.vadMaxSpeechSeconds
+    nonisolated static let minSilenceSeconds = QwenDecodeSettings.minSilenceSeconds
+    nonisolated static let minSpeechSeconds = QwenDecodeSettings.minSpeechSeconds
+    nonisolated static let vadThreshold = QwenDecodeSettings.vadThreshold
+    nonisolated static let vadWindowSize = QwenDecodeSettings.vadWindowSize
+    nonisolated static let threads = QwenDecodeSettings.threads
+    nonisolated static let maxNewTokens = QwenDecodeSettings.maxNewTokens
 
     /// sherpa-onnx gives no confidence for Qwen3-ASR. `TranscriptionOutput.confidence` is not
     /// optional, so 0, as Android's `NO_CONFIDENCE`.
@@ -96,14 +71,12 @@ actor SherpaQwenEngine: TranscriptionEngine {
     /// `TranscriptionEngineError.FAILED`.
     nonisolated static let failedMessage = "This voice message couldn't be transcribed."
 
-    nonisolated private static let sampleRate = TranscriptionPCM.sampleRate
+    nonisolated private static let sampleRate = QwenDecodeSettings.sampleRate
     /// Windows fed between cancellation checks: about one second of audio, as on Android.
     nonisolated private static let cancelCheckWindows = sampleRate / vadWindowSize
-    nonisolated private static let maxSegmentSamples = Int(maxSegmentSeconds) * sampleRate
-    nonisolated private static let languageOption = "language"
-    /// Audio the VAD may hold while speech continues. Segment positions are absolute sample indices
-    /// and the pieces are cut from the engine's own PCM, so this only sizes the VAD's working buffer.
-    nonisolated private static let vadBufferSeconds: Float = 60
+    nonisolated private static let maxSegmentSamples = QwenDecodeSettings.maxSegmentSamples
+    nonisolated private static let languageOption = QwenDecodeSettings.languageOption
+    nonisolated private static let vadBufferSeconds = QwenDecodeSettings.vadBufferSeconds
 
     /// `engineID` for the app's instance; the debug test instance has its own, so its runs never
     /// touch the app's ready marker (`TranscriptionSession.readyKey`).
@@ -473,12 +446,12 @@ actor SherpaQwenEngine: TranscriptionEngine {
                     encoder: paths.encoder,
                     decoder: paths.decoder,
                     tokenizer: paths.tokenizer,
-                    maxTotalLen: 512,
+                    maxTotalLen: QwenDecodeSettings.maxTotalLen,
                     maxNewTokens: maxNewTokens,
-                    temperature: 1e-6,
-                    topP: 0.8,
-                    seed: 42,
-                    hotwords: ""
+                    temperature: QwenDecodeSettings.temperature,
+                    topP: QwenDecodeSettings.topP,
+                    seed: QwenDecodeSettings.seed,
+                    hotwords: QwenDecodeSettings.hotwords
                 )
                 let modelConfig = sherpaOnnxOfflineModelConfig(
                     tokens: "",
@@ -490,10 +463,10 @@ actor SherpaQwenEngine: TranscriptionEngine {
                     qwen3Asr: qwen
                 )
                 var recognizerConfig = sherpaOnnxOfflineRecognizerConfig(
-                    featConfig: sherpaOnnxFeatureConfig(sampleRate: sampleRate, featureDim: 80),
+                    featConfig: sherpaOnnxFeatureConfig(sampleRate: sampleRate, featureDim: QwenDecodeSettings.featureDim),
                     modelConfig: modelConfig,
-                    decodingMethod: "greedy_search",
-                    maxActivePaths: 4
+                    decodingMethod: QwenDecodeSettings.decodingMethod,
+                    maxActivePaths: QwenDecodeSettings.maxActivePaths
                 )
                 guard let recognizer = SherpaOnnxCreateOfflineRecognizer(&recognizerConfig) else {
                     throw TranscriptionEngineError.modelLoadFailed

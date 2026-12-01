@@ -1,0 +1,1 @@
+../../../../../ios/Vendor/SherpaOnnx/iphoneos/SherpaOnnxC.framework/Headers/sherpa-onnx/c-api/c-api.h

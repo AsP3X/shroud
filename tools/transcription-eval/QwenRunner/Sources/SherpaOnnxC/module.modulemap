@@ -1,0 +1,6 @@
+// The sherpa-onnx C API as a clang module, from the header the iOS app vendors (a symlink), so the
+// runner and the app read one header. The dylibs come from $SHROUD_EVAL_HOME (see Package.swift).
+module SherpaOnnxC [system] {
+    header "c-api.h"
+    export *
+}
