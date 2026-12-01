@@ -43,10 +43,17 @@ extension QwenModelStore: QwenModelFiles {}
 actor SherpaQwenEngine: TranscriptionEngine {
     static let engineID = "sherpa-qwen3"
 
-    /// Longest stretch of audio decoded at once: the cap `QwenSegments.pack` packs speech up to, and
-    /// Silero's `maxSpeechDuration`. Measured on the Mac: complete text up to 26 s; 20 s (260 audio
-    /// tokens of the 512) leaves room. Same as Android's `MAX_SEGMENT_SECONDS`.
+    /// Longest stretch of audio decoded at once: the cap `QwenSegments.pack` packs speech up to.
+    /// Measured on the Mac: complete text up to 26 s; 20 s (260 audio tokens of the 512) leaves
+    /// room. Same as Android's `MAX_SEGMENT_SECONDS`.
     nonisolated static let maxSegmentSeconds: Float = 20
+
+    /// Silero's `maxSpeechDuration`. It is a soft limit: past it the detector only raises its
+    /// threshold to encourage a cut, so a segment can run a few seconds longer. Kept below
+    /// `maxSegmentSeconds` so that such a late cut still lands inside the cap, and unbroken speech
+    /// is cut where the VAD finds a dip instead of blindly by `QwenSegments.split`. Same as
+    /// Android's `VAD_MAX_SPEECH_SECONDS`.
+    nonisolated static let vadMaxSpeechSeconds: Float = 15
 
     /// Silence that ends a VAD speech segment. The VAD only finds speech; it no longer decides what
     /// is decoded together, since neighbouring segments are packed into stretches of up to
@@ -89,7 +96,8 @@ actor SherpaQwenEngine: TranscriptionEngine {
     nonisolated private static let cancelCheckWindows = sampleRate / vadWindowSize
     nonisolated private static let maxSegmentSamples = Int(maxSegmentSeconds) * sampleRate
     nonisolated private static let languageOption = "language"
-    /// Audio the VAD may hold while speech continues: three times the segment cap, so it never wraps.
+    /// Audio the VAD may hold while speech continues. Segment positions are absolute sample indices
+    /// and the pieces are cut from the engine's own PCM, so this only sizes the VAD's working buffer.
     nonisolated private static let vadBufferSeconds: Float = 60
 
     nonisolated let id = SherpaQwenEngine.engineID
@@ -348,7 +356,7 @@ actor SherpaQwenEngine: TranscriptionEngine {
                     minSilenceDuration: minSilenceSeconds,
                     minSpeechDuration: minSpeechSeconds,
                     windowSize: vadWindowSize,
-                    maxSpeechDuration: maxSegmentSeconds
+                    maxSpeechDuration: vadMaxSpeechSeconds
                 )
                 var vadConfig = sherpaOnnxVadModelConfig(
                     sileroVad: silero,

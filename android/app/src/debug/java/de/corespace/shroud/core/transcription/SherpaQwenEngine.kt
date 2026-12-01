@@ -251,11 +251,18 @@ class SherpaQwenEngine internal constructor(
         const val ENGINE_ID = "sherpa-qwen3"
 
         /**
-         * Longest stretch of audio decoded at once: the cap [QwenSegments.pack] packs speech up to,
-         * and the VAD's `maxSpeechDuration`. Measured: complete text up to 26 s; 20 s (260 audio
-         * tokens of the 512) leaves room.
+         * Longest stretch of audio decoded at once: the cap [QwenSegments.pack] packs speech up to.
+         * Measured: complete text up to 26 s; 20 s (260 audio tokens of the 512) leaves room.
          */
         const val MAX_SEGMENT_SECONDS = 20f
+
+        /**
+         * The VAD's `maxSpeechDuration`. It is a soft limit: past it the detector only raises its
+         * threshold to encourage a cut, so a segment can run a few seconds longer. Kept below
+         * [MAX_SEGMENT_SECONDS] so that such a late cut still lands inside the cap, and unbroken
+         * speech is cut where the VAD finds a dip instead of blindly by [QwenSegments.split].
+         */
+        const val VAD_MAX_SPEECH_SECONDS = 15f
 
         /**
          * Silence that ends a VAD speech segment. The VAD only finds speech; it no longer decides
@@ -302,12 +309,12 @@ class SherpaQwenEngine internal constructor(
             ),
         )
 
-        /** Silero with the segment cap; the library's default `maxSpeechDuration` is 5 s. */
+        /** Silero with [VAD_MAX_SPEECH_SECONDS]; the library's default `maxSpeechDuration` is 5 s. */
         private fun vadConfig(model: File) = VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(
                 model = model.path,
                 windowSize = VAD_WINDOW_SIZE,
-                maxSpeechDuration = MAX_SEGMENT_SECONDS,
+                maxSpeechDuration = VAD_MAX_SPEECH_SECONDS,
                 minSilenceDuration = MIN_SILENCE_SECONDS,
             ),
             sampleRate = SAMPLE_RATE,
