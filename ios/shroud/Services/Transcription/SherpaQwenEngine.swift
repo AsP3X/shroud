@@ -19,11 +19,13 @@ extension QwenModelStore: QwenModelFiles {}
 /// library. Behaves like Android's `SherpaQwenEngine` so results compare across the two phones.
 ///
 /// Qwen3-ASR takes a bounded input (`maxTotalLen` 512 tokens for prompt, audio and text). sherpa-onnx's
-/// Silero VAD finds the speech in a note; neighbouring speech segments are packed into stretches of
-/// at most `maxSegmentSeconds` (`QwenSegments.pack`), each stretch is cut from the note's 16 kHz audio
-/// with the pauses in it and decoded on its own stream, so the model hears whole passages rather than
-/// single sentences (measured: single sentences decode worse). Each text is cleaned of a prompt header
-/// the model can leak (`QwenOutput`) and the texts are joined (`QwenTranscriptJoin`). A pinned
+/// Silero VAD, fed one `vadWindowSize` window at a time, finds the speech in a note and cuts it at
+/// pauses; neighbouring speech segments are packed into stretches of at most `maxSegmentSeconds`
+/// (`QwenSegments.pack`), and each stretch is cut from the note's 16 kHz audio with the pauses in it
+/// and decoded on its own stream, so the model hears whole passages cut at pauses. (The VAD was once
+/// fed a second at a time; it then ORs the windows of each call and finds almost no pauses, so it gave
+/// 25–35 s segments that were cut blindly every 20 s, often mid-word.) Each text is cleaned of a
+/// prompt header the model can leak (`QwenOutput`) and the texts are joined (`QwenTranscriptJoin`). A pinned
 /// language Qwen3-ASR knows goes in as the per-stream `language` option (`QwenLanguage`); otherwise
 /// the model detects per stretch. sherpa-onnx does not report the detected language.
 ///
@@ -59,7 +61,8 @@ actor SherpaQwenEngine: TranscriptionEngine {
     /// Silero's speech-probability threshold; the library default on both platforms, set explicitly.
     nonisolated static let vadThreshold: Float = 0.5
 
-    /// Silero's window in samples; the library default on both platforms, set explicitly.
+    /// Silero's window in samples; the library default on both platforms, set explicitly. The VAD is
+    /// fed one window per call (Android's `VAD_WINDOW_SIZE`).
     nonisolated static let vadWindowSize = 512
 
     /// sherpa-onnx `numThreads` for the recogniser. Same as Android's `THREADS`; the load test can
@@ -82,8 +85,8 @@ actor SherpaQwenEngine: TranscriptionEngine {
     nonisolated static let loadFailedMessage = "The test model could not be loaded on this phone."
 
     nonisolated private static let sampleRate = TranscriptionPCM.sampleRate
-    /// The VAD is fed a second at a time, as on Android.
-    nonisolated private static let feedSamples = sampleRate
+    /// Windows fed between cancellation checks: about one second of audio, as on Android.
+    nonisolated private static let cancelCheckWindows = sampleRate / vadWindowSize
     nonisolated private static let maxSegmentSamples = Int(maxSegmentSeconds) * sampleRate
     nonisolated private static let languageOption = "language"
     /// Audio the VAD may hold while speech continues: three times the segment cap, so it never wraps.
@@ -239,20 +242,27 @@ actor SherpaQwenEngine: TranscriptionEngine {
         return parts
     }
 
-    // Human: Feeds the VAD a second at a time and collects every speech segment it finds as a range of
-    // sample indices into `pcm`. The VAD only finds speech; what is decoded together is
+    // Human: Feeds the VAD one `vadWindowSize` window at a time, as sherpa-onnx's own examples do, and
+    // collects every speech segment it finds as a range of sample indices into `pcm`. A larger chunk is
+    // judged as speech if any of its windows is, so pauses inside it are missed. A last partial window
+    // is fed as it is: `flush` emits the samples still waiting for a full window (sherpa-onnx 2.0.2
+    // "Fix VAD Flush dropping samples that wait for a full window"; checked on 2.0.3, the last segment
+    // ends at the last sample). The VAD only finds speech; what is decoded together is
     // `QwenSegments.pack`'s choice. The VAD is reset before and after, so nothing of this note
     // outlives the call.
-    // Agent: CALLS native.acceptWaveform/flush/frontSegment/pop/reset; RETURNS ordered ranges clamped
-    // to 0..<pcm.count; THROWS CancellationError between seconds.
+    // Agent: CALLS native.acceptWaveform per window, flush/frontSegment/pop/reset; RETURNS ordered
+    // ranges clamped to 0..<pcm.count; THROWS CancellationError, checked every `cancelCheckWindows`
+    // windows (about a second of audio), not every window.
     private func findSpeech(_ native: Native, pcm: [Float]) throws -> [Range<Int>] {
         var speech: [Range<Int>] = []
         native.resetVad()
         defer { native.resetVad() }
         var offset = 0
+        var windows = 0
         while offset < pcm.count {
-            try Task.checkCancellation()
-            let end = min(offset + Self.feedSamples, pcm.count)
+            if windows % Self.cancelCheckWindows == 0 { try Task.checkCancellation() }
+            windows += 1
+            let end = min(offset + Self.vadWindowSize, pcm.count)
             native.acceptWaveform(Array(pcm[offset ..< end]))
             offset = end
             try collect(native, count: pcm.count, into: &speech)
