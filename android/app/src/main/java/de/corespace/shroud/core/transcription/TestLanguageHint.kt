@@ -26,6 +26,11 @@ object TestLanguageHint {
      * [CHAT_SHARE] of the total weight (a tie never does); else the first of [deviceLanguages]
      * Qwen3-ASR supports; else null. Codes may carry a region or any case (`de-DE`, `DE`, `pt_BR`);
      * negative, zero, NaN and infinite weights are ignored.
+     *
+     * The hint forces the language: a wrong guess makes the model write the note in that language.
+     * The caller passes the history `TranscriptionLanguageMemory.history` returns, which for a chat
+     * with no history of its own is the user's overall history, so a new chat inherits the user's
+     * usual language. The Developer switch turns the hint off.
      */
     fun pick(pinned: String?, chatHistory: Map<String, Double>, deviceLanguages: List<String>): String? {
         if (pinned != null) return supported(pinned)

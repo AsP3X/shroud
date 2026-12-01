@@ -541,4 +541,8 @@ Where the build differs from the design above:
     with a pin. The result line ends with the language the model was told. Why, measured on a Mac
     with "Willst du mit zu Rewe kommen?": without a hint the 1.7B wrote "Reve", and on a less clear
     voice both models wrote Arabic or Chinese; told `German`, the 1.7B wrote "Rewe" and both stayed
-    in German. A hotword list did not help.
+    in German. A hotword list did not help. Two things to know: the hint forces the language, so
+    a wrong guess makes the model write the note in the wrong language (the code at the end of the
+    result line shows which one was told); and a chat with no history of its own uses the user's
+    overall history across chats, as `TranscriptionLanguageMemory.history` returns it, so a new
+    chat inherits the user's usual language. The way out is the switch, or a pin.

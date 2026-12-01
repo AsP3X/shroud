@@ -9,7 +9,11 @@ import Foundation
 /// one or misspells names on unclear speech; told `German`, it stays in German.
 // Human: The rule, in order: the pin (a pin Qwen3-ASR lacks gives nil, never another language);
 // else the chat history's leading language when it is supported and holds at least `chatShare` of
-// the usable weight; else the first supported device language; else nil.
+// the usable weight; else the first supported device language; else nil. The hint forces the
+// language: a wrong guess makes the model write the note in that language. The caller passes the
+// history `TranscriptionLanguageMemory.history` returns, which for a chat with no history of its
+// own is the user's overall history, so a new chat inherits the user's usual language. The
+// Developer switch turns the hint off.
 // Agent: PURE; READS QwenLanguage only.
 nonisolated enum TestLanguageHint {
     /// The share of the chat history's total weight the leading language needs before it is used.
