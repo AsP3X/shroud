@@ -242,8 +242,9 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.unifiedpush.embedded.fcm)
 
-    // Debug builds only: the Qwen3-ASR test engine (src/debug). Release code never references it.
-    debugImplementation(libs.sherpa.onnx)
+    // sherpa-onnx with ONNX Runtime: Qwen3-ASR, the voice-note transcription engine
+    // (SherpaQwenEngine). Its JNI classes are kept by name in proguard-rules.pro.
+    implementation(libs.sherpa.onnx)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

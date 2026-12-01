@@ -34,3 +34,9 @@
     <init>(...);
     <fields>;
 }
+
+# sherpa-onnx (Qwen3-ASR transcription, vendor/sherpa-onnx): its native code finds the Kotlin
+# config classes by name and reads their fields by name (GetFieldID), and builds result objects
+# through their constructors. Renaming or stripping any of them breaks or crashes the native
+# side, and the AAR ships no consumer rules, so the whole package is kept with its members.
+-keep class com.k2fsa.sherpa.onnx.** { *; }

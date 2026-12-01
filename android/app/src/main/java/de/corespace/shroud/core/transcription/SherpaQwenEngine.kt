@@ -18,10 +18,9 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * Qwen3-ASR through sherpa-onnx behind [TranscriptionEngine]: the **debug-only** test engine the
- * owner compares with Whisper (design doc `2026-11-30-qwen3-asr-test-engine-design.md`, "Engine").
- * It lives in the debug source set; release builds have neither this class nor the library
- * ([QwenEngineProvider] answers null there).
+ * Qwen3-ASR through sherpa-onnx behind [TranscriptionEngine] (design doc
+ * `2026-11-30-qwen3-asr-test-engine-design.md`, "Engine"). sherpa-onnx ships in every build; its
+ * classes are kept from R8 by name (`proguard-rules.pro`), because its native code reads them so.
  *
  * Qwen3-ASR takes a bounded input (`maxTotalLen` 512 tokens for prompt, audio and text). sherpa-onnx's
  * Silero VAD, fed one [VAD_WINDOW_SIZE] window at a time, finds the speech in a note and cuts it at

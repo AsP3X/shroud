@@ -12,10 +12,10 @@ import de.corespace.shroud.core.keys.SealedLocalState
 import de.corespace.shroud.core.storage.PrefsFiles
 import de.corespace.shroud.core.transcription.PinnedFileDownloader
 import de.corespace.shroud.core.transcription.ProcessMemory
-import de.corespace.shroud.core.transcription.QwenEngineProvider
 import de.corespace.shroud.core.transcription.QwenModelStore
 import de.corespace.shroud.core.transcription.TranscriptionBenchmark
 import de.corespace.shroud.core.transcription.TranscriptionLanguage
+import de.corespace.shroud.core.transcription.SherpaQwenEngine
 import de.corespace.shroud.core.transcription.SlotOwner
 import de.corespace.shroud.core.transcription.TestLanguageHint
 import de.corespace.shroud.core.transcription.TranscriptionLanguageMemory
@@ -180,7 +180,7 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
                     modelKey = TestTranscription.MODEL_KEY, slot = slot, slotOwner = SlotOwner.Test,
                 )
             },
-            qwenEngine = { QwenEngineProvider.create(qwenModels) },
+            qwenEngine = { SherpaQwenEngine(qwenModels) },
             whisperTestEngine = { WhisperCppEngine(models = whisperModels, state = state, id = TEST_WHISPER_ENGINE_ID) },
             qwenInstalled = qwenModels::isInstalled,
             whisperInstalled = { id -> whisperModels.isInstalled(WhisperModelFile.forId(id.raw) ?: WhisperModelFile.DEFAULT) },
