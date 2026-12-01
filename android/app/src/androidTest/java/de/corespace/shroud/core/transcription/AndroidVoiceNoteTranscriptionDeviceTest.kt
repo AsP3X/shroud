@@ -8,6 +8,7 @@ import de.corespace.shroud.core.voice.AudioPcmDecoder
 import de.corespace.shroud.core.voice.VoiceFormat
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -20,7 +21,10 @@ import kotlin.math.roundToInt
  * Android-recorded means the bytes were written by [AacM4aWriter], the production encoder, not a
  * file assembled by hand. The speech is the public-domain JFK clip in `androidTest/assets/whisper/`
  * (`jfk.wav`), decoded to PCM and resampled to the recorder's 44.1 kHz rate before that encoder.
- * The model is the app's `ggml-base-q5_1`, downloaded by [WhisperModelStore] on first use.
+ * The model is the app's Qwen3-ASR 0.6B ([SherpaQwenEngine]). It is not downloaded here (about
+ * 1 GB): the test skips itself unless the 0.6B and the VAD are already in the app's
+ * `noBackupFilesDir/qwen3-asr/` (placed with `adb` or by the app's download), as
+ * `SherpaQwenEngineDeviceTest` does.
  *
  * An iPhone-recorded note is not in this test. The repo has no `.m4a` or `.caf` voice fixture
  * under `ios/` or anywhere else, and one is not invented here.
@@ -32,8 +36,12 @@ class AndroidVoiceNoteTranscriptionDeviceTest {
 
     @Test
     fun anAndroidRecordedKennedyNoteTranscribes() = runBlocking {
+        assumeTrue(
+            "Qwen3-ASR 0.6B is not on this device",
+            app.container.transcription.qwenModels.isInstalled(TranscriptionModelId.DEFAULT),
+        )
         val voice = app.container.transcription.voice
-        assertTrue("whisper is not on this device", voice.isAvailable.value)
+        assertTrue("on-device transcription is not available on this device", voice.isAvailable.value)
         voice.languageOverride = Locale.forLanguageTag("en")
         try {
             val note = androidNote(instrumentation.context.assets.open("whisper/jfk.wav").use { it.readBytes() })

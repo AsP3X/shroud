@@ -81,7 +81,7 @@ data class DeveloperModelRow(
 /**
  * The model rows under `Off`: the Qwen3-ASR models, then this phone's Whisper models. A Qwen model
  * is Installed when [qwen] has all its files, Downloading while it is [downloading]; Whisper's state
- * is [whisper]'s, and its download stays in Settings › Transcription.
+ * is [whisper]'s, and nothing downloads a Whisper model any more.
  */
 fun developerRows(qwen: QwenModelStore, whisper: WhisperModelStore, downloading: TranscriptionModelId?): List<DeveloperModelRow> {
     fun status(model: TranscriptionModelId, installed: Boolean) = when {
@@ -132,7 +132,7 @@ enum class DeveloperPick {
     /** A Qwen model that is not here: download it, select it when the download succeeds. */
     StartDownload,
 
-    /** A Whisper model that is not here: only Settings › Transcription downloads it; the row stays unselectable. */
+    /** A Whisper model that is not here: nothing downloads Whisper models any more, so the row stays unselectable. */
     WhisperDownloadInSettings,
 
     /** Nothing: a running download is stopped by its Cancel button. */
@@ -157,7 +157,7 @@ object DeveloperCopy {
     const val DELETE_TITLE = "Delete downloaded test models?"
     const val DELETE_MESSAGE =
         "Removes the Qwen3-ASR 1.7B files from this phone and turns the test model off. The app's own model and Whisper models stay."
-    const val WHISPER_DOWNLOAD_HINT = "Download in Settings › Transcription"
+    const val WHISPER_DOWNLOAD_HINT = "Not on this phone. Whisper models are no longer downloaded."
     const val BUSY_HINT = "Another download is running."
     const val CANCEL = "Cancel"
     const val CANCEL_DESCRIPTION = "Cancel download"

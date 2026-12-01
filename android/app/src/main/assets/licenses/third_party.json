@@ -688,7 +688,7 @@
       "text": "Whisper-models-LICENSE.txt",
       "kind": "Model",
       "artifacts": [
-        "Downloaded on first use from huggingface.co/ggerganov/whisper.cpp; not in the APK"
+        "Used only by the debug Developer screen; not downloaded by release builds and not in the APK"
       ]
     },
     {

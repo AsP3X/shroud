@@ -2,8 +2,8 @@ package de.corespace.shroud.core.transcription
 
 /**
  * Which stretches of a note Qwen3-ASR decodes: neighbouring speech packed together ([pack]) and an
- * over-long piece cut ([split]). Pure arithmetic, so it is testable without the debug-only engine
- * that uses it.
+ * over-long piece cut ([split]). Pure arithmetic, so it is testable without [SherpaQwenEngine],
+ * which uses it.
  */
 object QwenSegments {
     /**

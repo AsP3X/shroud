@@ -34,10 +34,10 @@ class TranscribeException(message: String) : Exception(message)
  * (`QwenModelStore`, kept across Log Out) and the audio is decoded and run in-process
  * (`SherpaQwenEngine`).
  *
- * **Seam (W2-INT), owner W3-TRANSCRIPTION**, which implements it on `WhisperModelStore` (download,
- * verify, [prepareModel]) and `WhisperContext` (load, run, language detection) with
+ * **Seam (W2-INT), owner W3-TRANSCRIPTION**, implemented by `VoiceTranscriber` on `QwenModelStore`
+ * (download, verify, [prepareModel]) and `SherpaQwenEngine` (load, VAD segmentation, decode) with
  * `AudioPcmDecoder` (W2-VOICE) for the 16 kHz mono input; `TranscriptionModule.voice` exposes it.
- * Until then [Unavailable].
+ * [Unavailable] is the fallback object.
  */
 interface VoiceTranscription {
     /** The device can transcribe (the native library loads; a model can be installed). */

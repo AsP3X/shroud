@@ -283,7 +283,7 @@ EXTRA = [
         "license": "MIT",
         "text": "Whisper-models-LICENSE.txt",
         "kind": "Model",
-        "artifacts": ["Downloaded on first use from huggingface.co/ggerganov/whisper.cpp; not in the APK"],
+        "artifacts": ["Used only by the debug Developer screen; not downloaded by release builds and not in the APK"],
     },
     # Voice-note transcription with Qwen3-ASR. sherpa-onnx itself is in the release classpath (an
     # OVERRIDES entry); ONNX Runtime ships inside its AAR, and the models are downloaded on first use.

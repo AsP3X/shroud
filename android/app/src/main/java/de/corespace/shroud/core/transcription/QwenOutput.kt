@@ -1,8 +1,8 @@
 package de.corespace.shroud.core.transcription
 
 /**
- * Cleans the text sherpa-onnx returns for one piece of audio decoded by the debug-only Qwen3-ASR
- * test engine. The model's raw output is `language <Name><asr_text><transcript>`; sherpa-onnx strips
+ * Cleans the text sherpa-onnx returns for one piece of audio decoded by Qwen3-ASR
+ * ([SherpaQwenEngine]). The model's raw output is `language <Name><asr_text><transcript>`; sherpa-onnx strips
  * that header most of the time, but with the 1.7B model it leaves it in for some pieces, and the app
  * would show it. Pure string work, so it is testable without the engine.
  */

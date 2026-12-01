@@ -56,7 +56,7 @@ class DeveloperScreenTest {
         assertTrue(texts.toString(), "0.99 GB · Download" in texts)
         assertTrue(texts.toString(), "2.4 GB · Download" in texts)
         assertTrue("Unofficial build. May not load on this phone." in texts)
-        assertTrue(texts.toString(), "60 MB · Download in Settings › Transcription" in texts)
+        assertTrue(texts.toString(), "60 MB · Not on this phone. Whisper models are no longer downloaded." in texts)
         assertTrue(texts.toString(), "Delete downloaded test models" in texts)
     }
 

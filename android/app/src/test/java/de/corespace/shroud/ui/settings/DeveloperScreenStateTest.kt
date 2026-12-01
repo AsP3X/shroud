@@ -150,7 +150,7 @@ class DeveloperScreenStateTest {
         assertEquals("Download", DeveloperCopy.status(DeveloperModelRow.Status.Download, 0.0))
         assertEquals("Downloading 42%", DeveloperCopy.status(DeveloperModelRow.Status.Downloading, 0.424))
         assertEquals("Downloading 0%", DeveloperCopy.status(DeveloperModelRow.Status.Downloading, 0.0))
-        assertEquals("Download in Settings › Transcription", DeveloperCopy.WHISPER_DOWNLOAD_HINT)
+        assertEquals("Not on this phone. Whisper models are no longer downloaded.", DeveloperCopy.WHISPER_DOWNLOAD_HINT)
     }
 
     private val result = TestTranscriptResult("Qwen3-ASR 0.6B", "Kannst du mir bitte morgen das Buch mitbringen?", "de", 12.4, 3.1, 1_500_000_000L)

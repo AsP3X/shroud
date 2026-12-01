@@ -3,7 +3,8 @@ package de.corespace.shroud.core.transcription
 import java.util.Locale
 
 /**
- * The language hint of the debug-only Qwen3-ASR test engine. sherpa-onnx puts the per-stream
+ * The language hint [SherpaQwenEngine] gives Qwen3-ASR (the app's engine, and the debug test
+ * path's). sherpa-onnx puts the per-stream
  * `language` option into the decoder prompt as `"language " + value`, so the value is the English
  * name Qwen3-ASR was trained with (`German`, `English`), not an ISO code.
  *

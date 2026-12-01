@@ -15,7 +15,7 @@ import org.junit.runner.RunWith
 import java.io.File
 
 /**
- * [SherpaQwenEngine] on a device: the debug-only Qwen3-ASR engine loads the 0.6B model through
+ * [SherpaQwenEngine] on a device: the app's Qwen3-ASR engine loads the 0.6B model through
  * sherpa-onnx, segments with the Silero VAD and decodes.
  *
  * The model is not downloaded here. Tests that need it skip themselves unless the 0.6B and the
