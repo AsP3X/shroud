@@ -48,7 +48,7 @@ import java.util.UUID
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TestTranscriptPanelTest {
     private class Engine : TranscriptionEngine {
-        override val id = "sherpa-qwen3"
+        override val id = "sherpa-qwen3-test"
         override suspend fun prepare(model: TranscriptionModelId, progress: ((Double) -> Unit)?) = Unit
         override suspend fun transcribe(pcm16k: FloatArray, request: TranscriptionRequest) = TranscriptionOutput("Kannst du mir bitte helfen?", "de", 0.0, null)
     }

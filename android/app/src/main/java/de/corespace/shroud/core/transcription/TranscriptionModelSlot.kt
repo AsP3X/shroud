@@ -8,7 +8,7 @@ import java.util.concurrent.ConcurrentHashMap
 enum class SlotOwner { Normal, Test }
 
 /**
- * Arbiter that keeps the normal (Whisper) and the test transcription model from being loaded at
+ * Arbiter that keeps the normal (Qwen3-ASR 0.6B) and the test transcription model from being loaded at
  * the same time. One [run] block executes at a time; a block is never interrupted. When the owner
  * of a [run] differs from the owner of the previous one, the previous owner's evictor (registered
  * with [register]) runs first, inside the lock and before the new block, so the old model is freed

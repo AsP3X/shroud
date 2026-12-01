@@ -29,9 +29,10 @@ data class TranscriptionInstallState(
 class TranscribeException(message: String) : Exception(message)
 
 /**
- * On-device transcription of voice notes (P7 decided: whisper.cpp; plan §1.7.13). Nothing leaves the
- * phone: the model weights are public files (`WhisperModelStore`, kept across Log Out) and the audio
- * is decoded and run in-process (`WhisperContext`, W2-WHISPER).
+ * On-device transcription of voice notes (plan §1.7.13; P7 chose whisper.cpp, since replaced by
+ * Qwen3-ASR 0.6B through sherpa-onnx). Nothing leaves the phone: the model weights are public files
+ * (`QwenModelStore`, kept across Log Out) and the audio is decoded and run in-process
+ * (`SherpaQwenEngine`).
  *
  * **Seam (W2-INT), owner W3-TRANSCRIPTION**, which implements it on `WhisperModelStore` (download,
  * verify, [prepareModel]) and `WhisperContext` (load, run, language detection) with

@@ -67,7 +67,7 @@ class VoiceTranscriberTests {
         assertEquals(TranscriptionInstallState.Phase.Downloading, during?.phase)
         assertEquals(0.4, during?.fractionCompleted ?: 0.0, 0.0)
         assertEquals(true, during?.isDeterminate)
-        assertEquals("Whisper", during?.languageName)
+        assertEquals("speech model", during?.languageName)
         assertEquals(TranscriptionInstallState.Idle, rig.voice.install.value)
         assertTrue(rig.voice.modelIsInstalled())
     }
@@ -235,8 +235,8 @@ class VoiceTranscriberTests {
     @Test
     fun aMissingLibraryDoesNotDownloadOrInstall() = runTest {
         val rig = rig(nativeLoaded = false)
-        assertFalse(rig.voice.isAvailable.value)
         assertFalse(rig.voice.prepareModel())
+        assertFalse(rig.voice.isAvailable.value)
         assertEquals(0, rig.engine.prepareCalls)
         try {
             rig.voice.transcribe(byteArrayOf(1), "audio/mp4")
@@ -277,8 +277,22 @@ class VoiceTranscriberTests {
         assertEquals(TranscriptionInstallState.Idle, rig.voice.install.value)
     }
 
+    /** The sherpa-onnx library probe loads a native library: it must not run on the caller's (main) thread. */
+    @Test
+    fun theLibraryProbeRunsOffTheCallersThreadAndOnlyWhenNeeded() = runTest {
+        val caller = Thread.currentThread()
+        val probedOn = mutableListOf<Thread>()
+        val rig = rig(probe = { probedOn += Thread.currentThread(); true })
+        assertTrue("constructing the transcriber probes nothing", probedOn.isEmpty())
+        assertEquals(true, rig.voice.isAvailable.value)
+        rig.voice.transcribe(byteArrayOf(1, 2), "audio/mp4")
+        assertTrue(probedOn.isNotEmpty())
+        assertTrue(probedOn.none { it === caller })
+    }
+
     private fun rig(
         nativeLoaded: Boolean = true,
+        probe: (() -> Boolean)? = null,
         unlock: Boolean = true,
         decode: Pcm16kSource = Pcm16kSource { _, _ -> FloatArray(16_000 * 8) },
     ): Rig {
@@ -292,7 +306,7 @@ class VoiceTranscriberTests {
         language.currentLocaleOverride = Locale.US
         val engine = ScriptEngine()
         val session = TranscriptionSession(engine, prefs, StorageSeal())
-        val voice = VoiceTranscriber(session, language, memory, nativeLoaded, decode)
+        val voice = VoiceTranscriber(session, language, memory, probe ?: { nativeLoaded }, decode)
         engine.install = { voice.install.value }
         return Rig(engine, voice, memory, language, prefs, file, state)
     }

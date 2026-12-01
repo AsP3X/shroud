@@ -1,6 +1,7 @@
 package de.corespace.shroud.core.transcription.test
 
 import de.corespace.shroud.core.storage.StorageSeal
+import de.corespace.shroud.core.transcription.SherpaQwenEngine
 import de.corespace.shroud.core.transcription.SlotOwner
 import de.corespace.shroud.core.transcription.TranscriptionEngine
 import de.corespace.shroud.core.transcription.TranscriptionEngineError
@@ -96,7 +97,7 @@ class TestTranscriptionTest {
         val clock = Clock()
         val prefs = FakeSharedPreferences()
         val slot = TranscriptionModelSlot()
-        val qwen = FakeEngine("sherpa-qwen3", events, clock)
+        val qwen = FakeEngine("sherpa-qwen3-test", events, clock)
         val whisper = FakeEngine("whispercpp-test", events, clock)
         var qwenInstalled = true
         var whisperInstalled = true
@@ -199,12 +200,12 @@ class TestTranscriptionTest {
         rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         assertEquals(
-            listOf("reset peak", "decode", "sherpa-qwen3 prepare qwen3-0.6b", "sherpa-qwen3 transcribe", "sherpa-qwen3 transcribe end"),
+            listOf("reset peak", "decode", "sherpa-qwen3-test prepare qwen3-0.6b", "sherpa-qwen3-test transcribe", "sherpa-qwen3-test transcribe end"),
             rig.events,
         )
         assertEquals(1, rig.decodes)
         assertEquals(setOf("m1"), rig.test.states.value.keys)
-        assertEquals(setOf("transcription.test.model", "transcription.sherpa-qwen3.ready"), rig.prefs.all.keys)
+        assertEquals(setOf("transcription.test.model", "transcription.sherpa-qwen3-test.ready"), rig.prefs.all.keys)
     }
 
     @Test
@@ -232,7 +233,7 @@ class TestTranscriptionTest {
         rig.test.select(TranscriptionModelId.Base)
         rig.test.run("w", ByteArray(10), null)
         runCurrent()
-        assertTrue(rig.events.contains("sherpa-qwen3 transcribe"))
+        assertTrue(rig.events.contains("sherpa-qwen3-test transcribe"))
         assertTrue(rig.events.contains("whispercpp-test prepare base"))
         assertTrue(rig.events.contains("whispercpp-test transcribe"))
         assertEquals("Whisper Base", (rig.test.states.value["w"] as TestTranscriptState.Done).result.modelName)
@@ -459,7 +460,7 @@ class TestTranscriptionTest {
         rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         assertEquals(TestTranscriptState.Transcribing, rig.test.states.value["m1"])
-        assertFalse(rig.events.contains("sherpa-qwen3 transcribe"))
+        assertFalse(rig.events.contains("sherpa-qwen3-test transcribe"))
         rig.clock.now += 100_000_000_000
         normalGate.complete(Unit)
         runCurrent()
@@ -633,6 +634,21 @@ class TestTranscriptionTest {
         assertEquals(setOf("transcription.test.model", "transcription.whispercpp-test.ready"), rig.prefs.all.keys)
     }
 
+    /** The app's Qwen engine is `sherpa-qwen3`; a test run, even with the 1.7B, must not touch its ready marker. */
+    @Test
+    fun aQwenTestRunLeavesTheAppsReadyMarkerAlone() = runTest {
+        val rig = Rig(this)
+        val appMarker = TranscriptionSession.readyKey(SherpaQwenEngine.ENGINE_ID)
+        rig.prefs.edit().putString(appMarker, TranscriptionModelId.Qwen3_0_6B.raw).commit()
+        rig.test.select(TranscriptionModelId.Qwen3_1_7B)
+        rig.test.run("m1", ByteArray(10), null)
+        runCurrent()
+        assertTrue(rig.test.states.value["m1"] is TestTranscriptState.Done)
+        assertEquals(SherpaQwenEngine.TEST_ENGINE_ID, rig.qwen.id)
+        assertEquals("qwen3-0.6b", rig.prefs.getString(appMarker, null))
+        assertEquals("qwen3-1.7b", rig.prefs.getString("transcription.sherpa-qwen3-test.ready", null))
+    }
+
     @Test
     fun theNormalPathAndTheTestPathEvictEachOther() = runTest {
         val rig = Rig(this)
@@ -655,7 +671,7 @@ class TestTranscriptionTest {
         rig.test.run(id, ByteArray(10), null)
         runCurrent()
         assertEquals(TestTranscriptState.LoadingModel, rig.test.states.value[id])
-        assertTrue(rig.events.contains("sherpa-qwen3 prepare qwen3-0.6b"))
+        assertTrue(rig.events.contains("sherpa-qwen3-test prepare qwen3-0.6b"))
         return gate
     }
 
@@ -713,11 +729,11 @@ class TestTranscriptionTest {
         rig.test.run("a", ByteArray(FAILING_AUDIO), null)
         runCurrent()
         assertTrue(rig.test.states.value["a"] is TestTranscriptState.Failed)
-        assertFalse(rig.events.contains("sherpa-qwen3 release"))
+        assertFalse(rig.events.contains("sherpa-qwen3-test release"))
         gate.complete(Unit)
         runCurrent()
-        val end = rig.events.indexOf("sherpa-qwen3 transcribe end")
-        val release = rig.events.indexOf("sherpa-qwen3 release")
+        val end = rig.events.indexOf("sherpa-qwen3-test transcribe end")
+        val release = rig.events.indexOf("sherpa-qwen3-test release")
         assertTrue(end >= 0 && release > end)
         assertTrue(rig.test.states.value["b"] is TestTranscriptState.Done)
     }
@@ -728,9 +744,9 @@ class TestTranscriptionTest {
         val gate = parkedRun(rig, "b")
         rig.test.select(null)
         runCurrent()
-        assertFalse(rig.events.contains("sherpa-qwen3 release"))
+        assertFalse(rig.events.contains("sherpa-qwen3-test release"))
         gate.complete(Unit)
         runCurrent()
-        assertTrue(rig.events.indexOf("sherpa-qwen3 release") > rig.events.indexOf("sherpa-qwen3 transcribe end"))
+        assertTrue(rig.events.indexOf("sherpa-qwen3-test release") > rig.events.indexOf("sherpa-qwen3-test transcribe end"))
     }
 }

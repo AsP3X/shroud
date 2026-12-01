@@ -8,7 +8,7 @@ package de.corespace.shroud.core.transcription
  * Throws [TranscriptionEngineError]. Nothing here sends audio or text off the device.
  */
 interface TranscriptionEngine {
-    /** Stable id, also the prefs suffix of `transcription.<id>.ready` so a test double cannot mark Whisper installed. */
+    /** Stable id, also the prefs suffix of `transcription.<id>.ready` so a test double or test engine cannot mark the app's model installed. */
     val id: String
 
     /** Downloads (if this backend does) and loads [model]. [progress] is 0…1. */

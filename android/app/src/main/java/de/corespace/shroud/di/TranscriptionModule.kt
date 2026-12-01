@@ -11,10 +11,12 @@ import de.corespace.shroud.ShroudApplication
 import de.corespace.shroud.core.keys.SealedLocalState
 import de.corespace.shroud.core.storage.PrefsFiles
 import de.corespace.shroud.core.transcription.PinnedFileDownloader
+import de.corespace.shroud.core.transcription.ModelReleaseHooks
 import de.corespace.shroud.core.transcription.ProcessMemory
 import de.corespace.shroud.core.transcription.QwenModelStore
 import de.corespace.shroud.core.transcription.TranscriptionBenchmark
 import de.corespace.shroud.core.transcription.TranscriptionLanguage
+import de.corespace.shroud.core.transcription.SherpaNative
 import de.corespace.shroud.core.transcription.SherpaQwenEngine
 import de.corespace.shroud.core.transcription.SlotOwner
 import de.corespace.shroud.core.transcription.TestLanguageHint
@@ -27,13 +29,13 @@ import de.corespace.shroud.core.transcription.VoiceTranscription
 import de.corespace.shroud.core.transcription.WhisperCppEngine
 import de.corespace.shroud.core.transcription.WhisperModelFile
 import de.corespace.shroud.core.transcription.WhisperModelStore
-import de.corespace.shroud.core.transcription.WhisperNative
 import de.corespace.shroud.core.transcription.test.QwenDownloads
 import de.corespace.shroud.core.transcription.test.TestTranscription
 import de.corespace.shroud.core.voice.AudioPcmDecoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -42,7 +44,8 @@ import java.util.UUID
 /**
  * On-device transcription (00-plan §1.7.13, P7). Owner: W2-WHISPER (native engine, model
  * store, benchmark), then W3-TRANSCRIPTION — the [voice] `VoiceTranscription` behind the seam
- * W2-INT published, built on [whisperModels] and `WhisperContext`.
+ * W2-INT published. The app transcribes with Qwen3-ASR 0.6B ([qwenModels], [SherpaQwenEngine]);
+ * Whisper ([whisperModels], `WhisperContext`) remains for the debug test path and the benchmark.
  *
  * Created empty by W0-A; only the owner fills it (00-plan §2.0 rule 3, §2.6). Nobody else
  * constructs this package's classes: other packages reach them through this module.
@@ -62,8 +65,9 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
     }
 
     /**
-     * Qwen3-ASR weights (debug test engine) in `noBackupFilesDir/qwen3-asr`: public files, kept
-     * across Log Out, downloaded through the same client and free-space check as [whisperModels].
+     * Qwen3-ASR weights in `noBackupFilesDir/qwen3-asr`: the app's 0.6B (and in debug builds the
+     * 1.7B test model). Public files, kept across Log Out, downloaded through the same client and
+     * free-space check as [whisperModels].
      */
     val qwenModels: QwenModelStore by lazy {
         QwenModelStore(
@@ -74,8 +78,8 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
 
     /**
      * Debug-only: Settings › Developer's Qwen download, kept here so it outlives the screen and
-     * cannot be started twice. Selects a model only after its install succeeded. Not touched in a
-     * release build.
+     * cannot be started twice. Selects a model only after its install succeeded. Its delete removes
+     * the 1.7B test model only, never the app's 0.6B or the VAD. Not touched in a release build.
      */
     val qwenDownloads: QwenDownloads by lazy {
         QwenDownloads(
@@ -89,9 +93,10 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
 
     /**
      * Voice-note transcription for the composer and the bubbles (plan §1.7.13 `VoiceTranscription`).
-     * Built on [whisperModels] and [WhisperCppEngine]. [VoiceTranscription.Unavailable] stays the
-     * fallback object; this is never that object. The native library missing makes [VoiceTranscription.isAvailable]
-     * false and [VoiceTranscriber.transcribe] fail, without downloading a model.
+     * Built on [qwenModels] and [SherpaQwenEngine] (Qwen3-ASR 0.6B, downloaded on first use).
+     * [VoiceTranscription.Unavailable] stays the fallback object; this is never that object. The
+     * sherpa-onnx library missing makes [VoiceTranscription.isAvailable] false and
+     * [VoiceTranscriber.transcribe] fail, without downloading a model.
      */
     val voice: VoiceTranscription by lazy { transcriber }
 
@@ -115,38 +120,38 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
         TranscriptionLanguage(voicePrefs, container.storageSeal)
     }
 
+    /** Runs the app engine's releases for callers that cannot suspend (chat lock, memory trim). */
+    private val releaseScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
+
     /**
-     * The loaded whisper context. Released when chats lock (the engine's own listener) and when
-     * the process is backgrounded, so the weights are not held for a phone that is only waiting.
+     * The app's Qwen3-ASR engine (id `sherpa-qwen3`): downloads the 0.6B on first use. Its model
+     * is freed when chats lock and when the process is backgrounded ([ModelReleaseHooks]), so the
+     * 1.5 to 1.9 GB are not held for a phone that is only waiting. sherpa-onnx cannot abort a
+     * decode, so a release waits for one in progress on the engine's own thread.
      */
-    private val whisperEngine: WhisperCppEngine by lazy {
-        val engine = WhisperCppEngine(models = whisperModels, state = container.keys.sealedLocalState)
-        (container.appContext as? ShroudApplication)?.addOnTrimMemoryListener { level ->
-            if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) engine.releaseWeights()
-        }
+    private val qwenEngine: SherpaQwenEngine by lazy {
+        val engine = SherpaQwenEngine.forApp(qwenModels)
+        ModelReleaseHooks.install(
+            state = container.keys.sealedLocalState,
+            addTrimListener = { listener -> (container.appContext as? ShroudApplication)?.addOnTrimMemoryListener(listener) },
+        ) { releaseScope.launch { engine.release() } }
         engine
     }
 
     /**
-     * Keeps Whisper and the debug-only test model from being loaded together. Null in release
-     * builds, where the session runs without a slot. Normal's evictor is [WhisperCppEngine.release],
-     * which aborts a run in progress; that is safe here only because the slot runs an evictor
-     * when no normal decode is running.
+     * Keeps the app's model and the debug-only test model from being loaded together. Null in
+     * release builds, where the session runs without a slot. Normal's evictor is the app Qwen
+     * engine's [SherpaQwenEngine.release]; the slot runs it only when no normal decode is running.
      */
     val modelSlot: TranscriptionModelSlot? by lazy {
         if (BuildConfig.DEBUG) TranscriptionModelSlot() else null
     }
 
+    /** The app's session: always Qwen3-ASR 0.6B ([TranscriptionSession.forApp]), whatever `transcription.model` holds. */
     private val session: TranscriptionSession by lazy {
         val slot = modelSlot
-        slot?.register(SlotOwner.Normal) { whisperEngine.release() }
-        TranscriptionSession(
-            whisperEngine,
-            voicePrefs,
-            container.storageSeal,
-            slot = slot,
-            slotOwner = SlotOwner.Normal,
-        )
+        slot?.register(SlotOwner.Normal) { qwenEngine.release() }
+        TranscriptionSession.forApp(qwenEngine, voicePrefs, container.storageSeal, slot)
     }
 
     private val transcriber: VoiceTranscriber by lazy {
@@ -154,7 +159,7 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
             session = session,
             language = language,
             memory = languageMemory,
-            nativeLoaded = WhisperNative.isLoaded,
+            nativeLoaded = { SherpaNative.isLoadable },
             decode = { bytes, mime -> AudioPcmDecoder.decodeMono16k(bytes, mime) },
         )
     }
@@ -162,10 +167,11 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
     private val testScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
 
     /**
-     * Debug-only: runs a test model (Qwen3-ASR, or a second Whisper) on a voice note beside the
-     * normal transcript. Null in release builds. Its session shares [modelSlot] with the normal
-     * one; the coordinator is handed no store, no sharing and no language history, so a test
-     * transcript stays in its own memory. It frees its model on memory trim and when chats lock.
+     * Debug-only: runs a test model (Qwen3-ASR, or Whisper) on a voice note beside the normal
+     * transcript. Null in release builds. Its session shares [modelSlot] with the normal one; its
+     * Qwen engine is a second instance (`sherpa-qwen3-test`) that never downloads and keeps its own
+     * ready marker. The coordinator is handed no store, no sharing and no language history, so a
+     * test transcript stays in its own memory. It frees its model on memory trim and when chats lock.
      */
     val testTranscription: TestTranscription? by lazy {
         if (!BuildConfig.DEBUG) return@lazy null
@@ -180,7 +186,7 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
                     modelKey = TestTranscription.MODEL_KEY, slot = slot, slotOwner = SlotOwner.Test,
                 )
             },
-            qwenEngine = { SherpaQwenEngine(qwenModels) },
+            qwenEngine = { SherpaQwenEngine.forTestPath(qwenModels) },
             whisperTestEngine = { WhisperCppEngine(models = whisperModels, state = state, id = TEST_WHISPER_ENGINE_ID) },
             qwenInstalled = qwenModels::isInstalled,
             whisperInstalled = { id -> whisperModels.isInstalled(WhisperModelFile.forId(id.raw) ?: WhisperModelFile.DEFAULT) },

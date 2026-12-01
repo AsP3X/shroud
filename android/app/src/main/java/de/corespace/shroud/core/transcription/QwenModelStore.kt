@@ -7,8 +7,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * One downloadable model of the debug-only Qwen3-ASR test engine: a Hugging Face repository at a
- * pinned commit and the files to fetch from it, each pinned by size and SHA-256.
+ * One downloadable Qwen3-ASR model: a Hugging Face repository at a pinned commit and the files to
+ * fetch from it, each pinned by size and SHA-256.
  *
  * @property id the model this spec installs; [QwenModelCatalog.vad] uses the first Qwen id as a placeholder.
  * @property files paths relative to the model's directory and to the repository root; may have a sub-folder.
@@ -24,7 +24,7 @@ data class QwenModelSpec(
 }
 
 /**
- * The Qwen3-ASR models and the Silero VAD the test engine downloads. Public weights; values recorded
+ * The Qwen3-ASR models and the Silero VAD: the app's 0.6B and the debug-only 1.7B test model. Public weights; values recorded
  * 2026-11-30 (design doc, "Spike findings" → "Catalogue"): the revision is the `main` commit then, and
  * every file is pinned by exact size and SHA-256.
  */
@@ -76,10 +76,32 @@ object QwenModelCatalog {
 }
 
 /**
+ * What [SherpaQwenEngine] needs of the Qwen3-ASR files: where they are, whether they are complete,
+ * and a way to fetch them. [QwenModelStore] is the app's; unit tests pass a fake.
+ */
+interface QwenModelFiles {
+    /** True when every file of [id] and the VAD are in place. */
+    fun isInstalled(id: TranscriptionModelId): Boolean
+
+    /** The folder of [id]'s files. */
+    fun directory(id: TranscriptionModelId): File
+
+    /** The Silero VAD file, shared by every model. */
+    fun vadFile(): File
+
+    /**
+     * Downloads what is missing of [id] and the VAD, verifying every file; [progress] is 0…1.
+     * Throws on any failure; a cancelled caller cancels it.
+     */
+    suspend fun install(id: TranscriptionModelId, progress: (Double) -> Unit)
+}
+
+/**
  * Qwen3-ASR weights on disk: `noBackupFilesDir/qwen3-asr/<model id>/<path>` and
  * `noBackupFilesDir/qwen3-asr/vad/silero_vad.onnx`, apart from `whisper/` because
  * [WhisperModelStore.pruneUnknownFiles] deletes anything it does not know. Public weights, so
- * **kept** across Log Out in debug builds (the wipe keep list names [DIRECTORY] there only).
+ * **kept** across Log Out in every build, like the Whisper weights (the wipe keep list names
+ * [DIRECTORY]).
  *
  * Every file goes through [PinnedFileDownloader]: resumed from its `.part`, size and SHA-256
  * checked, then renamed into place. [install] is safe to repeat after a failure or a cancellation;
@@ -96,20 +118,20 @@ class QwenModelStore(
     private val baseUrl: String = "https://huggingface.co",
     private val catalog: List<QwenModelSpec> = QwenModelCatalog.models,
     private val vad: QwenModelSpec = QwenModelCatalog.vad,
-) {
+) : QwenModelFiles {
     private val lock = Mutex()
 
     /** Where [id]'s files live (the model's own folder; the tokenizer is in its `tokenizer/` sub-folder). */
-    fun directory(id: TranscriptionModelId): File = File(directory, id.raw)
+    override fun directory(id: TranscriptionModelId): File = File(directory, id.raw)
 
     /** The Silero VAD file, shared by every model. */
-    fun vadFile(): File = resolve(File(directory, VAD_DIR), vad.files.first().path)
+    override fun vadFile(): File = resolve(File(directory, VAD_DIR), vad.files.first().path)
 
     /**
      * True when every file of [id] and the VAD exist at their pinned size. Only verified files get
      * their final name, so this cheap check stands in for hashing (as [WhisperModelStore.isInstalled]).
      */
-    fun isInstalled(id: TranscriptionModelId): Boolean {
+    override fun isInstalled(id: TranscriptionModelId): Boolean {
         val spec = specOf(id) ?: return false
         return present(File(directory, VAD_DIR), vad) && present(directory(id), spec)
     }
@@ -122,7 +144,7 @@ class QwenModelStore(
      *   fails the size or SHA-256 check.
      * @throws IllegalArgumentException when [id] is not in the catalogue or a path escapes the directory.
      */
-    suspend fun install(id: TranscriptionModelId, progress: (Double) -> Unit) = lock.withLock {
+    override suspend fun install(id: TranscriptionModelId, progress: (Double) -> Unit): Unit = lock.withLock {
         val spec = requireNotNull(specOf(id)) { "${id.raw} is not in this store's catalog" }
         val total = (vad.totalBytes + spec.totalBytes).toDouble()
         var done = 0L

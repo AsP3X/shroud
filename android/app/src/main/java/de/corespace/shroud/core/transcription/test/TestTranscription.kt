@@ -46,7 +46,7 @@ class TestTranscription(
     private val seal: StorageSeal,
     /** Builds the test session around its first engine; later engines are swapped in with `use`. */
     private val newSession: (TranscriptionEngine) -> TranscriptionSession,
-    /** The Qwen3-ASR engine, or null where it does not exist (a release build). Called at most once. */
+    /** The test path's own Qwen3-ASR engine (`sherpa-qwen3-test`, never downloads), or null when there is none. Called at most once. */
     qwenEngine: () -> TranscriptionEngine?,
     /** The second Whisper instance, with its own ready marker. Called at most once. */
     whisperTestEngine: () -> TranscriptionEngine,

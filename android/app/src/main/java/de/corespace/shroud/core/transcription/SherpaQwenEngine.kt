@@ -32,23 +32,34 @@ import java.util.concurrent.Executors
  * prompt header the model can leak ([QwenOutput]) and the texts are joined ([QwenTranscriptJoin]). The
  * request's language, when Qwen3-ASR knows it, goes in as the per-stream `language` option
  * ([QwenLanguage]) and comes back as the output's language; otherwise the model detects per stretch
- * and the output names none. The test coordinator fills it with its caller's hint
- * ([TestLanguageHint]: the pin, else the chat's usual language, else the phone's). sherpa-onnx does
- * not report the detected language.
+ * and the output names none. The app's request carries the user's pin only; the debug test
+ * coordinator fills it with its caller's hint ([TestLanguageHint]: the pin, else the chat's usual
+ * language, else the phone's). sherpa-onnx does not report the detected language, nor any
+ * language probability.
  *
- * [prepare] never downloads: the files come from [QwenModelStore.install]. Every sherpa object
- * holds native memory and is freed explicitly; all sherpa calls run on one thread (`shroud-qwen`),
- * one decode at a time. Audio and text stay in memory and are never logged.
+ * Two instances exist: the app's ([forApp], id [ENGINE_ID]), whose [prepare] downloads a missing
+ * model through [QwenModelFiles.install] as `WhisperCppEngine` does through `WhisperModelStore`, and
+ * in debug builds the Developer screen's ([forTestPath], id [TEST_ENGINE_ID]), which never
+ * downloads and keeps its own ready marker. Every sherpa object holds native memory and is freed
+ * explicitly; all sherpa calls run on one thread per instance (`shroud-qwen`), one decode at a
+ * time. Audio and text stay in memory and are never logged.
+ *
+ * @param id the engine id, also the suffix of its ready marker `transcription.<id>.ready`.
+ * @param downloadsMissingModel whether [prepare] fetches a missing model (the app's instance) or
+ *   answers [TranscriptionEngineError.ModelUnavailable] (the test instance).
+ * @param loadFailure the sentence shown when the files are there but sherpa-onnx cannot build the
+ *   model from them: the app's generic failure, or the test panel's [TestTranscription.COULD_NOT_LOAD].
  */
 class SherpaQwenEngine internal constructor(
-    private val store: QwenModelStore,
+    private val store: QwenModelFiles,
     private val dispatcher: CoroutineDispatcher,
+    override val id: String = ENGINE_ID,
+    internal val downloadsMissingModel: Boolean = false,
+    private val loadFailure: String = TestTranscription.COULD_NOT_LOAD,
 ) : TranscriptionEngine {
 
-    /** The engine on its own `shroud-qwen` thread. */
-    constructor(store: QwenModelStore) : this(store, qwenDispatcher())
-
-    override val id: String = ENGINE_ID
+    /** An engine on its own `shroud-qwen` thread that never downloads (the device tests' engine). */
+    constructor(store: QwenModelFiles) : this(store, qwenDispatcher())
 
     /** The recogniser and VAD in memory; touched only on [dispatcher]'s one thread. */
     private var loaded: Loaded? = null
@@ -57,18 +68,18 @@ class SherpaQwenEngine internal constructor(
     private var prepared: TranscriptionModelId? = null
 
     /**
-     * Loads [model], first freeing a different one that is loaded. Answers
-     * [TranscriptionEngineError.ModelUnavailable] for a Whisper model or when any of [model]'s
-     * files or the VAD is missing — checked before any native object is built, because a native
-     * constructor can abort the process on a missing file —,
-     * [TranscriptionEngineError.Failed] with [TestTranscription.COULD_NOT_LOAD] when the files are
-     * there but sherpa-onnx cannot build the model from them, and
-     * [TranscriptionEngineError.Unavailable] when the native library cannot load. [progress] gets
-     * 1.0 once the model is loaded.
+     * Downloads [model] when it is missing and this instance [downloadsMissingModel] (reporting the
+     * download's 0…1 to [progress]), then loads it, first freeing a different one that is loaded.
+     * Answers [TranscriptionEngineError.ModelUnavailable] for a Whisper model, for a failed
+     * download, and on an instance that does not download when any of [model]'s files or the VAD
+     * is missing — all checked before any native object is built, because a native constructor
+     * can abort the process on a missing file —, [TranscriptionEngineError.Failed] with
+     * [loadFailure] when the files are there but sherpa-onnx cannot build the model from them, and [TranscriptionEngineError.Unavailable] when the native library cannot
+     * load. A cancelled caller cancels the download. [progress] gets 1.0 once the model is loaded.
      */
     override suspend fun prepare(model: TranscriptionModelId, progress: ((Double) -> Unit)?) {
         if (model.family != TranscriptionModelFamily.Qwen3) throw TranscriptionEngineError.ModelUnavailable()
-        if (!store.isInstalled(model)) throw TranscriptionEngineError.ModelUnavailable()
+        ensureInstalled(model, store, downloadsMissingModel, progress)
         withContext(dispatcher) {
             try {
                 // Recorded first: after a failed load, transcribe retries this model, not the one before.
@@ -234,9 +245,9 @@ class SherpaQwenEngine internal constructor(
 
     /**
      * An installed model sherpa-onnx refused to build. Not [TranscriptionEngineError.ModelUnavailable],
-     * whose sentence blames the connection; the panel shows this fixed sentence as it is.
+     * whose sentence blames the connection; the bubble or the test panel shows [loadFailure] as it is.
      */
-    private fun couldNotLoad() = TranscriptionEngineError.Failed(TestTranscription.COULD_NOT_LOAD)
+    private fun couldNotLoad() = TranscriptionEngineError.Failed(loadFailure)
 
     /** Runs on [dispatcher]. */
     private fun freeLoaded() {
@@ -250,7 +261,47 @@ class SherpaQwenEngine internal constructor(
     private class Loaded(val model: TranscriptionModelId, val recognizer: OfflineRecognizer, val vad: Vad)
 
     companion object {
+        /** The app's instance; its ready marker is `transcription.sherpa-qwen3.ready`. */
         const val ENGINE_ID = "sherpa-qwen3"
+
+        /** The debug Developer screen's instance, apart from the app's so a test run cannot mark the app's model ready. */
+        const val TEST_ENGINE_ID = "sherpa-qwen3-test"
+
+        /** The app's engine: id [ENGINE_ID], downloads a missing model in [prepare]. */
+        fun forApp(store: QwenModelFiles) = SherpaQwenEngine(
+            store, qwenDispatcher(), ENGINE_ID, downloadsMissingModel = true, loadFailure = TranscriptionEngineError.FAILED,
+        )
+
+        /** The debug test path's engine: id [TEST_ENGINE_ID], never downloads (a missing model is "not downloaded"). */
+        fun forTestPath(store: QwenModelFiles) = SherpaQwenEngine(
+            store, qwenDispatcher(), TEST_ENGINE_ID, downloadsMissingModel = false, loadFailure = TestTranscription.COULD_NOT_LOAD,
+        )
+
+        /**
+         * Makes sure [model]'s files and the VAD are on disk before anything native is built: nothing
+         * to do when they are; otherwise [QwenModelFiles.install] when [downloads], forwarding its
+         * 0…1 to [progress]. Like `WhisperCppEngine.prepare`, any download failure becomes
+         * [TranscriptionEngineError.ModelUnavailable] (its sentence asks to check the connection)
+         * and a cancellation passes through. Without [downloads], a missing model is
+         * [TranscriptionEngineError.ModelUnavailable] at once and nothing is fetched.
+         */
+        internal suspend fun ensureInstalled(
+            model: TranscriptionModelId,
+            store: QwenModelFiles,
+            downloads: Boolean,
+            progress: ((Double) -> Unit)?,
+        ) {
+            if (store.isInstalled(model)) return
+            if (!downloads) throw TranscriptionEngineError.ModelUnavailable()
+            try {
+                store.install(model) { fraction -> progress?.invoke(fraction) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                throw TranscriptionEngineError.ModelUnavailable()
+            }
+            if (!store.isInstalled(model)) throw TranscriptionEngineError.ModelUnavailable()
+        }
 
         /**
          * Longest stretch of audio decoded at once: the cap [QwenSegments.pack] packs speech up to.

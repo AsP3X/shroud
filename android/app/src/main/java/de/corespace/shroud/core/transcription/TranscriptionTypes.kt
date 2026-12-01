@@ -1,9 +1,10 @@
 package de.corespace.shroud.core.transcription
 
 /**
- * Whisper model ids, decode profiles and the language-token rules
- * (iOS `TranscriptionTypes.swift`; media-voice-links §9.2). Android offers `base` and `small`
- * only, default **base** (D9) — not iOS's `medium` / default `small`.
+ * Transcription model ids, decode profiles and Whisper's language-token rules
+ * (iOS `TranscriptionTypes.swift`; media-voice-links §9.2). The app transcribes with Qwen3-ASR 0.6B
+ * ([DEFAULT], the only entry of [appModels]). Whisper `base` and `small` (once the default, D9) are
+ * now only the debug Developer screen's test models, with the Qwen3-ASR 1.7B.
  *
  * `VoiceNoteSeek` is not ported: whisper.cpp resumes after an early stop when timestamps are on
  * (§9.2). Contextual [TranscriptionRequest.hints] are carried for the caller; whisper.cpp is not
@@ -13,17 +14,24 @@ enum class TranscriptionModelId(val raw: String, val displayName: String) {
     Base("base", "Base"),
     Small("small", "Small"),
 
-    /** Debug-build test engine only (Qwen3-ASR). Never offered to users, never the default. */
+    /** Qwen3-ASR 0.6B: the app's transcription model ([DEFAULT]); also a test model in debug builds. */
     Qwen3_0_6B("qwen3-0.6b", "Qwen3-ASR 0.6B"),
 
-    /** Debug-build test engine only (Qwen3-ASR). Never offered to users, never the default. */
+    /** Qwen3-ASR 1.7B: a debug-build test model only. Never the app's model. */
     Qwen3_1_7B("qwen3-1.7b", "Qwen3-ASR 1.7B"),
     ;
 
     companion object {
-        val DEFAULT = Base
+        /** The model the app transcribes voice notes with. Never a Whisper model. */
+        val DEFAULT = Qwen3_0_6B
 
-        /** The models users can pick: Whisper's. Every list shown to a user uses this, not [entries]. */
+        /**
+         * The models the app's own transcription may run; the app's session falls back to [DEFAULT]
+         * for anything stored that is not here (`TranscriptionSession.forApp`).
+         */
+        val appModels: List<TranscriptionModelId> = listOf(Qwen3_0_6B)
+
+        /** Whisper's models: debug-build test models in Settings › Developer, not the app's. */
         val whisperModels: List<TranscriptionModelId> = listOf(Base, Small)
 
         fun fromRaw(raw: String?): TranscriptionModelId? = entries.firstOrNull { it.raw == raw }

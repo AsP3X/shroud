@@ -38,7 +38,7 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class TestTranscriptionMenuTest {
     private class FakeEngine(val requests: MutableList<TranscriptionRequest> = ArrayList()) : TranscriptionEngine {
-        override val id = "sherpa-qwen3"
+        override val id = "sherpa-qwen3-test"
         override suspend fun prepare(model: TranscriptionModelId, progress: ((Double) -> Unit)?) = Unit
         override suspend fun transcribe(pcm16k: FloatArray, request: TranscriptionRequest): TranscriptionOutput {
             requests += request

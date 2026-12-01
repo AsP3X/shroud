@@ -15,10 +15,12 @@ import kotlin.coroutines.coroutineContext
  * waits on the first, and a failure leaves the flight clear so the next call retries.
  * Transcriptions run one at a time, in the order they arrived (the queue mutex is fair).
  *
- * Prefs `transcription.model` and `transcription.<engine id>.ready` live in `shroud.voice` and
- * are kept across Log Out. A test engine's id is not `whispercpp`, so it cannot mark the real
- * model ready. A session built with its own [modelKey] (a test engine) keeps its selection apart
- * from `transcription.model`. [StorageSeal] drops that write during a wipe. Model ids are not secrets.
+ * Prefs `<modelKey>` and `transcription.<engine id>.ready` live in `shroud.voice` and are kept
+ * across Log Out. The app's session ([forApp]) reads [QWEN_MODEL_KEY] and runs only
+ * [TranscriptionModelId.appModels]; `transcription.model`, where Whisper builds stored `base` or
+ * `small`, is ignored and left in place. A test engine's id (`sherpa-qwen3-test`,
+ * `whispercpp-test`) is not the app engine's `sherpa-qwen3`, so it cannot mark the app's model
+ * ready. [StorageSeal] drops a write during a wipe. Model ids are not secrets.
  *
  * With a [slot] (debug builds only), [prepare] and [transcribe] each run inside
  * `slot.run(slotOwner)`, so this session never loads or decodes while the other owner does. Without
@@ -31,6 +33,8 @@ class TranscriptionSession(
     private val modelKey: String = MODEL_KEY,
     private val slot: TranscriptionModelSlot? = null,
     private val slotOwner: SlotOwner = SlotOwner.Normal,
+    /** The models [selectedModel] may name; a stored model outside them reads as [TranscriptionModelId.DEFAULT]. Null allows any. */
+    private val models: List<TranscriptionModelId>? = null,
 ) {
     private val gate = Mutex()
     private val queue = Mutex()
@@ -50,9 +54,14 @@ class TranscriptionSession(
         val deferred: CompletableDeferred<Unit>,
     )
 
-    /** The [modelKey] pref (`transcription.model` by default), or [TranscriptionModelId.DEFAULT] (`selectedModel`, `:34-41`). */
+    /**
+     * The [modelKey] pref (`transcription.model` by default) when it names one of [models], else
+     * [TranscriptionModelId.DEFAULT] (`selectedModel`, `:34-41`).
+     */
     val selectedModel: TranscriptionModelId
-        get() = TranscriptionModelId.fromRaw(prefs.getString(modelKey, null)) ?: TranscriptionModelId.DEFAULT
+        get() = TranscriptionModelId.fromRaw(prefs.getString(modelKey, null))
+            ?.takeIf { models == null || it in models }
+            ?: TranscriptionModelId.DEFAULT
 
     fun selectModel(model: TranscriptionModelId) {
         if (seal.isSealed) return
@@ -71,8 +80,8 @@ class TranscriptionSession(
      * loaded, so the next [prepare] really loads it again (as iOS `unload()` does). The ready
      * marker stays: [isPrepared] still means "was downloaded before".
      *
-     * Only the debug test path calls this; the normal session's evictor calls the Whisper engine's
-     * own release, and its next transcribe reloads inside the engine as before.
+     * Only the debug test path calls this; the app session's evictor and its lock and trim hooks
+     * call the Qwen engine's own release, and its next transcribe reloads inside the engine.
      */
     suspend fun release() {
         gate.withLock {
@@ -157,7 +166,28 @@ class TranscriptionSession(
     }
 
     companion object {
+        /** The default [modelKey]: Whisper builds stored the app's model here. The app's session no longer reads it. */
         const val MODEL_KEY = "transcription.model"
+
+        /** The app session's [modelKey]. Nothing writes it yet; absent, the app runs [TranscriptionModelId.DEFAULT]. */
+        const val QWEN_MODEL_KEY = "transcription.qwen.model"
+
+        /**
+         * The app's own session (tap to transcribe, automatic transcription of sent notes): reads
+         * [QWEN_MODEL_KEY] and can only ever run one of [TranscriptionModelId.appModels].
+         */
+        fun forApp(
+            engine: TranscriptionEngine,
+            prefs: SharedPreferences,
+            seal: StorageSeal,
+            slot: TranscriptionModelSlot? = null,
+        ) = TranscriptionSession(
+            engine, prefs, seal,
+            modelKey = QWEN_MODEL_KEY,
+            slot = slot,
+            slotOwner = SlotOwner.Normal,
+            models = TranscriptionModelId.appModels,
+        )
 
         fun readyKey(engineId: String) = "transcription.$engineId.ready"
     }

@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
@@ -21,27 +22,44 @@ fun interface Pcm16kSource {
  * On-device transcription of voice notes (iOS `VoiceTranscriber`, `VoiceTranscriber.swift:81-316`;
  * media-voice-links §9.5). [VoiceTranscription] for the composer and the bubbles.
  *
- * Language: a Settings pin wins; otherwise Whisper detects it once, weighed with the device's
- * languages and this chat's history ([SpokenLanguagePick]), and the note is decoded in it. [transcribe]'s [hints][VoiceTranscription.transcribe]
- * are chat words carried on the request; whisper.cpp does not prompt with them (§9.4).
+ * The app's engine is Qwen3-ASR 0.6B (`SherpaQwenEngine`, through [session]). Language: a Settings
+ * pin goes on the request and the engine is told it when Qwen3-ASR knows the language; otherwise
+ * (Automatic, or a pin Qwen3-ASR lacks) the model detects it. The request still carries the
+ * device's languages and this chat's history (read only), which a Whisper engine would weigh;
+ * Qwen3-ASR does not use them. [transcribe]'s [hints][VoiceTranscription.transcribe] are chat
+ * words carried on the request; neither engine prompts with them (§9.4).
  * A locked history key does not throw: the note is still decoded, and the memory writes nothing.
  * Audio, text and language stats stay on the device. The only network is the model download.
  *
- * Callers are on the main thread (the composer and the bubbles): the audio decode and resample run on
- * [compute] and the sealed stats write on [io], so a long note does not freeze the app.
+ * Callers are on the main thread (the composer and the bubbles): the library probe, the audio
+ * decode and the resample run on [compute] and the sealed stats write on [io], so a long note does
+ * not freeze the app.
+ *
+ * @param nativeLoaded whether the engine's native library loads on this device (`SherpaNative.isLoadable`);
+ *   asked on [compute] the first time a model is prepared or a note transcribed, never on the caller's thread.
  */
 class VoiceTranscriber(
     private val session: TranscriptionSession,
     private val language: TranscriptionLanguage,
     private val memory: TranscriptionLanguageMemory,
-    private val nativeLoaded: Boolean,
+    private val nativeLoaded: () -> Boolean,
     private val decode: Pcm16kSource,
     private val installs: TranscriptionModelInstall = TranscriptionModelInstall(),
     private val compute: CoroutineContext = Dispatchers.Default,
     private val io: CoroutineContext = Dispatchers.IO,
 ) : VoiceTranscription {
-    override val isAvailable: StateFlow<Boolean> = MutableStateFlow(nativeLoaded)
+    private val available = MutableStateFlow(true)
+
+    /**
+     * True until the library probe has run and failed. The probe loads a native library, so it is
+     * not run to fill this: it runs with the first [prepareModel] or [transcribe].
+     */
+    override val isAvailable: StateFlow<Boolean> = available.asStateFlow()
     override val install: StateFlow<TranscriptionInstallState> = installs.state
+
+    /** [nativeLoaded] on [compute]; publishes the answer to [isAvailable]. */
+    private suspend fun libraryLoads(): Boolean =
+        withContext(compute) { nativeLoaded() }.also { available.value = it }
 
     /**
      * One download shared by every caller. False when the library or the download failed.
@@ -50,7 +68,7 @@ class VoiceTranscriber(
      * owner has already finished.
      */
     override suspend fun prepareModel(): Boolean {
-        if (!nativeLoaded) return false
+        if (!libraryLoads()) return false
         val opened = installs.openSessionIfIdle()
         return try {
             session.prepare { fraction ->
@@ -81,7 +99,7 @@ class VoiceTranscriber(
         conversationId: UUID?,
         tracking: UUID?,
     ): String {
-        if (!nativeLoaded) throw TranscribeException(TranscriptionEngineError.UNAVAILABLE)
+        if (!libraryLoads()) throw TranscribeException(TranscriptionEngineError.UNAVAILABLE)
         installs.begin(tracking)
         try {
             try {
@@ -114,6 +132,7 @@ class VoiceTranscriber(
             val text = VoiceTranscript.cleaned(output.text)
             val code = output.language
             val heard = output.languageProbability
+            // Qwen3-ASR returns no language probability, so with it the chat's history no longer learns.
             if (code != null && heard != null && text.isNotEmpty()) {
                 val weight = VoiceTranscript.learningWeight(duration, heard)
                 if (weight > 0.0) withContext(io) { memory.record(code, conversationId, weight) }
@@ -141,9 +160,10 @@ class VoiceTranscriber(
     override fun handOff(from: UUID, to: UUID) = installs.handOff(from, to)
 
     /**
-     * The pin, else one decode in the language Whisper detects, weighed with the device's
-     * languages and this chat's history (`decodeVoiceNote`, `VoiceTranscriber.swift`). A note is
-     * never decoded again in a language Whisper did not hear: forced, it translates.
+     * One decode with the pin, else with the language left to the engine (`decodeVoiceNote`,
+     * `VoiceTranscriber.swift`). The device's languages and this chat's history go on the request
+     * for an engine that weighs its detection with them (Whisper); Qwen3-ASR detects on its own.
+     * A note is never decoded again in a language the engine did not hear: forced, it translates.
      */
     private suspend fun decodeVoiceNote(pcm: FloatArray, contextual: List<String>, conversationId: UUID?): TranscriptionOutput {
         val request = TranscriptionRequest.voiceNote(
@@ -159,7 +179,8 @@ class VoiceTranscriber(
         error.message?.takeIf { it.isNotBlank() } ?: TranscriptionEngineError.FAILED
 
     private companion object {
-        const val MODEL_NAME = "Whisper"
+        /** Named in the bubble's and Settings' download line: "Downloading speech model…". */
+        const val MODEL_NAME = "speech model"
         const val SAMPLE_RATE = 16_000
     }
 }
