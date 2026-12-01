@@ -50,6 +50,11 @@ data class MediaMessagePayload(
     /** An audio [KIND_FILE]'s artist tag, as [ti]. */
     val ar: String? = null,
     /**
+     * A voice note's place in a take longer than one note (docs/voice-takes.md): the wire fields `tk`,
+     * `tp` and `tn`, kept only when all three are well-formed ([VoiceTake]). Null on every ordinary note.
+     */
+    val take: VoiceTake? = null,
+    /**
      * The recipient ([SealedRecipient], security audit M7): set when sealing, checked on open from
      * the plaintext itself. [parse] does not read it back, so a parsed payload re-encoded never
      * carries an old recipient along.
@@ -97,7 +102,7 @@ data class MediaMessagePayload(
     val previewJpeg: ByteArray? get() = th?.takeIf { it.isNotEmpty() }?.let(B64::decodeStrict)
 
     /**
-     * Stable object JSON (`:157-174`): `t`, `mime`, `w`, `h`, `k` always, the rest only when set; no
+     * Stable object JSON (`:157-174`): `t`, `mime`, `w`, `h`, `k` always, the rest only when set ([take] as `tk`, `tp`, `tn`); no
      * pretty printing. Key order is free (iOS writes an unordered dictionary); `re` and `lp` are
      * written as their sorted wire objects.
      */
@@ -119,13 +124,20 @@ data class MediaMessagePayload(
         pg?.let { fields["pg"] = JsonPrimitive(it) }
         ti?.let { fields["ti"] = JsonPrimitive(it) }
         ar?.let { fields["ar"] = JsonPrimitive(it) }
+        // Human: A note of a take longer than one note names the take, its place and the count
+        // (docs/voice-takes.md); all three or none, so an ordinary note is unchanged on the wire.
+        take?.let {
+            fields[VoiceTake.KEY_ID] = JsonPrimitive(it.id)
+            fields[VoiceTake.KEY_PART] = JsonPrimitive(it.part)
+            fields[VoiceTake.KEY_COUNT] = JsonPrimitive(it.count)
+        }
         to?.let { fields[SealedRecipient.KEY] = SealedRecipient.wire(it) }
         return LenientJson.encodeToBytes(JsonObject(fields))
     }
 
     override fun toString(): String =
         "MediaMessagePayload(t=$t, mime=$mime, w=$w, h=$h, d=$d, s=$s, caption=${c != null}, preview=${th != null}, " +
-            "waveform=${wf != null}, reply=${re != null}, link=${lp != null}, name=${n != null}, pages=$pg, title=${ti != null}, artist=${ar != null})"
+            "waveform=${wf != null}, reply=${re != null}, link=${lp != null}, name=${n != null}, pages=$pg, title=${ti != null}, artist=${ar != null}, take=${take?.let { "${it.part}/${it.count}" }})"
 
     companion object {
         const val KIND_IMAGE = "image"
@@ -170,7 +182,8 @@ data class MediaMessagePayload(
          * after trimming. Strings are trimmed (blank → absent), `null` counts as absent, numbers may be
          * doubles (`1500.0` → 1500) or numeric strings, `mime` defaults to `application/octet-stream`,
          * `w`/`h` to 0, a `pg` below 1 to absent; `re`/`lp` are read only when they are objects and dropped when broken
-         * (`lp` also when its URL is not one of the caption's links, [LinkPreview.ofText]); unknown keys are ignored.
+         * (`lp` also when its URL is not one of the caption's links, [LinkPreview.ofText]); `tk`/`tp`/`tn` are kept
+         * only when all three are well-formed ([VoiceTake.parse]); unknown keys are ignored.
          */
         fun parse(obj: JsonObject): MediaMessagePayload? {
             val t = LenientJson.trimmedString(obj["t"]) ?: return null
@@ -197,6 +210,8 @@ data class MediaMessagePayload(
                 pg = LenientJson.int(obj["pg"])?.takeIf { it >= 1 },
                 ti = LenientJson.trimmedString(obj["ti"]),
                 ar = LenientJson.trimmedString(obj["ar"]),
+                // All three take fields well-formed, or none (docs/voice-takes.md, "Reading the fields").
+                take = VoiceTake.parse(obj),
             )
         }
     }

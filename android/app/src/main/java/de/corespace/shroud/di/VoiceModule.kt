@@ -20,8 +20,10 @@ import de.corespace.shroud.core.voice.PcmSource
 import de.corespace.shroud.core.voice.VoiceCaptureFactory
 import de.corespace.shroud.core.voice.VoiceEncoder
 import de.corespace.shroud.core.voice.VoiceFormat
+import de.corespace.shroud.core.voice.VoiceNoteAudio
 import de.corespace.shroud.core.voice.VoicePlaybackCoordinator
 import de.corespace.shroud.core.voice.VoiceRecorder
+import de.corespace.shroud.core.voice.VoiceTakeQueue
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -83,6 +85,16 @@ class VoiceModule(container: AppContainer) : AppModule(container) {
             container.appScope,
             // One sound at a time (docs/file-sharing.md §11.5): a voice note stops an audio file.
             onStarting = { if (audioFilesLazy.isInitialized()) audioFiles.stopForOtherSound() },
+            // Human: A take longer than one note plays as one (docs/voice-takes.md): the note after the
+            // one that ended, when its audio is already on this phone. A next note that is missing or
+            // not downloaded ends playback — nothing is fetched here, the bubble does that when it appears.
+            // Agent: READS messaging threads and the sealed media cache (mediaBytes); no network.
+            nextInTake = { ended ->
+                val messaging = container.messaging.controller
+                VoiceTakeQueue.nextAfter(messaging.threads.value, ended)?.let { next ->
+                    messaging.mediaBytes(next.id)?.let { audio -> VoiceNoteAudio(next.id, audio) }
+                }
+            },
         )
     }
 

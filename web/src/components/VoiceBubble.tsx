@@ -9,7 +9,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
-import { LoaderCircle, Pause, Play } from "lucide-react";
+import { LoaderCircle, Pause, Play, RotateCw } from "lucide-react";
 import type { ChatMessage } from "../messaging";
 import {
   formatVoiceTime,
@@ -157,8 +157,11 @@ export function VoiceBubble({
   inTail = false,
   quote,
   meta = null,
+  onRetry,
 }: {
   message: ChatMessage;
+  /** Sends a note of ours that failed again; without it a failed note has no "Send again". */
+  onRetry?: (message: ChatMessage) => void;
   loadVoice: (message: ChatMessage) => Promise<Uint8Array | null>;
   /** Active in-chat search; a transcript that matches unfolds to show the hit. */
   query?: string;
@@ -414,6 +417,18 @@ export function VoiceBubble({
                 aria-label={`Playback speed ${rateLabel}`}
               >
                 {rateLabel}
+              </button>
+            ) : null}
+            {message.isMine && message.failed && onRetry ? (
+              <button
+                type="button"
+                className="voice-retry"
+                onClick={() => onRetry(message)}
+                aria-label="Send voice message again"
+                title="Send again"
+              >
+                <RotateCw size={12} aria-hidden="true" />
+                Send again
               </button>
             ) : null}
             {open ? null : meta}

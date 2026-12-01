@@ -300,6 +300,24 @@ pub async fn send_message(
         }
     }
 
+    // Human: The account's stored ciphertext, this message included (the trigger of migration
+    // 033 has just counted it, and holds the row until commit, so parallel sends queue here and
+    // cannot pass the quota together). Over it, the send is refused and the transaction, with the
+    // message and its count, is rolled back. A replay of a message already stored never gets
+    // here: it is answered from the stored row above.
+    // Agent: DB SELECT message_usage in this transaction; 413 MESSAGE_QUOTA_EXCEEDED writes nothing.
+    if state.message_quota_bytes > 0 {
+        let used: i64 = sqlx::query_scalar(r#"SELECT bytes FROM message_usage WHERE user_id = $1"#)
+            .bind(auth.user_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|err| AppError::Internal(format!("message quota read failed: {err}")))?
+            .unwrap_or(0);
+        if used as u64 > state.message_quota_bytes {
+            return Err(AppError::message_quota_exceeded());
+        }
+    }
+
     if let Some(media_id) = body.media_object_id {
         sqlx::query(
             r#"

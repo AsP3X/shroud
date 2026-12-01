@@ -2,21 +2,25 @@ import AVFoundation
 import Foundation
 import Observation
 
-/// Records compressed voice messages (M4A/AAC) for E2E media upload, and captures a
-/// normalised amplitude envelope so the composer can draw a live waveform and the sent
-/// message can carry a real (not decorative) one.
+/// Records voice messages (M4A/AAC) for E2E media upload, and captures a normalised amplitude
+/// envelope so the composer can draw a live waveform and each sent note can carry a real (not
+/// decorative) one.
 ///
-/// Human: Metering runs on a 20 Hz timer while recording. Every tick appends one sample to
-/// `envelope`; `VoiceWaveform.downsample` averages that envelope down to the fixed-size array we
-/// seal into the message payload. `liveLevels` is the tail of the envelope, which is what the
-/// recording bar animates.
-/// Agent: OWNS AVAudioRecorder + AVAudioSession(.playAndRecord). WRITES a temp .m4a in
-/// NSTemporaryDirectory, always removed in `finish`/`cancel`. Deactivates the session on stop so
-/// playback is not left routed to the earpiece. Never touches network or key material.
+/// Human: A take has no length limit, but one voice note does (20 minutes,
+/// `docs/voice-takes.md`): a take that runs longer carries on into a further note, and nothing
+/// may be lost or repeated in between. So the recorder owns the microphone's sample stream
+/// (`VoiceSampleSource`) for the whole take and only changes which file the samples go to
+/// (`VoiceTakeAssembler`); the microphone is never stopped or reopened between notes. Levels are
+/// metered from the same samples, one per 50 ms: `liveLevels` is their tail, which the recording
+/// bar animates, and each note's own levels become its waveform.
+/// Agent: OWNS one `VoiceSampleSource` and the take's writing task per take; CALLS `VoiceCapture`
+/// for permission, the audio session (`.playAndRecord` while recording, back to playback after)
+/// and the temp files, which are always removed in `finish`/`cancel` (they hold plaintext audio).
+/// Never touches network or key material.
 @Observable
 @MainActor
 final class VoiceRecorder {
-    enum RecorderError: Error, LocalizedError {
+    nonisolated enum RecorderError: Error, LocalizedError {
         case permissionDenied
         case alreadyRecording
         case notRecording
@@ -32,7 +36,7 @@ final class VoiceRecorder {
         }
     }
 
-    /// Finished recording ready to seal and upload.
+    /// One finished note ready to seal and upload.
     struct Recording: Sendable {
         let data: Data
         let durationMs: Int
@@ -41,26 +45,56 @@ final class VoiceRecorder {
     }
 
     /// Anything shorter than this is treated as an accidental tap, not a message.
-    static let minimumDuration: TimeInterval = 0.6
+    nonisolated static let minimumDuration: TimeInterval = 0.6
     /// Bucket count sealed into the payload — enough detail for the widest bubble.
-    static let waveformBuckets = 44
+    nonisolated static let waveformBuckets = 44
 
     private(set) var isRecording = false
-    /// Seconds since `start()`; refreshed at metering rate so the timer can show centiseconds.
+    /// Seconds of audio in the whole take, across all its notes; refreshed at metering rate so
+    /// the timer can show centiseconds.
     private(set) var elapsed: TimeInterval = 0
     /// Most recent normalised levels (0…1), oldest first — drives the live waveform.
     private(set) var liveLevels: [Float] = []
+    /// Which note of the take is being recorded, from 1 (`docs/voice-takes.md`).
+    private(set) var note = 1
 
-    /// Full normalised envelope for the take; downsampled on finish.
-    private var envelope: [Float] = []
-    private var recorder: AVAudioRecorder?
-    private var fileURL: URL?
-    private var startedAt: Date?
-    private var meterTask: Task<Void, Never>?
+    /// A take in progress.
+    private struct ActiveTake {
+        let id: Int
+        let source: any VoiceSampleSource
+        /// Writes the samples into notes; ends when the source's stream does.
+        let writing: Task<VoiceTakeOutcome, Never>
+        /// Carries the take's levels over to this actor.
+        let metering: Task<Void, Never>
+    }
+
+    private let capture: any VoiceCapture
+    private let format: VoiceTakeFormat
+    /// The least time between two levels reaching the bar.
+    ///
+    /// Human: The microphone hands over about a tenth of a second at a time, which is two levels
+    /// at once; shown as they come, the bar and the timer would move in jerks. Spaced a little
+    /// under the 50 ms they are metered at, they move as evenly as they did when a timer read
+    /// the meter, and never fall behind.
+    private let levelSpacing: Duration
+    private var active: ActiveTake?
+    private var isStarting = false
+    private var takeCount = 0
+    /// Counts `cancel()` calls, so a start in progress can tell it was discarded.
+    private var discards = 0
 
     /// How many live samples the recording bar shows at once.
     private let liveWindow = 44
-    private let meterInterval: Duration = .milliseconds(50)
+
+    init(
+        capture: any VoiceCapture = MicrophoneCapture(),
+        format: VoiceTakeFormat = .standard,
+        levelSpacing: Duration = .milliseconds(40)
+    ) {
+        self.capture = capture
+        self.format = format
+        self.levelSpacing = levelSpacing
+    }
 
     // MARK: - Permission
 
@@ -73,100 +107,124 @@ final class VoiceRecorder {
     // MARK: - Lifecycle
 
     func start() async throws {
-        guard !isRecording else { throw RecorderError.alreadyRecording }
+        guard !isRecording, !isStarting else { throw RecorderError.alreadyRecording }
+        isStarting = true
+        defer { isStarting = false }
+        let discardsBefore = discards
 
-        guard await Self.requestPermission() else { throw RecorderError.permissionDenied }
-
-        try await ChatAudioSession.shared.activate(.voiceRecord)
-
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("shroud-voice-\(UUID().uuidString).m4a")
-        let settings: [String: Any] = [
-            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
-            AVSampleRateKey: 44_100,
-            AVNumberOfChannelsKey: 1,
-            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
-        ]
-        let recorder = try AVAudioRecorder(url: url, settings: settings)
-        recorder.isMeteringEnabled = true
-        guard recorder.record() else { throw RecorderError.encodeFailed }
-
-        self.recorder = recorder
-        fileURL = url
-        isRecording = true
-        startedAt = Date()
-        elapsed = 0
-        envelope = []
-        liveLevels = []
-        startMetering()
-    }
-
-    /// Stops, keeps the audio, and returns it with its duration + waveform.
-    /// Returns `nil` when the take was too short to be a real message.
-    func finish() throws -> Recording? {
-        guard isRecording, let recorder, let fileURL else {
-            throw RecorderError.notRecording
+        guard await capture.requestPermission() else { throw RecorderError.permissionDenied }
+        try await capture.activateSession()
+        // Discarded while the permission or the session was being asked for (the thread closed,
+        // a call began): the microphone must not open for a take nobody is waiting for.
+        guard discards == discardsBefore else {
+            capture.releaseSession()
+            throw CancellationError()
         }
-        let duration = recorder.currentTime
-        // Read both of these off the recorder/envelope *before* tearing down — `teardown`
-        // stops the recorder (which zeroes `currentTime`) and clears live state.
-        let captured = VoiceWaveform.downsample(envelope, buckets: Self.waveformBuckets)
-        teardown(recorder: recorder)
 
-        defer { removeFile(fileURL) }
+        let first: any VoiceNoteWriter
+        do {
+            first = try capture.openNote()
+        } catch {
+            capture.releaseSession()
+            throw RecorderError.encodeFailed
+        }
+        let source = capture.makeSource()
+        let samples: AsyncStream<[Float]>
+        do {
+            samples = try source.start()
+        } catch {
+            first.remove()
+            capture.releaseSession()
+            throw RecorderError.encodeFailed
+        }
 
-        guard duration >= Self.minimumDuration else { return nil }
-
-        let data = try Data(contentsOf: fileURL)
-        guard !data.isEmpty else { throw RecorderError.encodeFailed }
-
-        return Recording(
-            data: data,
-            durationMs: max(Int((duration * 1000).rounded()), 1),
-            waveform: captured
-        )
+        takeCount += 1
+        let id = takeCount
+        let (progress, progressContinuation) = AsyncStream<VoiceTakeProgress>.makeStream()
+        // Off the main actor: encoding and file work never wait for, or hold up, the UI.
+        let writing = Task.detached(priority: .userInitiated) { [capture, format] in
+            await VoiceTakeAssembler.consume(
+                samples,
+                first: first,
+                format: format,
+                openNext: { try capture.openNote() },
+                progress: progressContinuation
+            )
+        }
+        let metering = Task { [weak self, levelSpacing] in
+            let clock = ContinuousClock()
+            var shownAt: ContinuousClock.Instant?
+            for await step in progress {
+                if levelSpacing > .zero, let shownAt {
+                    try? await clock.sleep(until: shownAt + levelSpacing)
+                }
+                if Task.isCancelled { return }
+                shownAt = clock.now
+                self?.show(step, ofTake: id)
+            }
+        }
+        active = ActiveTake(id: id, source: source, writing: writing, metering: metering)
+        isRecording = true
+        elapsed = 0
+        liveLevels = []
+        note = 1
     }
 
-    /// Stops and throws the audio away (slide-to-cancel, trash button, view teardown).
+    /// Stops, keeps the audio, and returns the take's notes in the order they were spoken, each
+    /// with its duration and waveform. Empty when the take was too short to be a real message.
+    func finish() async throws -> [Recording] {
+        guard let take = active else { throw RecorderError.notRecording }
+        end(take)
+        // The stream ended with the source: this is every sample up to the stop, written.
+        let outcome = await take.writing.value
+        take.metering.cancel()
+
+        let minimumFrames = format.minimumFrames
+        // Closing and reading the files is blocking work; they are deleted in there either way.
+        let notes = try await Task.detached(priority: .userInitiated) {
+            try outcome.finished(minimumFrames: minimumFrames)
+        }.value
+        return notes.map { audio in
+            Recording(
+                data: audio.data,
+                durationMs: max(Int((format.seconds(audio.frames) * 1000).rounded()), 1),
+                waveform: VoiceWaveform.downsample(audio.envelope, buckets: Self.waveformBuckets)
+            )
+        }
+    }
+
+    /// Stops and throws every note of the take away (slide-to-cancel, trash button, view
+    /// teardown).
     func cancel() {
-        guard let recorder else {
+        discards += 1
+        guard let take = active else {
             // Still clear any stale UI state if we were mid-teardown.
             resetState()
             return
         }
-        teardown(recorder: recorder)
-        if let fileURL { removeFile(fileURL) }
+        end(take)
+        take.metering.cancel()
+        // Stops the writing where it is; the files go once it has let go of them.
+        take.writing.cancel()
+        Task.detached(priority: .utility) {
+            await take.writing.value.removeFiles()
+        }
     }
 
     // MARK: - Metering
 
-    private func startMetering() {
-        meterTask?.cancel()
-        meterTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: self?.meterInterval ?? .milliseconds(50))
-                guard let self, self.isRecording else { return }
-                self.sampleLevel()
-            }
-        }
-    }
-
-    private func sampleLevel() {
-        guard let recorder, let startedAt else { return }
-        recorder.updateMeters()
-        let level = Self.normalize(
-            average: recorder.averagePower(forChannel: 0),
-            peak: recorder.peakPower(forChannel: 0)
-        )
-        envelope.append(level)
-        liveLevels.append(level)
+    private func show(_ step: VoiceTakeProgress, ofTake id: Int) {
+        // A level of a take that has ended must not move the bar of the next one.
+        guard active?.id == id else { return }
+        liveLevels.append(step.level)
         if liveLevels.count > liveWindow {
             liveLevels.removeFirst(liveLevels.count - liveWindow)
         }
-        elapsed = Date().timeIntervalSince(startedAt)
+        elapsed = format.seconds(step.frames)
+        note = step.note
     }
 
-    /// Maps AVAudioRecorder's dB scale (-160…0) onto 0…1.
+    /// Maps a decibel scale (-160…0) onto 0…1.
     ///
     /// Human: Speech sits around -40…-5 dB, so a linear dB map would leave every bar pinned near
     /// the floor. We clamp to a -50 dB noise floor, blend average with peak so transients still
@@ -183,30 +241,19 @@ final class VoiceRecorder {
 
     // MARK: - Teardown
 
-    private func teardown(recorder: AVAudioRecorder) {
-        meterTask?.cancel()
-        meterTask = nil
-        recorder.stop()
+    /// Ends the take for the UI and the device: the microphone stops, which ends its stream.
+    private func end(_ take: ActiveTake) {
+        active = nil
         resetState()
-        // `.defaultToSpeaker` is only valid with `.playAndRecord`. Pairing it with `.playback`
-        // is rejected (SessionCore: "only applicable with category 'playAndRecord'") and leaves
-        // the session poisoned for the speech daemon. `.playback` already routes to the speaker.
-        Task { try? await ChatAudioSession.shared.activate(.mixedPlayback) }
+        take.source.stop()
+        // After the microphone: the session changes category, which a running input would fight.
+        capture.releaseSession()
     }
 
-    /// Human: Deliberately does **not** clear `envelope` — that is owned by `start()`. Clearing
-    /// it here is what previously let `finish()` read an already-emptied envelope and ship a flat
-    /// waveform for every message.
     private func resetState() {
         isRecording = false
-        recorder = nil
-        startedAt = nil
         elapsed = 0
         liveLevels = []
-    }
-
-    private func removeFile(_ url: URL) {
-        try? FileManager.default.removeItem(at: url)
-        fileURL = nil
+        note = 1
     }
 }

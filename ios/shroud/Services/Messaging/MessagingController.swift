@@ -262,6 +262,9 @@ final class MessagingController {
         /// `previewData` (`th`).
         var fileTitle: String?
         var fileArtist: String?
+        /// A voice note's place in a take of several notes (`docs/voice-takes.md`); nil for an
+        /// ordinary note. Kept on a failed note, so a retry seals the same place again.
+        var voiceTake: VoiceTakePlace?
 
         init(
             id: UUID,
@@ -295,7 +298,8 @@ final class MessagingController {
             fileStored: Bool = false,
             filePageCount: Int? = nil,
             fileTitle: String? = nil,
-            fileArtist: String? = nil
+            fileArtist: String? = nil,
+            voiceTake: VoiceTakePlace? = nil
         ) {
             self.id = id
             self.peerUserID = peerUserID
@@ -329,6 +333,7 @@ final class MessagingController {
             self.filePageCount = filePageCount
             self.fileTitle = fileTitle
             self.fileArtist = fileArtist
+            self.voiceTake = voiceTake
         }
 
         /// A text message whose link preview carries a large image (Telegram's big layout).
@@ -1635,7 +1640,8 @@ final class MessagingController {
                 fileStored: message.fileStored,
                 filePageCount: message.filePageCount,
                 fileTitle: message.fileTitle,
-                fileArtist: message.fileArtist
+                fileArtist: message.fileArtist,
+                voiceTake: message.voiceTake
             )
         }
         return copy
@@ -3138,6 +3144,7 @@ final class MessagingController {
             let sealedFile = try await mediaService.downloadContent(
                 mediaID: mediaID,
                 token: token,
+                limit: .video,
                 onProgress: progressSink(for: message.id)
             )
             try Task.checkCancellation()
@@ -3498,6 +3505,90 @@ final class MessagingController {
         replyTo: MessageReplyReference? = nil,
         transcriptProvider: ((UUID) async -> String?)? = nil
     ) async -> String? {
+        let staged = stageVoice(
+            audioData: audioData,
+            durationMs: durationMs,
+            to: peerUserID,
+            waveform: waveform,
+            transcript: transcript,
+            replyTo: replyTo,
+            take: nil,
+            createdAt: Date(),
+            transcriptProvider: transcriptProvider
+        )
+        return await deliverVoice(staged)
+    }
+
+    /// Sends the notes of one take, oldest first, each as its own voice message
+    /// (`docs/voice-takes.md`, "Sending").
+    ///
+    /// Human: A take is usually one note and then this is `sendVoice`. A take that ran past the
+    /// longest note is several: every bubble appears at once, in the order spoken, and the notes
+    /// then go out one after the other, so they reach the server in that order. The quote belongs
+    /// to the first note only. Each note of such a take carries the take's id, its place and the
+    /// count, which is how the other side plays them as one. A note that fails keeps its bubble
+    /// for a retry and does not hold back the ones after it.
+    /// Agent: WRITES one optimistic message per note, then HTTP per note in order. RETURNS the
+    /// first failure's message, or nil.
+    func sendVoiceTake(
+        _ notes: [VoiceRecorder.Recording],
+        to peerUserID: UUID,
+        replyTo: MessageReplyReference? = nil,
+        transcriptProvider: ((VoiceRecorder.Recording, UUID) async -> String?)? = nil
+    ) async -> String? {
+        let places = VoiceTakePlace.places(forNotes: notes.count)
+        let now = Date()
+        let staged = zip(notes, places).enumerated().map { index, pair in
+            let (note, place) = pair
+            return stageVoice(
+                audioData: note.data,
+                durationMs: note.durationMs,
+                to: peerUserID,
+                waveform: note.waveform,
+                transcript: nil,
+                replyTo: index == 0 ? replyTo : nil,
+                take: place,
+                // A millisecond apart, so the notes keep their order wherever a thread is
+                // sorted by time (the offline queue, Notes).
+                createdAt: now.addingTimeInterval(Double(index) / 1000),
+                transcriptProvider: transcriptProvider.map { provider in { id in await provider(note, id) } }
+            )
+        }
+        var firstError: String?
+        for note in staged {
+            let error = await deliverVoice(note)
+            if firstError == nil { firstError = error }
+        }
+        return firstError
+    }
+
+    /// A voice note whose bubble is in the thread and which has not gone out yet.
+    private struct StagedVoice {
+        let optimisticID: UUID
+        let peerUserID: UUID
+        let audioData: Data
+        let durationMs: Int
+        let waveform: [UInt8]?
+        let transcript: String?
+        let displayText: String
+        let replyTo: MessageReplyReference?
+        let take: VoiceTakePlace?
+        /// Notes to self: stored by `stageVoice`, nothing to send.
+        let isDone: Bool
+    }
+
+    /// Puts a voice note's bubble into the thread, keeps its audio and starts its transcript.
+    private func stageVoice(
+        audioData: Data,
+        durationMs: Int,
+        to peerUserID: UUID,
+        waveform: [UInt8]?,
+        transcript: String?,
+        replyTo: MessageReplyReference?,
+        take: VoiceTakePlace?,
+        createdAt: Date,
+        transcriptProvider: ((UUID) async -> String?)?
+    ) -> StagedVoice {
         let optimisticID = UUID()
         let me = sessionController?.userID ?? Self.notesPeerID
 
@@ -3506,7 +3597,7 @@ final class MessagingController {
             peerUserID: peerUserID,
             senderUserID: me,
             text: "Voice message",
-            createdAt: Date(),
+            createdAt: createdAt,
             isMine: true,
             deleted: false,
             receipt: .sending,
@@ -3516,7 +3607,8 @@ final class MessagingController {
             voiceWaveform: waveform,
             transcript: nil,
             pendingSync: !isNotesChat(peerUserID),
-            replyTo: replyTo
+            replyTo: replyTo,
+            voiceTake: take
         )
         var list = threads[peerUserID] ?? []
         list.append(optimistic)
@@ -3564,13 +3656,38 @@ final class MessagingController {
                     voiceDurationMs: durationMs,
                     voiceWaveform: waveform,
                     transcript: thread[idx].transcript ?? trimmedTranscript,
-                    replyTo: replyTo
+                    replyTo: replyTo,
+                    voiceTake: take
                 )
                 threads[peerUserID] = thread
             }
             persistSnapshot()
-            return nil
         }
+        return StagedVoice(
+            optimisticID: optimisticID,
+            peerUserID: peerUserID,
+            audioData: audioData,
+            durationMs: durationMs,
+            waveform: waveform,
+            transcript: trimmedTranscript,
+            displayText: displayText,
+            replyTo: replyTo,
+            take: take,
+            isDone: isNotesChat(peerUserID)
+        )
+    }
+
+    /// Seals, uploads and sends a staged voice note; a failure leaves its bubble for a retry.
+    private func deliverVoice(_ staged: StagedVoice) async -> String? {
+        guard !staged.isDone else { return nil }
+        let optimisticID = staged.optimisticID
+        let peerUserID = staged.peerUserID
+        let audioData = staged.audioData
+        let durationMs = staged.durationMs
+        let waveform = staged.waveform
+        let trimmedTranscript = staged.transcript
+        let displayText = staged.displayText
+        let replyTo = staged.replyTo
 
         guard let token = sessionController?.bearerToken,
               let material = cryptoController?.material,
@@ -3607,7 +3724,8 @@ final class MessagingController {
                     transcript: updated.transcript ?? trimmedTranscript,
                     sendError: "Waiting for connection…",
                     pendingSync: true,
-                    replyTo: replyTo
+                    replyTo: replyTo,
+                    voiceTake: updated.voiceTake
                 )
                 threads[peerUserID] = thread
             }
@@ -3627,7 +3745,8 @@ final class MessagingController {
                 waveform: waveform,
                 transcript: trimmedTranscript,
                 displayText: displayText,
-                replyTo: replyTo
+                replyTo: replyTo,
+                take: staged.take
             )
             lastError = nil
             return nil
@@ -3655,7 +3774,8 @@ final class MessagingController {
                     transcript: existing.transcript ?? trimmedTranscript,
                     sendError: message,
                     pendingSync: true,
-                    replyTo: replyTo
+                    replyTo: replyTo,
+                    voiceTake: existing.voiceTake
                 )
                 threads[peerUserID] = thread
             }
@@ -3767,7 +3887,8 @@ final class MessagingController {
         waveform: [UInt8]?,
         transcript: String?,
         displayText: String,
-        replyTo: MessageReplyReference? = nil
+        replyTo: MessageReplyReference? = nil,
+        take: VoiceTakePlace?
     ) async throws -> ChatMessage {
         let (fileKey, sealedFile) = try MediaCrypto.sealFile(audioData)
         let upload = try await mediaService.createUpload(
@@ -3781,17 +3902,13 @@ final class MessagingController {
             token: token
         )
 
-        var payload = MediaMessagePayload(
-            t: MediaMessagePayload.kindVoice,
-            mime: "audio/mp4",
-            w: 0,
-            h: 0,
-            k: fileKey.base64EncodedString(),
-            c: (transcript?.isEmpty == false) ? transcript : nil,
-            d: durationMs,
-            wf: waveform.flatMap(VoiceWaveform.encode),
-            re: replyTo,
-            // The recipient, sealed inside (security audit M7).
+        var payload = MediaMessagePayload.voiceNote(
+            key: fileKey,
+            durationMs: durationMs,
+            waveform: waveform,
+            transcript: transcript,
+            replyTo: replyTo,
+            take: take,
             to: peerUserID
         )
         var payloadData = try payload.encoded()
@@ -3866,7 +3983,8 @@ final class MessagingController {
             voiceDurationMs: durationMs,
             voiceWaveform: waveform,
             transcript: transcript,
-            replyTo: replyTo
+            replyTo: replyTo,
+            voiceTake: take
         )
         if var thread = threads[peerUserID],
            let idx = thread.firstIndex(where: { $0.id == optimisticID })
@@ -3892,6 +4010,54 @@ final class MessagingController {
         return sent
     }
 
+    /// Sends a failed voice note again (`VoiceNoteRetry`): the same audio, quote and place in
+    /// its take, under the first attempt's client message id.
+    ///
+    /// Human: A note that is deleted, already sent or on its way does nothing and says nothing,
+    /// so a second tap on Retry is harmless.
+    /// Agent: READS the thread and the sealed media cache; HTTP via `finishVoiceSend`. RETURNS
+    /// nil when sent or when there was nothing to do, else the failure's message.
+    func retryFailedVoice(messageID: UUID, peerUserID: UUID) async -> String? {
+        guard let attempt = VoiceNoteRetry.attempt(
+            for: messageID,
+            in: threads[peerUserID] ?? [],
+            cachedAudio: { local.sealedMedia(for: $0) }
+        ) else { return nil }
+        guard let token = sessionController?.bearerToken,
+              let me = sessionController?.userID,
+              let material = cryptoController?.material
+        else { return "Not signed in." }
+
+        if var thread = threads[peerUserID],
+           let idx = thread.firstIndex(where: { $0.id == messageID })
+        {
+            thread[idx].receipt = .sending
+            thread[idx].sendError = nil
+            threads[peerUserID] = thread
+        }
+        do {
+            try await finishVoiceSend(
+                optimisticID: attempt.clientMessageID,
+                peerUserID: peerUserID,
+                me: me,
+                material: material,
+                token: token,
+                audioData: attempt.audio,
+                durationMs: attempt.durationMs,
+                waveform: attempt.waveform,
+                transcript: attempt.transcript,
+                displayText: attempt.displayText,
+                replyTo: attempt.replyTo,
+                take: attempt.take
+            )
+            return nil
+        } catch {
+            let message = SessionController.userMessage(for: error)
+            markVoiceFailed(optimisticID: messageID, peerUserID: peerUserID, error: message)
+            return message
+        }
+    }
+
     private func markVoiceFailed(optimisticID: UUID, peerUserID: UUID, error: String) {
         guard var thread = threads[peerUserID],
               let idx = thread.firstIndex(where: { $0.id == optimisticID })
@@ -3901,6 +4067,20 @@ final class MessagingController {
         thread[idx].pendingSync = true
         threads[peerUserID] = thread
         persistSnapshot()
+    }
+
+    /// The note that plays after `finishedID` reached its end, with its audio: the next note of
+    /// the same take (`VoiceTakeSequence`), and only when its audio is already on this device.
+    ///
+    /// Human: A note whose audio has not been downloaded does not continue the take, and no
+    /// download is started for it: playback stops there (`docs/voice-takes.md`, "Playback").
+    /// Agent: READS threads and the local media cache. No network.
+    func voiceNoteFollowing(_ finishedID: UUID, in peerUserID: UUID) -> (id: UUID, data: Data)? {
+        guard let thread = threads[peerUserID],
+              let next = VoiceTakeSequence.next(after: finishedID, in: thread),
+              let data = next.voiceData ?? local.sealedMedia(for: next.id)
+        else { return nil }
+        return (next.id, data)
     }
 
     /// Loads decrypted voice bytes for playback (deduped; safe to call from many onAppears).
@@ -3946,7 +4126,7 @@ final class MessagingController {
                   let payload = MediaMessagePayload.parse(payloadData), !payload.isFile,
                   let keyData = Data(base64Encoded: payload.k)
             else { return }
-            let sealedFile = try await mediaService.downloadContent(mediaID: mediaID, token: token)
+            let sealedFile = try await mediaService.downloadContent(mediaID: mediaID, token: token, limit: .voice)
             let audio = try MediaCrypto.openFile(sealed: sealedFile, keyData: keyData)
             // Deleted while the file was downloading: do not write it back onto the tombstone.
             guard stillHoldsMedia(message.id, peerID: message.peerUserID) else { return }
@@ -4050,6 +4230,7 @@ final class MessagingController {
             let sealedFile = try await mediaService.downloadContent(
                 mediaID: mediaID,
                 token: token,
+                limit: .image,
                 onProgress: progressSink(for: message.id)
             )
             try Task.checkCancellation()
@@ -4102,7 +4283,7 @@ final class MessagingController {
                   let payload = MediaMessagePayload.parse(payloadData), !payload.isFile,
                   let keyData = Data(base64Encoded: payload.k)
             else { return }
-            let sealedFile = try await mediaService.downloadContent(mediaID: mediaID, token: token)
+            let sealedFile = try await mediaService.downloadContent(mediaID: mediaID, token: token, limit: .linkImage)
             try Task.checkCancellation()
             let jpeg = try MediaCrypto.openFile(sealed: sealedFile, keyData: keyData)
             guard stillHoldsMedia(message.id, peerID: message.peerUserID) else { return }
@@ -5316,7 +5497,8 @@ final class MessagingController {
                 fileStored: message.fileStored,
                 filePageCount: message.filePageCount,
                 fileTitle: message.fileTitle,
-                fileArtist: message.fileArtist
+                fileArtist: message.fileArtist,
+                voiceTake: message.voiceTake
             )
         }
         return MessageDecoder.Outcome(message: message, refused: outcome.refused)
@@ -5904,7 +6086,9 @@ final class MessagingController {
                         waveform: message.voiceWaveform,
                         transcript: message.transcript,
                         displayText: message.text,
-                        replyTo: message.replyTo
+                        replyTo: message.replyTo,
+                        // A retried note of a take is sealed with its place again.
+                        take: message.voiceTake
                     )
                 } catch {
                     markVoiceFailed(

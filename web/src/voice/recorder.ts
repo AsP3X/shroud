@@ -1,6 +1,7 @@
-import { downsampleEnvelope } from "../crypto/mediaPayload";
-import { transcribeVoiceNote } from "./transcriber";
-import { encodeWav, pcmFromWav, resample } from "./wav";
+import { downsampleEnvelope, type TakeRef } from "../crypto/mediaPayload";
+import { sendableNotes, takeRefs, TakeWriter, VOICE_NOTE_RATE, VOICE_NOTE_SECONDS } from "./take";
+import { TRANSCRIBE_MAX_SECONDS, transcribeVoiceWav } from "./transcriber";
+import { encodeWav, resample } from "./wav";
 
 export const VOICE_MIN_DURATION = 0.6;
 export const VOICE_WAVEFORM_BUCKETS = 44;
@@ -8,7 +9,11 @@ export const VOICE_LOCK_PX = 64;
 /** One live level per tick (20 Hz, like iOS), so the recording waveform scrolls at a steady pace. */
 export const VOICE_METER_MS = 50;
 
-export type VoiceTake = {
+/**
+ * One voice note as recorded. A recording (a take) is one of these, or several in order when it
+ * ran past `VOICE_NOTE_SECONDS` (docs/voice-takes.md).
+ */
+export type RecordedNote = {
   data: Uint8Array;
   mime: string;
   durationMs: number;
@@ -20,6 +25,8 @@ export type VoiceTake = {
    * the payload when it lands in time, or shares it as an annotation after.
    */
   pendingTranscript?: Promise<string | null>;
+  /** Which note of the take this is; null when the take is this one note. */
+  take: TakeRef | null;
 };
 
 type Listener = () => void;
@@ -30,15 +37,17 @@ export type RecState = {
   liveLevels: number[];
   /** Levels metered so far this take; keys the live bars so they keep their identity while scrolling. */
   levelCount: number;
+  /** The note being recorded, from 1; past 1 the take has run on into a further note. */
+  note: number;
 };
 
-const TARGET_RATE = 22050;
+const TARGET_RATE = VOICE_NOTE_RATE;
 /** Enough history to fill the widest recording strip. */
 const LIVE_WINDOW = 512;
 
 const listeners = new Set<Listener>();
 
-const IDLE: RecState = { recording: false, elapsed: 0, liveLevels: [], levelCount: 0 };
+const IDLE: RecState = { recording: false, elapsed: 0, liveLevels: [], levelCount: 0, note: 1 };
 
 let snapshot: RecState = IDLE;
 let stream: MediaStream | null = null;
@@ -46,12 +55,20 @@ let ctx: AudioContext | null = null;
 let processor: ScriptProcessorNode | null = null;
 let worklet: AudioWorkletNode | null = null;
 let analyser: AnalyserNode | null = null;
-let mediaRecorder: MediaRecorder | null = null;
-let recorderChunks: Blob[] = [];
 let recorderMime = "";
-let pcmChunks: Float32Array[] = [];
-let pcmRate = TARGET_RATE;
-let envelope: number[] = [];
+/**
+ * The take as it will be sent: the microphone's samples, converted and cut into notes as they
+ * arrive (`TakeWriter`). Null until a take starts.
+ */
+let writer: TakeWriter | null = null;
+/**
+ * The same take from a MediaRecorder, used only when no samples arrived at all. `fallback` is
+ * the note it is recording, `fallbackDone` the full ones before it.
+ */
+let fallback: FallbackNote | null = null;
+let fallbackDone: FallbackNote[] = [];
+/** Samples have arrived in this take, so it is built from them and not from the MediaRecorder. */
+let pcmArrived = false;
 let startedAt = 0;
 let meterTimer: number | null = null;
 let sessionId = 0;
@@ -79,8 +96,13 @@ function levelFromPower(rms: number, peak: number): number {
 }
 
 function pushPcm(channel: Float32Array): void {
-  if (!snapshot.recording) return;
-  pcmChunks.push(new Float32Array(channel));
+  if (!snapshot.recording || !writer) return;
+  if (!pcmArrived && channel.length > 0) {
+    pcmArrived = true;
+    dropFallbackAudio();
+  }
+  // Converted and cut into notes here, on counted samples: the boundary does not wait for a timer.
+  writer.push(channel);
   let sum = 0;
   let peak = meterPeak;
   for (let i = 0; i < channel.length; i++) {
@@ -91,6 +113,10 @@ function pushPcm(channel: Float32Array): void {
   meterSum += sum;
   meterCount += channel.length;
   meterPeak = peak;
+  if (writer.note !== snapshot.note) {
+    snapshot = { ...snapshot, note: writer.note };
+    for (const fn of listeners) fn();
+  }
 }
 
 function analyserLevel(): number {
@@ -109,13 +135,15 @@ function analyserLevel(): number {
 
 function tick(): void {
   if (!startedAt) return;
+  rollFallbackIfFull();
   if (ctx?.state === "suspended") void ctx.resume();
   const level =
     meterCount > 0 ? levelFromPower(Math.sqrt(meterSum / meterCount), meterPeak) : analyserLevel();
   meterSum = 0;
   meterCount = 0;
   meterPeak = 0;
-  envelope.push(level);
+  writer?.level(level);
+  if (fallback && !fallback.dropped) fallback.envelope.push(level);
   const live =
     snapshot.liveLevels.length >= LIVE_WINDOW
       ? snapshot.liveLevels.slice(snapshot.liveLevels.length - LIVE_WINDOW + 1)
@@ -126,8 +154,14 @@ function tick(): void {
     elapsed: (performance.now() - startedAt) / 1000,
     liveLevels: live,
     levelCount: snapshot.levelCount + 1,
+    note: recordingNote(),
   };
   for (const fn of listeners) fn();
+}
+
+/** The note being recorded: counted in samples, or in recorders when no samples arrive. */
+function recordingNote(): number {
+  return writer && pcmArrived ? writer.note : fallbackDone.length + 1;
 }
 
 function pickRecorderMime(): string | null {
@@ -169,14 +203,18 @@ function teardownGraph(stopRecorder = true): void {
     }
     analyser = null;
   }
-  if (stopRecorder && mediaRecorder && mediaRecorder.state !== "inactive") {
-    try {
-      mediaRecorder.stop();
-    } catch {
-      /* ignore */
+  if (stopRecorder) {
+    for (const note of [...fallbackDone, ...(fallback ? [fallback] : [])]) {
+      if (note.rec.state === "inactive") continue;
+      try {
+        note.rec.stop();
+      } catch {
+        /* ignore */
+      }
     }
   }
-  mediaRecorder = null;
+  fallback = null;
+  fallbackDone = [];
   if (ctx) {
     void ctx.close();
     ctx = null;
@@ -239,19 +277,100 @@ async function blobToWav(blob: Blob, _fallbackRate: number): Promise<Uint8Array 
   }
 }
 
-function wavFromPcm(pcm: Float32Array[], rate: number): Uint8Array | null {
-  let total = 0;
-  for (const part of pcm) total += part.length;
-  if (total === 0) return null;
-  const merged = new Float32Array(total);
-  let offset = 0;
-  for (const part of pcm) {
-    merged.set(part, offset);
-    offset += part.length;
+/** One note's worth of a MediaRecorder: its own recorder, so the next can start before it stops. */
+type FallbackNote = {
+  rec: MediaRecorder;
+  chunks: Blob[];
+  /** `performance.now()` when it started and, once the next has taken over, when that was. */
+  startedAt: number;
+  endedAt: number | null;
+  envelope: number[];
+  /** Set once samples arrive: its audio is not needed and is no longer kept. */
+  dropped: boolean;
+  /** Resolves when the recorder has stopped and handed over its last data. */
+  stopped: Promise<void> | null;
+};
+
+function startFallbackNote(media: MediaStream): FallbackNote | null {
+  if (typeof MediaRecorder === "undefined") return null;
+  const rec = recorderMime ? new MediaRecorder(media, { mimeType: recorderMime }) : new MediaRecorder(media);
+  const note: FallbackNote = {
+    rec,
+    chunks: [],
+    startedAt: performance.now(),
+    endedAt: null,
+    envelope: [],
+    dropped: pcmArrived,
+    stopped: null,
+  };
+  rec.ondataavailable = (event) => {
+    if (!note.dropped && event.data.size > 0) note.chunks.push(event.data);
+    // Data arrives several times a second, also while timers are held back in a background tab.
+    if (fallback === note) rollFallbackIfFull();
+  };
+  try {
+    rec.start(100);
+  } catch {
+    rec.start();
   }
-  const resampled = resample(merged, rate, TARGET_RATE);
-  const data = encodeWav(resampled, TARGET_RATE);
-  return data.length > 44 ? data : null;
+  return note;
+}
+
+/** Stops a fallback recorder and waits (not for ever) until it has handed over its last data. */
+function stopFallbackNote(note: FallbackNote): Promise<void> {
+  if (note.stopped) return note.stopped;
+  note.endedAt = note.endedAt ?? performance.now();
+  note.stopped = new Promise((resolve) => {
+    if (note.rec.state === "inactive") {
+      resolve();
+      return;
+    }
+    const timer = window.setTimeout(resolve, 2500);
+    note.rec.onstop = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    try {
+      note.rec.stop();
+    } catch {
+      window.clearTimeout(timer);
+      resolve();
+    }
+  });
+  return note.stopped;
+}
+
+/**
+ * The fallback's note boundary. With no samples to count, it goes by the clock (read here, so a
+ * late timer makes the note a little longer, never loses audio). The next recorder starts on the
+ * same stream before this one stops: nothing between them is lost, and the few milliseconds
+ * both run are in both notes. The microphone itself is not touched.
+ */
+function rollFallbackIfFull(): void {
+  const current = fallback;
+  if (!current || !stream || current.dropped) return;
+  if (performance.now() - current.startedAt < VOICE_NOTE_SECONDS * 1000) return;
+  let next: FallbackNote | null = null;
+  try {
+    next = startFallbackNote(stream);
+  } catch {
+    next = null;
+  }
+  // No second recorder: this one keeps going, and its note is longer than it should be.
+  if (!next) return;
+  fallback = next;
+  fallbackDone.push(current);
+  void stopFallbackNote(current);
+  snapshot = { ...snapshot, note: recordingNote() };
+  for (const fn of listeners) fn();
+}
+
+/** Samples arrive, so the take is built from them; the MediaRecorder's copy is let go. */
+function dropFallbackAudio(): void {
+  for (const note of [...fallbackDone, ...(fallback ? [fallback] : [])]) {
+    note.dropped = true;
+    note.chunks.length = 0;
+  }
 }
 
 export function getVoiceRecorder(): RecState {
@@ -282,36 +401,23 @@ export async function startVoiceRecord(): Promise<boolean> {
       teardownGraph();
       return false;
     }
-    pcmChunks = [];
-    pcmRate = ctx.sampleRate;
-    envelope = [];
-    recorderChunks = [];
+    writer = new TakeWriter(ctx.sampleRate);
+    pcmArrived = false;
     meterSum = 0;
     meterCount = 0;
     meterPeak = 0;
     startedAt = performance.now();
-    snapshot = { recording: true, elapsed: 0, liveLevels: [], levelCount: 0 };
+    snapshot = { recording: true, elapsed: 0, liveLevels: [], levelCount: 0, note: 1 };
     const source = ctx.createMediaStreamSource(stream);
     await attachCapture(ctx, source);
     if (id !== sessionId) {
       teardownGraph();
       return false;
     }
-    pcmRate = ctx.sampleRate;
 
-    const mime = pickRecorderMime();
-    recorderMime = mime ?? "";
-    if (typeof MediaRecorder !== "undefined") {
-      mediaRecorder = mime ? new MediaRecorder(media, { mimeType: mime }) : new MediaRecorder(media);
-      mediaRecorder.ondataavailable = (event) => {
-        if (event.data.size > 0) recorderChunks.push(event.data);
-      };
-      try {
-        mediaRecorder.start(100);
-      } catch {
-        mediaRecorder.start();
-      }
-    }
+    recorderMime = pickRecorderMime() ?? "";
+    fallbackDone = [];
+    fallback = startFallbackNote(media);
 
     meterTimer = window.setInterval(tick, VOICE_METER_MS);
     emit();
@@ -330,9 +436,8 @@ export async function startVoiceRecord(): Promise<boolean> {
 export function cancelVoiceRecord(): void {
   sessionId += 1;
   teardownGraph();
-  pcmChunks = [];
-  envelope = [];
-  recorderChunks = [];
+  // Every note of the take goes, the full ones included.
+  writer = null;
   startedAt = 0;
   snapshot = IDLE;
   emit();
@@ -354,91 +459,81 @@ export function interruptVoiceRecord(): void {
   cancelVoiceRecord();
 }
 
-export async function finishVoiceRecord(opts?: { conversationId?: string }): Promise<VoiceTake | null> {
+/**
+ * Ends the take and returns its notes in order: one, or several when it ran past
+ * `VOICE_NOTE_SECONDS`. Empty when it was too short to be a note.
+ */
+export async function finishVoiceRecord(opts?: { conversationId?: string }): Promise<RecordedNote[]> {
   /* Timers are throttled in background tabs, so the last tick can be stale. */
-  const duration = startedAt ? (performance.now() - startedAt) / 1000 : snapshot.elapsed;
-  const captured = downsampleEnvelope(envelope, VOICE_WAVEFORM_BUCKETS);
-  const pcm = pcmChunks.slice();
-  const rate = pcmRate;
-  const rec = mediaRecorder;
-  const mime = recorderMime || rec?.mimeType || "";
-
-  let recordedBlob: Blob | null = null;
-  if (rec && rec.state !== "inactive") {
-    recordedBlob = await new Promise((resolve) => {
-      const chunks = recorderChunks.slice();
-      const timer = window.setTimeout(() => {
-        resolve(chunks.length ? new Blob(chunks, { type: mime }) : null);
-      }, 2500);
-      rec.ondataavailable = (event) => {
-        if (event.data.size > 0) chunks.push(event.data);
-      };
-      rec.onstop = () => {
-        window.clearTimeout(timer);
-        resolve(chunks.length ? new Blob(chunks, { type: mime || rec.mimeType }) : null);
-      };
-      try {
-        rec.stop();
-      } catch {
-        window.clearTimeout(timer);
-        resolve(chunks.length ? new Blob(chunks, { type: mime }) : null);
-      }
-    });
+  const wallSeconds = startedAt ? (performance.now() - startedAt) / 1000 : snapshot.elapsed;
+  if (meterTimer != null) {
+    window.clearInterval(meterTimer);
+    meterTimer = null;
   }
+  // The take ends here: what the microphone delivers while the recorders stop is not part of it.
+  const captured = writer ? writer.finish() : [];
+  writer = null;
+  const recorded = [...fallbackDone, ...(fallback ? [fallback] : [])];
+  const mime = recorderMime;
+
+  await Promise.all(recorded.map(stopFallbackNote));
 
   teardownGraph(false);
-  pcmChunks = [];
-  envelope = [];
-  recorderChunks = [];
   startedAt = 0;
   snapshot = IDLE;
   emit();
 
-  if (duration < VOICE_MIN_DURATION) return null;
-
-  const fromPcm = wavFromPcm(pcm, rate);
-  if (fromPcm) {
-    return {
-      data: fromPcm,
+  if (captured.length > 0) {
+    const notes = sendableNotes(captured, VOICE_MIN_DURATION);
+    const refs = takeRefs(notes.length);
+    return notes.map((note, index) => ({
+      data: note.wav,
       mime: "audio/wav",
-      durationMs: Math.max(1, Math.round(duration * 1000)),
-      waveform: captured,
+      durationMs: Math.max(1, Math.round((note.samples / TARGET_RATE) * 1000)),
+      waveform: downsampleEnvelope(note.envelope, VOICE_WAVEFORM_BUCKETS),
       transcript: null,
-      pendingTranscript: transcribeVoiceNote(pcm, rate, { conversationId: opts?.conversationId }),
-    };
+      pendingTranscript: transcribeNote(note.wav, note.samples / TARGET_RATE, opts?.conversationId),
+      take: refs[index],
+    }));
   }
 
-  if (recordedBlob && recordedBlob.size > 64) {
-    const wav = await blobToWav(recordedBlob, rate);
-    if (wav && wav.length > 44) {
-      const looksWav = wav[0] === 0x52 && wav[1] === 0x49;
-      return {
-        data: wav,
-        mime: looksWav ? "audio/wav" : mime || recordedBlob.type || "audio/webm",
-        durationMs: Math.max(1, Math.round(duration * 1000)),
-        waveform: captured,
-        transcript: null,
-        pendingTranscript: transcribeFromTake(pcm, rate, looksWav ? wav : null, opts?.conversationId),
-      };
-    }
+  // No samples at all: the MediaRecorder's notes, each decoded to the same WAV.
+  if (wallSeconds < VOICE_MIN_DURATION) return [];
+  const timed = recorded.map((note) => ({
+    note,
+    samples: Math.round((((note.endedAt ?? performance.now()) - note.startedAt) / 1000) * TARGET_RATE),
+  }));
+  const notes: Omit<RecordedNote, "take">[] = [];
+  for (const { note, samples } of sendableNotes(timed, VOICE_MIN_DURATION)) {
+    const blob = note.chunks.length ? new Blob(note.chunks, { type: mime || note.rec.mimeType }) : null;
+    if (!blob || blob.size <= 64) continue;
+    const wav = await blobToWav(blob, TARGET_RATE);
+    if (!wav || wav.length <= 44) continue;
+    const looksWav = wav[0] === 0x52 && wav[1] === 0x49;
+    const seconds = samples / TARGET_RATE;
+    notes.push({
+      data: wav,
+      mime: looksWav ? "audio/wav" : mime || blob.type || "audio/webm",
+      durationMs: Math.max(1, Math.round(seconds * 1000)),
+      waveform: downsampleEnvelope(note.envelope, VOICE_WAVEFORM_BUCKETS),
+      transcript: null,
+      pendingTranscript: looksWav ? transcribeNote(wav, seconds, opts?.conversationId) : undefined,
+    });
   }
-
-  throw new Error("empty recording");
+  if (notes.length === 0) throw new Error("empty recording");
+  const refs = takeRefs(notes.length);
+  return notes.map((note, index) => ({ ...note, take: refs[index] }));
 }
 
-function transcribeFromTake(
-  pcm: Float32Array[],
-  rate: number,
-  wav: Uint8Array | null,
+/**
+ * On-device transcript of one note, from the WAV that is sent. Notes longer than
+ * `TRANSCRIBE_MAX_SECONDS` go without one from this device.
+ */
+function transcribeNote(
+  wav: Uint8Array,
+  seconds: number,
   conversationId?: string,
-): Promise<string | null> {
-  const opts = { conversationId };
-  let samples = 0;
-  for (const part of pcm) samples += part.length;
-  if (rate > 0 && samples >= rate * 0.3) return transcribeVoiceNote(pcm, rate, opts);
-  if (!wav) return transcribeVoiceNote(pcm, rate, opts);
-  const decoded = pcmFromWav(wav);
-  return decoded
-    ? transcribeVoiceNote([decoded.samples], decoded.sampleRate, opts)
-    : transcribeVoiceNote(pcm, rate, opts);
+): Promise<string | null> | undefined {
+  if (seconds > TRANSCRIBE_MAX_SECONDS) return undefined;
+  return transcribeVoiceWav(wav, { conversationId });
 }

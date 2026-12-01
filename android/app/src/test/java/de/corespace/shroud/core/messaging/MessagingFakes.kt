@@ -40,6 +40,7 @@ import de.corespace.shroud.core.net.PrivacySettingsDto
 import de.corespace.shroud.core.net.ReactionDto
 import de.corespace.shroud.core.net.UpdatePrivacySettingsBody
 import de.corespace.shroud.core.net.wire.MessageReplyReference
+import de.corespace.shroud.core.net.wire.VoiceTake
 import de.corespace.shroud.core.notifications.MessageNotifier
 import de.corespace.shroud.core.notifications.NotificationKind
 import de.corespace.shroud.core.realtime.RealtimeEvent
@@ -499,11 +500,13 @@ class FakeSendEngine : SendEngine {
         waveform: ByteArray?,
         transcript: String?,
         replyTo: MessageReplyReference?,
+        take: VoiceTake?,
         transcriptProvider: (suspend (messageId: UUID) -> String?)?,
     ): String? = null
     override suspend fun sendFile(file: PickedFile, storePeer: UUID, caption: String, replyTo: MessageReplyReference?): String? = null
     override suspend fun retryFailedImage(messageId: UUID, storePeer: UUID): String? = null
     override suspend fun retryFailedVideo(messageId: UUID, storePeer: UUID): String? = null
+    override suspend fun retryFailedVoice(messageId: UUID, storePeer: UUID): String? = null
     override suspend fun retryFailedFile(messageId: UUID, storePeer: UUID): String? = null
     override suspend fun shareTranscript(transcript: String, voiceMessageId: UUID, storePeer: UUID) = Unit
     override suspend fun flushOutbox() {

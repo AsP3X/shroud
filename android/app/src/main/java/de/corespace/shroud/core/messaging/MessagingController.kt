@@ -39,6 +39,7 @@ import de.corespace.shroud.core.net.MuteChatResponse
 import de.corespace.shroud.core.net.PrivacySettingsDto
 import de.corespace.shroud.core.net.wire.MessageAnnotation
 import de.corespace.shroud.core.net.wire.MessageReplyReference
+import de.corespace.shroud.core.net.wire.VoiceTake
 import de.corespace.shroud.core.notifications.MessageNotifier
 import de.corespace.shroud.core.notifications.NotificationKind
 import de.corespace.shroud.core.realtime.MessagingForeground
@@ -746,8 +747,9 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
         waveform: ByteArray? = null,
         transcript: String? = null,
         replyTo: MessageReplyReference? = null,
+        take: VoiceTake? = null,
         transcriptProvider: (suspend (messageId: UUID) -> String?)? = null,
-    ): String? = send.sendVoice(audio, durationMs, peer, waveform, transcript, replyTo, transcriptProvider)
+    ): String? = send.sendVoice(audio, durationMs, peer, waveform, transcript, replyTo, take, transcriptProvider)
 
     /**
      * One picked file, sent as it is (docs/file-sharing.md). [file] comes from
@@ -758,6 +760,9 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
 
     suspend fun retryFailedImage(messageId: UUID, peer: UUID): String? = send.retryFailedImage(messageId, peer)
     suspend fun retryFailedVideo(messageId: UUID, peer: UUID): String? = send.retryFailedVideo(messageId, peer)
+
+    /** A failed voice note, again: the same audio, id, take fields and reply (docs/voice-takes.md). */
+    suspend fun retryFailedVoice(messageId: UUID, peer: UUID): String? = send.retryFailedVoice(messageId, peer)
     suspend fun retryFailedFile(messageId: UUID, peer: UUID): String? = send.retryFailedFile(messageId, peer)
     suspend fun shareTranscript(transcript: String, voiceMessageId: UUID, peer: UUID) = send.shareTranscript(transcript, voiceMessageId, peer)
 

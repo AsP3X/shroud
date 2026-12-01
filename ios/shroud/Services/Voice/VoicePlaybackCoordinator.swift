@@ -10,7 +10,8 @@ import Observation
 /// scrolled out of view and recycled.
 /// Agent: OWNS AVAudioPlayer + AVAudioSession(.playback). READS decrypted audio bytes handed in by
 /// the bubble; never fetches or decrypts anything itself. `playedIDs` is in-memory only. Playing a
-/// note stops `AudioFilePlayer` (shared audio files), which stops this one in turn.
+/// note stops `AudioFilePlayer` (shared audio files), which stops this one in turn. A note that
+/// plays to its end asks `noteFollowing` for the next note of its take and starts it.
 @Observable
 @MainActor
 final class VoicePlaybackCoordinator {
@@ -29,7 +30,16 @@ final class VoicePlaybackCoordinator {
     /// Incoming notes the user has already listened to (drives the unplayed dot).
     private(set) var playedIDs: Set<UUID> = []
 
+    /// The note that plays after one that reached its end, with its audio, or nil to stop there.
+    ///
+    /// Human: A recording longer than one voice note is sent as several, and they play as one
+    /// (`docs/voice-takes.md`): the open chat answers with the next note of the same take when
+    /// its audio is already on the device (`MessagingController.voiceNoteFollowing`).
+    @ObservationIgnored var noteFollowing: ((UUID) -> (id: UUID, data: Data)?)?
+
     private var player: AVAudioPlayer?
+    /// Tells this coordinator when the player reached the end of its audio.
+    private var endObserver: PlaybackEndObserver?
     private var ticker: Task<Void, Never>?
     /// Bumped so an in-flight session activate cannot start a note the user already left.
     private var sessionGeneration = 0
@@ -119,6 +129,7 @@ final class VoicePlaybackCoordinator {
         stopTicker()
         player?.stop()
         player = nil
+        endObserver = nil
         activeID = nil
         isPlaying = false
         currentTime = 0
@@ -148,6 +159,11 @@ final class VoicePlaybackCoordinator {
             return
         }
         newPlayer.enableRate = true
+        let observer = PlaybackEndObserver { [weak self] finished in
+            self?.playerReachedEnd(finished)
+        }
+        newPlayer.delegate = observer
+        endObserver = observer
         newPlayer.prepareToPlay()
         newPlayer.currentTime = newPlayer.duration * min(1, max(0, fraction))
         newPlayer.rate = rate
@@ -198,5 +214,39 @@ final class VoicePlaybackCoordinator {
         isPlaying = false
         currentTime = 0
         player?.currentTime = 0
+    }
+
+    /// The player played its audio through to the end.
+    ///
+    /// Human: The ticker also sees a player that stopped, but cannot tell the end of the note
+    /// from an interruption (a phone call pauses the player too). Only the player's own "finished"
+    /// carries on into the next note of a take; pausing, stopping, seeking back or starting
+    /// another note never gets here with the player that is still loaded.
+    /// Agent: CALLS `noteFollowing`; starts its answer from the beginning at the current `rate`.
+    private func playerReachedEnd(_ finished: ObjectIdentifier) {
+        guard let player, ObjectIdentifier(player) == finished, let finishedID = activeID else { return }
+        // Rewound like any note that ended, whether or not another follows.
+        finishPlayback()
+        guard let next = noteFollowing?(finishedID) else { return }
+        Task { await start(id: next.id, data: next.data, at: 0) }
+    }
+}
+
+/// Reports that an `AVAudioPlayer` played to the end of its audio.
+///
+/// Agent: The delegate call comes from AVFoundation, so the type is nonisolated and hops to the
+/// main actor with the player's identity only.
+private nonisolated final class PlaybackEndObserver: NSObject, AVAudioPlayerDelegate {
+    private let onEnd: @MainActor @Sendable (ObjectIdentifier) -> Void
+
+    init(onEnd: @escaping @MainActor @Sendable (ObjectIdentifier) -> Void) {
+        self.onEnd = onEnd
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        // A decode error ends playback too, but the note did not reach its end.
+        guard flag else { return }
+        let finished = ObjectIdentifier(player)
+        Task { @MainActor [onEnd] in onEnd(finished) }
     }
 }

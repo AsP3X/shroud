@@ -3,9 +3,11 @@ package de.corespace.shroud.core.voice
 import de.corespace.shroud.core.lifecycle.AppPhase
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.max
@@ -70,6 +73,8 @@ class VoiceRecorder(
     private val createTempFile: () -> File,
     appPhase: StateFlow<AppPhase>? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** The longest take in seconds; tests shorten it. */
+    private val maxSeconds: Int = VoiceFormat.MAX_SECONDS,
 ) {
     /** The recorder as the composer sees it (web `RecState`, `web/src/voice/recorder.ts:27-33`). */
     data class RecState(
@@ -80,6 +85,8 @@ class VoiceRecorder(
         val liveLevels: List<Float> = emptyList(),
         /** Levels metered so far this take; keys the live bars so they keep their identity while scrolling (web). */
         val levelCount: Int = 0,
+        /** Which note of the take is being recorded, from 1: a take longer than [VoiceFormat.MAX_SECONDS] runs on into the next. */
+        val part: Int = 1,
     )
 
     /** A finished take ready to seal and upload (`VoiceRecorder.swift:35-41`). */
@@ -89,7 +96,16 @@ class VoiceRecorder(
         val durationMs: Int,
         /** [WAVEFORM_BUCKETS] bytes, 0…255 each, for the payload's `wf`; empty when nothing was metered. */
         val waveform: ByteArray,
+        /**
+         * The notes of the same take that came before this one, oldest first: a take longer than
+         * [VoiceFormat.MAX_SECONDS] is several notes that follow each other without a gap. Empty for
+         * an ordinary take.
+         */
+        val before: List<Recording> = emptyList(),
     ) {
+        /** Every note of the take in the order they were spoken, this one last: what is sent. */
+        val all: List<Recording> get() = before + this
+
         override fun toString(): String = "Recording(bytes=${data.size}, durationMs=$durationMs, buckets=${waveform.size})"
     }
 
@@ -236,13 +252,32 @@ class VoiceRecorder(
         }
     }
 
-    /** The recording loop (IO): read → encode → meter until finished, cancelled or failed. */
+    /**
+     * The recording loop (IO): read → encode → meter until finished, cancelled or failed.
+     *
+     * Human: A note may be [maxSeconds] long, because receivers refuse a larger one, but the take
+     * is not cut off there: it runs on into a further note, and nothing may be lost in between.
+     * The microphone is therefore never stopped or reopened. The loop keeps reading the one
+     * source and only changes which file the samples go to: the last sample of a full note and
+     * the first of the next are consecutive reads. Opening an encoder and closing a file both
+     * take time the microphone's small buffer would not survive, so neither happens in the loop:
+     * the next file is opened ahead of time on another thread, and the full one is closed on
+     * another thread after the switch.
+     * Agent: WRITES take.file / take.encoder / take.parts at each boundary ([rollOver]); [complete]
+     * reads them after joining the loop.
+     */
     private fun runLoop(take: Take) {
         val buffer = ShortArray(CHUNK_FRAMES)
         val meter = VoiceLevel.Meter(WINDOW_FRAMES)
+        val noteFrames = maxSeconds.toLong() * VoiceFormat.SAMPLE_RATE
+        val openAheadFrames = minOf(OPEN_AHEAD_SECONDS.toLong() * VoiceFormat.SAMPLE_RATE, noteFrames / 2)
         try {
             while (!take.stopRequested && !take.cancelled) {
-                val read = take.source.read(buffer, 0, buffer.size)
+                if (take.next == null && take.partFrames >= noteFrames - openAheadFrames) take.next = openNextAsync()
+                if (take.partFrames >= noteFrames) rollOver(take)
+                // Never past the end of the note: the rest of this read's samples go to the next one.
+                val wanted = minOf(buffer.size.toLong(), noteFrames - take.partFrames).toInt()
+                val read = take.source.read(buffer, 0, wanted)
                 if (read < 0) {
                     take.failed = true
                     break
@@ -255,6 +290,7 @@ class VoiceRecorder(
                 }
                 take.encoder.write(buffer, 0, read)
                 take.frames += read
+                take.partFrames += read
                 meter.add(buffer, 0, read) { level ->
                     take.envelope.add(level)
                     publishLevel(take, level)
@@ -267,13 +303,37 @@ class VoiceRecorder(
             runCatching { take.source.release() }
             // A failed take is over too: whether finish() (EncodeFailed) or cancel() (slide away,
             // background, focus loss, wipe) ends it, its partial plaintext audio must not stay in
-            // cacheDir (plan §1.1 rule 7). complete() never reads the file of a failed take, and
+            // cacheDir (plan §1.1 rule 7). complete() never reads the files of a failed take, and
             // abort() is idempotent.
-            if (take.cancelled || take.failed) {
-                take.encoder.abort()
-                take.file.delete()
-            }
+            if (take.cancelled || take.failed) take.discardFiles()
         }
+    }
+
+    /** Opens the next note's file and encoder off the loop, so the switch itself costs nothing. */
+    private fun openNextAsync(): Deferred<Pair<File, VoiceEncoder>> = scope.async(ioDispatcher + NonCancellable) {
+        val file = createTempFile()
+        try {
+            file to capture.openEncoder(file)
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+    }
+
+    /**
+     * The note is full: later samples go to the file opened ahead of time, and the full one is
+     * closed off the loop. Throws when the next file could not be opened; the take then fails.
+     */
+    private fun rollOver(take: Take) {
+        val (file, encoder) = runBlocking { take.next!!.await() }
+        val full = take.encoder
+        val closing = scope.async(ioDispatcher + NonCancellable) { runCatching { full.finish() }.exceptionOrNull() }
+        take.parts += Part(take.file, full, take.partFrames, ArrayList(take.envelope), closing)
+        take.file = file
+        take.encoder = encoder
+        take.next = null
+        take.partFrames = 0
+        take.envelope.clear()
     }
 
     private fun publishLevel(take: Take, level: Float) {
@@ -290,42 +350,73 @@ class VoiceRecorder(
                 elapsedSeconds = take.frames.toDouble() / VoiceFormat.SAMPLE_RATE,
                 liveLevels = live,
                 levelCount = previous.levelCount + 1,
+                part = take.parts.size + 1,
             )
         }
     }
 
-    /** After the loop ended (IO): duration and waveform first, then the file. */
+    /**
+     * After the loop ended (IO): durations and waveforms first, then the files. The notes before
+     * the last were closed as the take went on; the last one is closed here. A last note shorter
+     * than [MINIMUM_DURATION_S] is dropped: alone it is a mis-tap, after full notes it is the
+     * instant between a note filling up and the finger lifting.
+     */
     private fun complete(take: Take): Recording? {
         try {
-            val seconds = take.frames.toDouble() / VoiceFormat.SAMPLE_RATE
-            val waveform = VoiceWaveform.downsample(take.envelope, WAVEFORM_BUCKETS)
+            val seconds = take.partFrames.toDouble() / VoiceFormat.SAMPLE_RATE
+            // A mis-tap is a mis-tap whatever else went wrong in it.
+            if (take.parts.isEmpty() && seconds < MINIMUM_DURATION_S) return null
+            if (take.failed) throw VoiceRecorderException(VoiceRecorderException.Reason.EncodeFailed)
+            val notes = ArrayList<Recording>()
+            for (part in take.parts) {
+                val closeError = runBlocking { part.closing.await() }
+                if (closeError != null) throw VoiceRecorderException(VoiceRecorderException.Reason.EncodeFailed, closeError)
+                notes += recording(part.file, part.frames, part.envelope)
+            }
             if (seconds < MINIMUM_DURATION_S) {
                 take.encoder.abort()
-                return null
+            } else {
+                try {
+                    take.encoder.finish()
+                } catch (e: Exception) {
+                    throw VoiceRecorderException(VoiceRecorderException.Reason.EncodeFailed, e)
+                }
+                notes += recording(take.file, take.partFrames, take.envelope)
             }
-            if (take.failed) {
-                take.encoder.abort()
-                throw VoiceRecorderException(VoiceRecorderException.Reason.EncodeFailed)
-            }
-            try {
-                take.encoder.finish()
-            } catch (e: Exception) {
-                throw VoiceRecorderException(VoiceRecorderException.Reason.EncodeFailed, e)
-            }
-            val data = try {
-                take.file.readBytes()
-            } catch (e: Exception) {
-                throw VoiceRecorderException(VoiceRecorderException.Reason.EncodeFailed, e)
-            }
-            if (data.isEmpty()) throw VoiceRecorderException(VoiceRecorderException.Reason.EncodeFailed)
-            return Recording(data = data, durationMs = durationMs(seconds), waveform = waveform)
+            val last = notes.lastOrNull() ?: return null
+            return Recording(last.data, last.durationMs, last.waveform, before = notes.dropLast(1))
         } finally {
-            take.file.delete()
+            take.discardFiles()
         }
     }
 
+    /** One closed note read back from its file. */
+    private fun recording(file: File, frames: Long, envelope: List<Float>): Recording {
+        val data = try {
+            file.readBytes()
+        } catch (e: Exception) {
+            throw VoiceRecorderException(VoiceRecorderException.Reason.EncodeFailed, e)
+        }
+        if (data.isEmpty()) throw VoiceRecorderException(VoiceRecorderException.Reason.EncodeFailed)
+        return Recording(
+            data = data,
+            durationMs = durationMs(frames.toDouble() / VoiceFormat.SAMPLE_RATE),
+            waveform = VoiceWaveform.downsample(envelope, WAVEFORM_BUCKETS),
+        )
+    }
+
+    /** A full note of a take that went on: its file is being closed, or is closed, by [closing]. */
+    private class Part(
+        val file: File,
+        val encoder: VoiceEncoder,
+        val frames: Long,
+        val envelope: List<Float>,
+        /** The error closing the file ended with, or null. */
+        val closing: Deferred<Throwable?>,
+    )
+
     /** One take's resources and what the loop gathered. The loop writes; [complete] reads after joining it. */
-    private class Take(val file: File, val source: PcmSource, val encoder: VoiceEncoder) {
+    private class Take(var file: File, val source: PcmSource, var encoder: VoiceEncoder) {
         @Volatile var stopRequested = false
 
         @Volatile var cancelled = false
@@ -334,14 +425,45 @@ class VoiceRecorder(
         var publishing = false
         var loop: Job? = null
         var failed = false
+
+        /** Frames of the whole take: the timer. */
         var frames = 0L
+
+        /** Frames in the note being written, and its levels. */
+        var partFrames = 0L
         val envelope = ArrayList<Float>()
+
+        /** The full notes before the one being written, oldest first. */
+        val parts = ArrayList<Part>()
+
+        /** The next note's file and encoder, being opened ahead of the boundary. */
+        var next: Deferred<Pair<File, VoiceEncoder>>? = null
+
+        /**
+         * Removes every file of the take and frees its encoders: the note being written, the full
+         * ones (once their closing has ended) and one opened ahead but never used. Idempotent.
+         */
+        fun discardFiles() {
+            encoder.abort()
+            file.delete()
+            for (part in parts) {
+                runBlocking { part.closing.await() }
+                part.encoder.abort()
+                part.file.delete()
+            }
+            next?.let { opening ->
+                runBlocking { runCatching { opening.await() }.getOrNull() }?.let { (ahead, aheadEncoder) ->
+                    aheadEncoder.abort()
+                    ahead.delete()
+                }
+            }
+            next = null
+        }
 
         fun discard() {
             runCatching { source.stop() }
             runCatching { source.release() }
-            encoder.abort()
-            file.delete()
+            discardFiles()
         }
     }
 
@@ -362,6 +484,9 @@ class VoiceRecorder(
         const val CHUNK_FRAMES = VoiceFormat.SAMPLE_RATE / 100
 
         private const val EMPTY_READ_BACKOFF_MS = 5L
+
+        /** How long before a note is full the next one's file and encoder are opened. */
+        private const val OPEN_AHEAD_SECONDS = 5
 
         /** iOS `VoiceRecorder.normalize(average:peak:)` (`VoiceRecorder.swift:174-182`). */
         fun normalize(averageDb: Float, peakDb: Float): Float = VoiceLevel.normalize(averageDb, peakDb)

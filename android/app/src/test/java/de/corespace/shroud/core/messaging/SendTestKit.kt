@@ -470,6 +470,9 @@ class SendFakeMediaTransfers(private val media: SendFakeMediaStore) : MediaTrans
     var failUploads = 0
     var downloads = 0
 
+    /** The limit each download was asked to keep to, by the message it was for. */
+    val downloadLimits = HashMap<UUID, Long>()
+
     /** When set, a download waits for it (a download "in flight"). */
     var gate: CompletableDeferred<Unit>? = null
 
@@ -496,7 +499,8 @@ class SendFakeMediaTransfers(private val media: SendFakeMediaStore) : MediaTrans
         return UploadedBlob(id, B64.encode(sealed.key), plain.size.toLong(), sealed.sealed.size.toLong())
     }
 
-    override suspend fun downloadInto(mediaObjectId: UUID, keyBase64: String, token: String, targetMessageId: UUID, onProgress: ((Double) -> Unit)?) {
+    override suspend fun downloadInto(mediaObjectId: UUID, keyBase64: String, token: String, targetMessageId: UUID, maxBytes: Long, onProgress: ((Double) -> Unit)?) {
+        downloadLimits[targetMessageId] = maxBytes
         downloads++
         gate?.await()
         val sealed = blobs[mediaObjectId] ?: throw ApiError.Server("NOT_FOUND", "Media content not found.", 404)

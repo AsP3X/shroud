@@ -18,6 +18,9 @@ struct VoiceMessageBubble: View {
     /// Nil (the long-press hero) keeps the spinner up and offers no retry.
     var onAppearLoad: (() async -> Void)? = nil
     var onRequestTranscript: (() async -> String?)? = nil
+    /// Sends a note of mine that failed again; with it, a failed note shows why and a Retry
+    /// under the bubble, as a failed photo does.
+    var onRetry: (() -> Void)? = nil
     /// One of the newest voice notes with nothing newer under it: a short transcript unfolds unasked.
     var inTranscriptTail = false
     /// Lets a fresh note land before it unfolds, and streams text revealed in front of the reader.
@@ -56,6 +59,9 @@ struct VoiceMessageBubble: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isMine: Bool { message.isMine }
+
+    /// A note of mine that did not go out and can be sent again.
+    private var isFailed: Bool { isMine && !message.deleted && message.receipt == .failed }
 
     /// The note's text: shared by the sender or a peer, or made here on request.
     private var transcript: String? {
@@ -193,10 +199,16 @@ struct VoiceMessageBubble: View {
         HStack {
             if isMine { Spacer(minLength: 48) }
 
-            bubble
+            VStack(alignment: isMine ? .trailing : .leading, spacing: 4) {
+                bubble
+                if isFailed, onRetry != nil {
+                    failedFooter
+                }
+            }
 
             if !isMine { Spacer(minLength: 48) }
         }
+        .animation(Motion.respecting(reduceMotion, Motion.snappy), value: isFailed)
         .animation(Motion.respecting(reduceMotion, Motion.standard), value: transcript)
         .animation(Motion.respecting(reduceMotion, Motion.standard), value: isWorkingOnTranscript)
         // Covers the automatic fold too: a new message below, or a fresh note done landing.
@@ -234,6 +246,9 @@ struct VoiceMessageBubble: View {
         .accessibilityAction { togglePlayback() }
         .accessibilityAction(named: playActionName) { togglePlayback() }
         .accessibilityActions {
+            if isFailed, let onRetry {
+                Button("Retry", action: onRetry)
+            }
             if showsTranscriptButton, transcriptButtonEnabled {
                 Button(transcriptActionName) { toggleTranscript() }
             }
@@ -245,6 +260,37 @@ struct VoiceMessageBubble: View {
                 Button("Playback speed \(rateLabel)") { playback.cycleRate() }
             }
         }
+    }
+
+    /// Why the note did not go out, and the way to send it again: the same footer a failed
+    /// photo has (`ImageMessageBubble.failedFooter`).
+    private var failedFooter: some View {
+        let width = Self.playButtonSize + Self.playButtonGap + columnWidth
+        return VStack(alignment: .trailing, spacing: 4) {
+            if let error = message.sendError, !error.isEmpty {
+                Text(error)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.danger)
+                    .multilineTextAlignment(.trailing)
+                    .frame(maxWidth: width, alignment: .trailing)
+            }
+            Button {
+                // The row's own tap sees this touch too.
+                MessageTapClaim.claim()
+                onRetry?()
+            } label: {
+                Label("Retry", systemImage: "arrow.clockwise")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+                    // 44 pt of target; the negative padding below keeps the footer's height.
+                    .padding(.vertical, 14)
+                    .contentShape(Rectangle())
+            }
+            .pressable(scale: 0.92, haptic: .medium)
+            .padding(.vertical, -10)
+        }
+        .padding(.horizontal, 2)
+        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
     private var bubble: some View {
@@ -749,6 +795,7 @@ struct VoiceMessageBubble: View {
         parts.append(VoiceTimeFormat.duration(Double(durationMs) / 1000))
         if showsUnplayedDot { parts.append("unplayed") }
         if needsAudio, loadFailed { parts.append("Download failed") }
+        if isFailed, let error = message.sendError, !error.isEmpty { parts.append(error) }
         if let transcript, !transcript.isEmpty { parts.append(transcript) }
         if !message.deleted, let reactionsSummary = reactions.spokenSummary {
             parts.append(reactionsSummary)

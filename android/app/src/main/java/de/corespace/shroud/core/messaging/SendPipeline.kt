@@ -56,6 +56,7 @@ import de.corespace.shroud.core.net.wire.MessageAnnotation
 import de.corespace.shroud.core.net.wire.MessageReplyReference
 import de.corespace.shroud.core.net.wire.MessageTextPayload
 import de.corespace.shroud.core.net.wire.SealedRecipient
+import de.corespace.shroud.core.net.wire.VoiceTake
 import de.corespace.shroud.core.net.wire.WireText
 import de.corespace.shroud.core.notifications.MessageNotifier
 import de.corespace.shroud.core.storage.SensitiveTempFiles
@@ -1062,6 +1063,47 @@ class SendPipeline(
         endTransfer(optimisticId, sentId)
     }
 
+    /**
+     * Re-sends a failed voice note from the sealed cache (docs/voice-takes.md).
+     *
+     * Human: The same audio goes out under the same id, so a first attempt that did reach the
+     * server and only lost its answer is answered with that message instead of landing twice.
+     * The note is still the same note of its take and still answers what it replied to: both
+     * live on the bubble. Only a note of ours that failed has anything to retry.
+     * Agent: READS the bubble and its cached audio; CALLS finishVoiceSend (upload, seal, POST
+     * /messages with clientMessageId = messageId); WRITES the bubble's receipt and error.
+     */
+    override suspend fun retryFailedVoice(messageId: UUID, storePeer: UUID): String? = detached {
+        val signed = signedIn() ?: return@detached NOTHING_TO_RETRY
+        val message = state.messages(storePeer)?.firstOrNull {
+            it.id == messageId && it.isMine && it.kind == ChatMessageKind.Voice && it.receipt == ReceiptStatus.Failed
+        } ?: return@detached NOTHING_TO_RETRY
+        val audio = if (message.hasFullMedia) deps.media().readAll(messageId) else null
+        if (audio == null) return@detached NOTHING_TO_RETRY
+        val generation = state.lockGeneration
+        state.update(messageId) { it.copy(receipt = ReceiptStatus.Sending, sendError = null) }
+        val transcript = message.transcript?.let(MessageAnnotation::clampTranscript)?.ifEmpty { null }
+        val displayText = transcript ?: VOICE_MESSAGE
+        try {
+            finishVoiceSend(
+                messageId, storePeer, signed, PlainSource.InMemory(audio), message.durationMs ?: 0,
+                message.voiceWaveform, transcript, displayText, message.replyTo, message.voiceTake,
+            )
+            state.setLastError(null)
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val text = userMessage(e)
+            if (state.lockGeneration == generation) {
+                state.update(messageId) { voiceBubble(it, displayText, ReceiptStatus.Failed, it.transcript ?: transcript, text, pendingSync = true) }
+                state.setLastError(text)
+                state.persistSnapshot()
+            }
+            text
+        }
+    }
+
     /** Re-sends a failed video from the sealed cache (`retryFailedVideo`, MC:2769-2820). */
     override suspend fun retryFailedVideo(messageId: UUID, storePeer: UUID): String? = detached {
         val signed = signedIn() ?: return@detached NOTHING_TO_RETRY
@@ -1571,8 +1613,9 @@ class SendPipeline(
         waveform: ByteArray?,
         transcript: String?,
         replyTo: MessageReplyReference?,
+        take: VoiceTake?,
         transcriptProvider: (suspend (messageId: UUID) -> String?)?,
-    ): String? = detached { performSendVoice(audio, durationMs, storePeer, waveform, transcript, replyTo, transcriptProvider) }
+    ): String? = detached { performSendVoice(audio, durationMs, storePeer, waveform, transcript, replyTo, take, transcriptProvider) }
 
     private suspend fun performSendVoice(
         audio: ByteArray,
@@ -1581,6 +1624,7 @@ class SendPipeline(
         waveform: ByteArray?,
         transcript: String?,
         replyTo: MessageReplyReference?,
+        take: VoiceTake?,
         transcriptProvider: (suspend (messageId: UUID) -> String?)?,
     ): String? {
         val optimisticId = UUID.randomUUID()
@@ -1604,6 +1648,9 @@ class SendPipeline(
                 hasFullMedia = cached,
                 durationMs = durationMs,
                 voiceWaveform = wave,
+                // Human: The note's place in its take lives on the bubble from the start, so a note that
+                // waits for the network or fails goes out again with the same take fields.
+                voiceTake = take,
                 pendingSync = !notes,
                 replyTo = replyTo,
             )
@@ -1639,7 +1686,7 @@ class SendPipeline(
         }
 
         return try {
-            finishVoiceSend(optimisticId, storePeer, signed, PlainSource.InMemory(audio), durationMs, wave, trimmedTranscript, displayText, replyTo)
+            finishVoiceSend(optimisticId, storePeer, signed, PlainSource.InMemory(audio), durationMs, wave, trimmedTranscript, displayText, replyTo, take)
             state.setLastError(null)
             null
         } catch (e: CancellationException) {
@@ -1689,6 +1736,7 @@ class SendPipeline(
         hasFullMedia = existing.hasFullMedia,
         durationMs = existing.durationMs,
         voiceWaveform = existing.voiceWaveform,
+        voiceTake = existing.voiceTake,
         transcript = transcript,
         sendError = sendError,
         pendingSync = pendingSync,
@@ -1696,8 +1744,9 @@ class SendPipeline(
     )
 
     /**
-     * Upload, payload `{t:"voice", mime:"audio/mp4", w:0, h:0, k, c?, d, wf?, re?}`, seal, send, cache,
-     * re-key (`finishVoiceSend`, MC:3663-3788). The transcript `c` is the droppable part of the budget.
+     * Upload, payload `{t:"voice", mime:"audio/mp4", w:0, h:0, k, c?, d, wf?, re?, tk?, tp?, tn?}`, seal, send, cache,
+     * re-key (`finishVoiceSend`, MC:3663-3788). The transcript `c` is the droppable part of the budget;
+     * [take] (docs/voice-takes.md) is sealed with a note of a take longer than one note and stays on the bubble.
      */
     private suspend fun finishVoiceSend(
         optimisticId: UUID,
@@ -1709,6 +1758,7 @@ class SendPipeline(
         transcript: String?,
         displayText: String,
         replyTo: MessageReplyReference?,
+        take: VoiceTake?,
     ): ChatMessage {
         val generation = state.lockGeneration
         val apiPeer = state.apiPeer(storePeer)
@@ -1727,6 +1777,7 @@ class SendPipeline(
             d = durationMs,
             wf = wf,
             re = replyTo,
+            take = take,
             // The recipient, sealed inside (security audit M7).
             to = apiPeer,
         ).encoded()
@@ -1766,6 +1817,7 @@ class SendPipeline(
             hasFullMedia = true,
             durationMs = durationMs,
             voiceWaveform = waveform,
+            voiceTake = take,
             transcript = transcript,
             replyTo = replyTo,
         )
@@ -1859,7 +1911,7 @@ class SendPipeline(
                     state.update(message.id) { it.copy(receipt = ReceiptStatus.Sending, sendError = null) }
                     try {
                         finishVoiceSend(message.id, item.storePeer, signed, PlainSource.LocalMedia(message.id), message.durationMs ?: 0,
-                            message.voiceWaveform, message.transcript, message.text, message.replyTo)
+                            message.voiceWaveform, message.transcript, message.text, message.replyTo, message.voiceTake)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {

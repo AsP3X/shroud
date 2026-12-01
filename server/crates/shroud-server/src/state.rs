@@ -49,6 +49,8 @@ pub struct AppState {
     pub reactions_max_per_user: u32,
     /// Most bytes of media one account may store; 0 is no limit.
     pub media_quota_bytes: u64,
+    /// Most bytes of message ciphertext one account may have stored; 0 is no limit.
+    pub message_quota_bytes: u64,
     /// Uploads in progress, per account and media object.
     pub uploads: Arc<UploadSlots>,
     /// Released app versions; clients read them from `GET /client-version`.
@@ -80,6 +82,7 @@ impl AppState {
             turn: None,
             reactions_max_per_user: 5,
             media_quota_bytes: 0,
+            message_quota_bytes: 0,
             uploads: Arc::new(UploadSlots::default()),
             client_versions: Arc::new(ClientVersions::default()),
             username_kdf: UsernameKdf::for_tests(),

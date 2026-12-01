@@ -53,6 +53,7 @@ import {
   hydratePreviews,
   ingestIncoming,
   ensureVoiceLoaded,
+  voiceIfLoaded,
   loadHistoryPage,
   peerIdForMessage,
   peerIdentityForSending,
@@ -100,8 +101,10 @@ import { encodeVideo, resetVideoWorker, VideoCanceledError, type VideoSendDraft 
 import { setTransfer } from "../media/transfers";
 import { adoptPoster, adoptVideo, ensureVideo, forgetVideos, rekeyVideo, releaseVideo } from "../media/videos";
 import { VideoTooLongError } from "../media/videoPlan";
-import type { VoiceTake } from "../voice/recorder";
-import { stopVoice } from "../voice/playback";
+import type { RecordedNote } from "../voice/recorder";
+import { pendingClientId } from "../voice/retry";
+import { setVoiceContinuation, stopVoice } from "../voice/playback";
+import { noteAfter } from "../voice/takePlayback";
 import { rekeyTranscriptView, setTranscribing } from "../voice/transcriptView";
 import { checkForUpdate } from "../appVersion";
 import { connectRealtime, type Realtime } from "../realtime";
@@ -353,6 +356,10 @@ export function AppShell({ session }: { session: Session }) {
   const confirmedSends = useRef(new Map<string, string>());
   /** Files whose send failed, by bubble id: a retry uploads the same sealed bytes again. */
   const failedFiles = useRef(new Map<string, FileSend>());
+  /** Voice notes whose send failed, by bubble id: what the bubble's "Send again" sends. */
+  const failedVoices = useRef(
+    new Map<string, { note: RecordedNote; reference: ReplyRef | null; peerId: string }>(),
+  );
   /**
    * Highest reaction seq applied to the open chat. Starts at the newest page's snapshot: every
    * message loaded after that carries its own reactions, and changes to ones already on screen
@@ -394,6 +401,7 @@ export function AppShell({ session }: { session: Session }) {
     releaseVoice(messageId);
     releaseFile(messageId);
     failedFiles.current.delete(messageId);
+    failedVoices.current.delete(messageId);
     forgetMessageLocally(messageId);
   }
 
@@ -1832,6 +1840,19 @@ export function AppShell({ session }: { session: Session }) {
   );
 
   useEffect(() => () => stopVoice(), []);
+  // A note that plays to its end is followed by the next note of the same recording, if this
+  // chat has it and its audio is already on this device (docs/voice-takes.md). Nothing is
+  // downloaded for it: a note that is not here yet stops playback, as anything else does.
+  useEffect(
+    () =>
+      setVoiceContinuation(async (finishedId) => {
+        const next = noteAfter(finishedId, threadRef.current);
+        if (!next) return null;
+        const data = await voiceIfLoaded(next);
+        return data ? { id: next.id, data, mime: next.mime || "audio/mp4" } : null;
+      }),
+    [],
+  );
   // Decrypted photos, videos and transcripts live only as long as the unlocked shell does.
   useEffect(
     () => () => {
@@ -1940,8 +1961,13 @@ export function AppShell({ session }: { session: Session }) {
     }
   }
 
-  async function submitVoice(take: VoiceTake) {
-    if (!selected || !identity) return;
+  /**
+   * A recorded take: each of its notes its own voice message, in order, the reply on the first
+   * (docs/voice-takes.md). Usually that is one note; a take that ran past a note's length is
+   * several. A note that fails keeps its bubble and does not hold back the ones after it.
+   */
+  async function submitVoice(notes: RecordedNote[]) {
+    if (!selected || !identity || notes.length === 0) return;
     typingSender.stop();
     recordingSender.stop();
     const peerId = selected.id;
@@ -1951,38 +1977,66 @@ export function AppShell({ session }: { session: Session }) {
        send goes out anyway). The bubble and the cleared reply belong to the chat it came from. */
     const stillHere = () => selectedRef.current?.id.toLowerCase() === peerId.toLowerCase();
     if (stillHere()) setReplyTo(null);
-    const localId = `pending:${crypto.randomUUID()}`;
-    const pending = take.pendingTranscript ?? Promise.resolve(null);
-    /** Follows the bubble from its optimistic id to the server's. */
-    let noteId = localId;
-    // The bubble's transcript button laps a progress ring until the text lands.
-    if (!take.transcript && take.pendingTranscript) setTranscribing(localId, true);
-    const optimistic: ChatMessage = {
-      id: localId,
-      senderUserId: session.user.id,
-      text: take.transcript || "Voice message",
-      createdAt: new Date().toISOString(),
-      isMine: true,
-      deleted: false,
-      failed: false,
-      kind: "voice",
-      voiceDurationMs: take.durationMs,
-      voiceWaveform: take.waveform,
-      mime: take.mime,
-      transcript: take.transcript,
-      pending: true,
-      replyTo: reference,
-    };
-    await saveMediaBlob(localId, take.data);
+    const start = Date.now();
+    const drafts = notes.map((note, index) => {
+      const localId = `pending:${crypto.randomUUID()}`;
+      // The bubble's transcript button laps a progress ring until the text lands.
+      if (!note.transcript && note.pendingTranscript) setTranscribing(localId, true);
+      const optimistic: ChatMessage = {
+        id: localId,
+        senderUserId: session.user.id,
+        text: note.transcript || "Voice message",
+        createdAt: new Date(start + index).toISOString(),
+        isMine: true,
+        deleted: false,
+        failed: false,
+        kind: "voice",
+        voiceDurationMs: note.durationMs,
+        voiceWaveform: note.waveform,
+        // Kept on the bubble, so a note that failed is still that note of its take.
+        voiceTake: note.take,
+        mime: note.mime,
+        transcript: note.transcript,
+        pending: true,
+        replyTo: index === 0 ? reference : null,
+      };
+      return { note, localId, optimistic };
+    });
+    // Nothing is sent before every bubble can play its own audio.
+    for (const draft of drafts) await saveMediaBlob(draft.localId, draft.note.data);
     if (stillHere()) {
-      setThread((prev) => [...prev, optimistic]);
+      setThread((prev) => [...prev, ...drafts.map((draft) => draft.optimistic)]);
       setThreadError(null);
     }
     setSendingPeer(peerId);
+    // Oldest first, one at a time: the server orders them as they were recorded.
+    for (const draft of drafts) {
+      await sendVoiceNote(draft.note, draft.localId, draft.optimistic.replyTo ?? null, peerId, material);
+    }
+    setSendingPeer((current) => (current === peerId ? null : current));
+    try {
+      await refresh();
+    } catch (err) {
+      if (!alive.current) return;
+      setThreadError(err instanceof ApiError ? err.message : "Could not refresh chats.");
+    }
+  }
+
+  /** Seals and sends one note whose bubble `localId` is already in the thread. */
+  async function sendVoiceNote(
+    note: RecordedNote,
+    localId: string,
+    reference: ReplyRef | null,
+    peerId: string,
+    material: IdentityMaterial,
+  ) {
+    const pending = note.pendingTranscript ?? Promise.resolve(null);
+    /** Follows the bubble from its optimistic id to the server's. */
+    let noteId = localId;
     // The note goes out without waiting for Whisper, so the other side can play it
     // right away; the transcript follows as an annotation (see below). Here it shows
     // on the bubble as soon as it lands, even while the upload is still running.
-    if (!take.transcript) {
+    if (!note.transcript) {
       void pending.then((text) => {
         if (!text || !alive.current) return;
         if (selectedRef.current?.id.toLowerCase() !== peerId.toLowerCase()) return;
@@ -1998,8 +2052,10 @@ export function AppShell({ session }: { session: Session }) {
         me: session.user.id,
         peerUserId: peerId,
         material,
-        take,
+        take: note,
         replyTo: reference,
+        // The same id on every attempt: a retry of a note that did arrive is answered with it.
+        clientId: pendingClientId(localId),
       });
       rekeyTranscriptView(localId, msg.id);
       confirmedSends.current.set(localId, msg.id);
@@ -2048,20 +2104,34 @@ export function AppShell({ session }: { session: Session }) {
         discardMessage(localId);
         return;
       }
+      // Kept for the bubble's "Send again": the note with its place in its take, and its reply.
+      failedVoices.current.set(localId, { note, reference, peerId });
       if (selectedRef.current?.id.toLowerCase() !== peerId.toLowerCase()) return;
       setThread((prev) =>
         prev.map((m) => (m.id === localId ? { ...m, pending: false, failed: true } : m)),
       );
       setThreadError(sendFailureText(err, "Could not send the voice message."));
-      return;
-    } finally {
-      setSendingPeer((current) => (current === peerId ? null : current));
     }
+  }
+
+  /**
+   * The failed voice bubble's "Send again": the same audio, the same place in its take and the
+   * same client id, so a note whose first attempt did arrive cannot land twice. A note of a
+   * take that arrives late still plays in its place: playback follows `tp`, not arrival order.
+   */
+  async function retryVoice(message: ChatMessage) {
+    const job = failedVoices.current.get(message.id);
+    if (!job || !identity) return;
+    failedVoices.current.delete(message.id);
+    setThread((prev) => prev.map((m) => (m.id === message.id ? { ...m, pending: true, failed: false } : m)));
+    setThreadError(null);
+    setSendingPeer(job.peerId);
+    await sendVoiceNote(job.note, message.id, job.reference, job.peerId, identity);
+    setSendingPeer((current) => (current === job.peerId ? null : current));
     try {
       await refresh();
-    } catch (err) {
-      if (!alive.current) return;
-      setThreadError(err instanceof ApiError ? err.message : "Could not refresh chats.");
+    } catch {
+      /* the next poll refreshes */
     }
   }
 
@@ -2729,7 +2799,7 @@ export function AppShell({ session }: { session: Session }) {
                   typingSender.input(selected.id, value.trim().length > 0);
                 }}
                 onSend={() => void submitMessage()}
-                onSendVoice={(take) => void submitVoice(take)}
+                onSendVoice={(notes) => void submitVoice(notes)}
                 onRecordingChange={(recording) => {
                   if (recording) {
                     typingSender.stop();
@@ -2742,6 +2812,7 @@ export function AppShell({ session }: { session: Session }) {
                 onSendVideos={(drafts, caption) => void submitVideos(drafts, caption)}
                 onSendFiles={(files, caption) => void submitFiles(files, caption)}
                 onRetryFile={(message) => void retryFile(message)}
+                onRetryVoice={(message) => void retryVoice(message)}
                 onBack={() => setSelected(null)}
                 onShowInfo={() => setShowInfo(true)}
                 onLoadVoice={loadVoice}

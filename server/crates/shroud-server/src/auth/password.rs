@@ -1,6 +1,6 @@
 //! Password policy and argon2id hashing.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
@@ -65,11 +65,11 @@ const HASH_SLOT_WAIT: Duration = Duration::from_secs(5);
 /// Human: Without a bound, a flood of logins would take every runtime worker (when hashed in
 /// place) or grow memory without limit (when queued on blocking threads). Past the bound a request
 /// waits a few seconds, then gets `RATE_LIMITED`, which every client already retries.
-fn hash_slots() -> &'static Semaphore {
-    static SLOTS: OnceLock<Semaphore> = OnceLock::new();
+fn hash_slots() -> &'static Arc<Semaphore> {
+    static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
     SLOTS.get_or_init(|| {
         let cores = std::thread::available_parallelism().map_or(2, |cores| cores.get());
-        Semaphore::new(cores.max(2))
+        Arc::new(Semaphore::new(cores.max(2)))
     })
 }
 
@@ -80,18 +80,26 @@ async fn run_hashing<T: Send + 'static>(
     run_in_slot(hash_slots(), HASH_SLOT_WAIT, job).await
 }
 
+/// Human: The slot belongs to the hash, not to the request. A blocking job cannot be cancelled,
+/// so when a client hangs up and its handler is dropped the hash runs on; a slot held by the
+/// handler would be free again at once, and a flood of abandoned logins would run unbounded
+/// (security audit, argon2 slot bypass).
+/// Agent: the owned permit moves into the blocking closure and drops when `job` returns.
 async fn run_in_slot<T: Send + 'static>(
-    slots: &Semaphore,
+    slots: &Arc<Semaphore>,
     wait: Duration,
     job: impl FnOnce() -> Result<T, AppError> + Send + 'static,
 ) -> Result<T, AppError> {
-    let _slot = tokio::time::timeout(wait, slots.acquire())
+    let slot = tokio::time::timeout(wait, slots.clone().acquire_owned())
         .await
         .map_err(|_| AppError::rate_limited_after(1))?
         .map_err(|err| AppError::Internal(format!("argon2 slots closed: {err}")))?;
-    tokio::task::spawn_blocking(job)
-        .await
-        .map_err(|err| AppError::Internal(format!("argon2 task failed: {err}")))?
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        job()
+    })
+    .await
+    .map_err(|err| AppError::Internal(format!("argon2 task failed: {err}")))?
 }
 
 /// Validates password policy before hashing.
@@ -193,12 +201,43 @@ mod tests {
 
     #[tokio::test]
     async fn a_full_set_of_slots_answers_rate_limited() {
-        let slots = Semaphore::new(1);
+        let slots = Arc::new(Semaphore::new(1));
         let held = slots.acquire().await.unwrap();
         let busy = run_in_slot(&slots, Duration::from_millis(20), || Ok(())).await;
         assert!(matches!(busy, Err(AppError::RateLimited { .. })));
         drop(held);
         run_in_slot(&slots, Duration::from_millis(20), || Ok(()))
+            .await
+            .unwrap();
+    }
+
+    /// A client that hangs up cannot hand its slot to the next request while its hash still runs.
+    #[tokio::test]
+    async fn a_dropped_request_keeps_its_slot_until_the_hash_ends() {
+        let slots = Arc::new(Semaphore::new(1));
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        let (started, running) = tokio::sync::oneshot::channel::<()>();
+        let request = tokio::spawn({
+            let slots = slots.clone();
+            async move {
+                run_in_slot(&slots, Duration::from_millis(20), move || {
+                    let _ = started.send(());
+                    let _ = finished.recv();
+                    Ok(())
+                })
+                .await
+            }
+        });
+        running.await.unwrap();
+        // The client disconnects: the handler's future is dropped while argon2 is still working.
+        request.abort();
+        let _ = request.await;
+
+        let busy = run_in_slot(&slots, Duration::from_millis(20), || Ok(())).await;
+        assert!(matches!(busy, Err(AppError::RateLimited { .. })));
+
+        finish.send(()).unwrap();
+        run_in_slot(&slots, Duration::from_secs(5), || Ok(()))
             .await
             .unwrap();
     }

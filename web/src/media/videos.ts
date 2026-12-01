@@ -6,6 +6,7 @@ import { hasMediaBlob, loadMediaBlob, saveMediaBlob } from "../crypto/mediaCache
 import type { ChatMessage } from "../messaging";
 import { fitEdge } from "./envelopePreview";
 import { blobOf } from "./images";
+import { downloadCap } from "./downloadLimits";
 import { setTransfer } from "./transfers";
 
 /**
@@ -248,7 +249,14 @@ async function open(message: ChatMessage, token: string, signal: AbortSignal): P
     const report = (loadedBytes: number, total: number | null) =>
       setTransfer(message.id, { direction: "down", phase: "transferring", loaded: loadedBytes, total });
     report(0, expected ?? null);
-    const fetched = await api.getMediaContent(token, mediaObjectId, report, expected, signal);
+    const fetched = await api.getMediaContent(
+      token,
+      mediaObjectId,
+      report,
+      expected,
+      signal,
+      downloadCap("video"),
+    );
     setTransfer(message.id, { direction: "down", phase: "finishing", loaded: 0, total: null });
     if (!released.has(key(message.id))) {
       void saveMediaBlob(sealedKey(message.id), fetched).then(() => {

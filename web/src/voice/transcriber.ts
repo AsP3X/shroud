@@ -13,6 +13,19 @@
 
 import { cleanedTranscript, detectionCandidates, deviceLanguages, history, learningWeight, override, record } from "./language";
 import { concatPcm, transcriptionSession } from "./transcription/session";
+import { pcmFromWav } from "./wav";
+
+/**
+ * The longest note this device transcribes itself, five minutes.
+ *
+ * Whisper needs the note as 32-bit samples: 88 KB per second for the 22.05 kHz note, copied
+ * once to hand it to the worker, and 64 KB per second more there at 16 kHz. Five minutes is
+ * about 26 MB at a time on the page and 46 MB in the worker; a full 20-minute note
+ * (docs/voice-takes.md) would be four times that, minutes of decoding, and more text than the
+ * worker's window cap and `MAX_TRANSCRIPT_BYTES` let through. A longer note is sent without a
+ * transcript from here.
+ */
+export const TRANSCRIBE_MAX_SECONDS = 300;
 
 export function prepareTranscription(): void {
   void transcriptionSession.prepare().catch((err) => {
@@ -31,7 +44,7 @@ export async function transcribeVoiceNote(
   opts?: { conversationId?: string },
 ): Promise<string | null> {
   if (chunks.length === 0 || sampleRate <= 0) return null;
-  const samples = concatPcm(chunks);
+  const samples = chunks.length === 1 ? chunks[0] : concatPcm(chunks);
   if (samples.length < sampleRate * 0.3) return null;
   const audioSeconds = samples.length / sampleRate;
   const peerId = opts?.conversationId ?? null;
@@ -56,4 +69,23 @@ export async function transcribeVoiceNote(
     console.warn("Whisper transcription failed:", err);
     return null;
   }
+}
+
+/**
+ * Transcribe a recorded note from its WAV (16-bit mono, as `encodeWav` writes). The samples are
+ * unpacked only once the model is loaded, so a note waiting on the model's download is held as
+ * its WAV and nothing more.
+ */
+export async function transcribeVoiceWav(
+  wav: Uint8Array,
+  opts?: { conversationId?: string },
+): Promise<string | null> {
+  try {
+    await transcriptionSession.prepare();
+  } catch (err) {
+    console.warn("Whisper prepare failed:", err);
+    return null;
+  }
+  const decoded = pcmFromWav(wav);
+  return decoded ? transcribeVoiceNote([decoded.samples], decoded.sampleRate, opts) : null;
 }

@@ -19,6 +19,15 @@ nonisolated enum APIError: Error, Equatable, Sendable {
     case server(code: String, message: String, statusCode: Int, reason: String?)
     case decoding
 
+    /// A media download larger than its kind of message allows (`MediaDownloadLimit`). Shaped as
+    /// a refusal, not a transport failure, so nothing retries it as if the server were down.
+    static let mediaTooLarge = APIError.server(
+        code: "MEDIA_TOO_LARGE",
+        message: "This media is larger than its message allows.",
+        statusCode: 413,
+        reason: nil
+    )
+
     /// True for HTTP 401 — the session token was rejected (not offline / unreachable).
     ///
     /// Transport failures and other 4xx/5xx must not be treated as auth failure so we never

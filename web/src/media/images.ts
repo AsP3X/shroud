@@ -4,6 +4,7 @@ import { b64ToBytes } from "../crypto/bytes";
 import { loadMediaBlob, saveMediaBlob } from "../crypto/mediaCache";
 import type { ChatMessage } from "../messaging";
 import { decodesNatively, heifToJpeg, isHeif, resetHeicDecoder } from "./heic";
+import { downloadCap } from "./downloadLimits";
 import { setTransfer } from "./transfers";
 
 /**
@@ -100,9 +101,20 @@ async function open(message: ChatMessage, token: string): Promise<LoadedImage> {
       mediaObjectId,
       (done, total) => setTransfer(message.id, { direction: "down", loaded: done, total }),
       expected,
+      undefined,
+      downloadCap("image"),
     );
-    if (!released.has(message.id.toLowerCase())) void saveMediaBlob(sealedKey(message.id), fetched);
     return fetched;
+  };
+  /**
+   * Opens a fresh download and only then keeps its ciphertext: bytes that fail their tag (the
+   * wrong blob, a tampered one) are not ours to store, and would be stored again on every view.
+   */
+  const downloadAndOpen = async () => {
+    const fetched = await download();
+    const opened = await aesGcmOpen(key, fetched);
+    if (!released.has(message.id.toLowerCase())) void saveMediaBlob(sealedKey(message.id), fetched);
+    return opened;
   };
   const cached = await loadMediaBlob(sealedKey(message.id));
   let bytes: Uint8Array;
@@ -111,10 +123,10 @@ async function open(message: ChatMessage, token: string): Promise<LoadedImage> {
       bytes = await aesGcmOpen(key, cached);
     } catch {
       // A damaged cache entry must not strand the photo: fetch the real thing once.
-      bytes = await aesGcmOpen(key, await download());
+      bytes = await downloadAndOpen();
     }
   } else {
-    bytes = await aesGcmOpen(key, await download());
+    bytes = await downloadAndOpen();
   }
   const original = blobOf(bytes, message.mime || "image/jpeg");
   let display = original;

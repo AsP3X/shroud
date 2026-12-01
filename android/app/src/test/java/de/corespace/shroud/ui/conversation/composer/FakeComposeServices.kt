@@ -23,6 +23,7 @@ import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.Haptic
 import de.corespace.shroud.core.net.wire.MessageReplyReference
+import de.corespace.shroud.core.net.wire.VoiceTake
 import de.corespace.shroud.core.voice.VoiceRecorder
 import de.corespace.shroud.ui.components.Toast
 import kotlinx.coroutines.CompletableDeferred
@@ -41,7 +42,7 @@ internal class FakeComposeServices(override val sendScope: CoroutineScope) : Com
     data class SentText(val text: String, val peer: UUID, val replyTo: MessageReplyReference?, val linkPreview: LinkPreviewAttachment?)
     data class SentImage(val source: MediaImageSource, val caption: String, val quality: MediaComposeQuality, val edits: MediaEdits, val replyTo: MessageReplyReference?)
     data class SentVideo(val plan: VideoSendPlan, val replyTo: MessageReplyReference?)
-    data class SentVoice(val durationMs: Int, val waveform: ByteArray?, val replyTo: MessageReplyReference?, val transcriptProvider: (suspend (UUID) -> String?)?)
+    data class SentVoice(val durationMs: Int, val waveform: ByteArray?, val replyTo: MessageReplyReference?, val transcriptProvider: (suspend (UUID) -> String?)?, val take: VoiceTake? = null)
 
     val texts = ArrayList<SentText>()
     val todos = ArrayList<String>()
@@ -91,9 +92,10 @@ internal class FakeComposeServices(override val sendScope: CoroutineScope) : Com
         peer: UUID,
         waveform: ByteArray?,
         replyTo: MessageReplyReference?,
+        take: VoiceTake?,
         transcriptProvider: (suspend (messageId: UUID) -> String?)?,
     ): String? {
-        voices += SentVoice(durationMs, waveform, replyTo, transcriptProvider)
+        voices += SentVoice(durationMs, waveform, replyTo, transcriptProvider, take)
         return voiceError
     }
 

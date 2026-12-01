@@ -1541,8 +1541,9 @@ mod tests {
             "PING" => "+PONG\r\n".into(),
             "GET" | "HGET" => "$-1\r\n".into(),
             "HGETALL" => "*0\r\n".into(),
-            "INCR" | "INCRBY" => ":1\r\n".into(),
-            "PUBLISH" | "HSET" | "HDEL" | "EXPIRE" | "EVALSHA" | "EVAL" => ":0\r\n".into(),
+            // The rate limiter's counter script (`rate_limit::redis_check`) answers the count.
+            "INCR" | "INCRBY" | "EVAL" => ":1\r\n".into(),
+            "PUBLISH" | "HSET" | "HDEL" | "EXPIRE" | "EVALSHA" => ":0\r\n".into(),
             _ => "+OK\r\n".into(),
         }
     }
@@ -1657,7 +1658,7 @@ mod tests {
         hub.publish_to_users([Uuid::new_v4()], None, "unanswered")
             .await;
         let started = Instant::now();
-        while redis.answered_later("INCRBY") == 0 {
+        while redis.answered_later("EVAL") == 0 {
             assert!(
                 started.elapsed() < Duration::from_secs(2),
                 "the rate limiter kept the silent connection"
@@ -1675,7 +1676,7 @@ mod tests {
     /// runs out.
     #[tokio::test]
     async fn a_silent_rate_limit_check_replaces_the_connection() {
-        let redis = FakeRedis::start("INCRBY", 1).await;
+        let redis = FakeRedis::start("EVAL", 1).await;
         let manager = redis.manager().await;
         let hub = Arc::new(RealtimeHub::new());
         hub.set_redis(manager.clone()).await;
@@ -1693,7 +1694,7 @@ mod tests {
             .expect("counted in-process");
         assert!(started.elapsed() < REDIS_TIMEOUT + Duration::from_millis(500));
         let started = Instant::now();
-        while redis.answered_later("INCRBY") == 0 {
+        while redis.answered_later("EVAL") == 0 {
             assert!(
                 started.elapsed() < Duration::from_secs(2),
                 "the silent check replaced nothing"

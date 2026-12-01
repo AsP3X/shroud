@@ -172,9 +172,9 @@ fun rememberLocalNetworkAccess(needsPermission: () -> Boolean): LocalNetworkAcce
 }
 
 /**
- * Keeps the phrase out of the Recents thumbnail while a phrase screen is shown. Android 13+ can
- * drop just the thumbnail; older versions need `FLAG_SECURE`, which also blocks screenshots of
- * this screen.
+ * Keeps the phrase out of the Recents thumbnail, and out of screenshots, recordings and casts,
+ * while a phrase screen is shown: `FLAG_SECURE` on every API level ([WindowProtection.phrase]
+ * says why), plus the Recents switch where Android has one (13+).
  *
  * Inside the app it is a hold on the activity's reference-counted window guard
  * ([HoldWindowProtection] with [WindowProtection.phrase], shell-chats §3.8), so leaving the phrase
@@ -189,17 +189,11 @@ fun HidePhraseFromRecents() {
     }
     val activity = LocalContext.current.findActivity() ?: return
     DisposableEffect(activity) {
-        if (Build.VERSION.SDK_INT >= 33) {
-            activity.setRecentsScreenshotEnabled(false)
-        } else {
-            activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
+        if (Build.VERSION.SDK_INT >= 33) activity.setRecentsScreenshotEnabled(false)
+        activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         onDispose {
-            if (Build.VERSION.SDK_INT >= 33) {
-                activity.setRecentsScreenshotEnabled(true)
-            } else {
-                activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
+            if (Build.VERSION.SDK_INT >= 33) activity.setRecentsScreenshotEnabled(true)
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
 }

@@ -9,6 +9,7 @@ import de.corespace.shroud.core.model.presentedKind
 import de.corespace.shroud.core.net.wire.Icu4jTextUnitsRule
 import de.corespace.shroud.core.net.wire.LinkPreview
 import de.corespace.shroud.core.net.wire.MessageReplyReference
+import de.corespace.shroud.core.net.wire.VoiceTake
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -356,5 +357,26 @@ class ThreadMessageMergeTest {
         assertEquals(ChatMessageKind.File, tombstone.kind)
         assertNull(tombstone.fileName)
         assertEquals(ChatMessageKind.Text, tombstone.presentedKind)
+    }
+
+    /** docs/voice-takes.md: a page that cannot be read does not make a note of a take an ordinary one, and a readable one fills it in. */
+    @Test
+    fun aVoiceNoteKeepsItsPlaceInTheTakeAcrossMerges() {
+        val take = VoiceTake.of("0b0f3c3a-6f0e-4d0b-9d55-2f6c1f5f0a11", 1, 2)!!
+        val prior = chatMessage("Voice message").copy(kind = ChatMessageKind.Voice, voiceTake = take)
+
+        val failed = prior.copy(text = "[Unable to decrypt]", voiceTake = null)
+        assertEquals(take, ThreadMessageMerge.preferReadable(failed, prior).voiceTake)
+
+        // A decode without the cached payload (the "Media" placeholder) knows no take: the held one stays.
+        val placeholder = prior.copy(text = "Media", kind = ChatMessageKind.Image, voiceTake = null)
+        assertEquals(take, ThreadMessageMerge.preferReadable(placeholder, prior).voiceTake)
+
+        // A readable decode that knows no take is filled from the held copy, like a quote.
+        val bare = prior.copy(voiceTake = null)
+        assertEquals(take, ThreadMessageMerge.preferReadable(bare, prior).voiceTake)
+        // The decode wins where it has one.
+        assertEquals(take, ThreadMessageMerge.preferReadable(prior, bare).voiceTake)
+        assertNull(ThreadMessageMerge.preferReadable(bare, bare).voiceTake)
     }
 }

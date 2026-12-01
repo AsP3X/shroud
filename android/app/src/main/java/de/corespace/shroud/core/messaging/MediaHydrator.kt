@@ -2,6 +2,7 @@ package de.corespace.shroud.core.messaging
 
 import de.corespace.shroud.core.crypto.MessageCrypto
 import de.corespace.shroud.core.crypto.OpenAs
+import de.corespace.shroud.core.media.MediaDownloadLimit
 import de.corespace.shroud.core.model.Bytes
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
@@ -136,7 +137,7 @@ class MediaHydrator(
         beginDownload(message.id, message.mediaByteCount)
         try {
             val payload = payload(message) ?: return
-            deps.transfers().downloadInto(mediaId, payload.k, token, message.id) { fraction -> progress(message.id, fraction) }
+            deps.transfers().downloadInto(mediaId, payload.k, token, message.id, MediaDownloadLimit.IMAGE) { fraction -> progress(message.id, fraction) }
             coroutineContext.ensureActive()
             state.transfers.advance(message.id, MediaTransfer.Phase.Finishing)
             if (!keepDownload(message, generation)) return
@@ -165,7 +166,7 @@ class MediaHydrator(
         try {
             // Payload missing (a race before the first decrypt finished): a reopen retries (MC:3053-3056).
             val payload = payload(message) ?: return
-            deps.transfers().downloadInto(mediaId, payload.k, token, message.id) { fraction -> progress(message.id, fraction) }
+            deps.transfers().downloadInto(mediaId, payload.k, token, message.id, MediaDownloadLimit.VIDEO) { fraction -> progress(message.id, fraction) }
             coroutineContext.ensureActive()
             // The poster is seconds of work on a long clip: the ring keeps spinning (MC:3065-3066).
             state.transfers.advance(message.id, MediaTransfer.Phase.Finishing)
@@ -213,7 +214,7 @@ class MediaHydrator(
         val generation = state.lockGeneration
         try {
             val payload = payload(message) ?: return
-            deps.transfers().downloadInto(mediaId, payload.k, token, message.id)
+            deps.transfers().downloadInto(mediaId, payload.k, token, message.id, MediaDownloadLimit.VOICE)
             // Deleted while the file was downloading: nothing goes onto the tombstone (MC:3846-3847).
             if (!keepDownload(message, generation)) return
             attach(message) { it.copy(hasFullMedia = true, durationMs = payload.d ?: it.durationMs, transcript = payload.c ?: it.transcript) }
@@ -237,7 +238,7 @@ class MediaHydrator(
         val generation = state.lockGeneration
         try {
             val payload = payload(message) ?: return
-            deps.transfers().downloadInto(mediaId, payload.k, token, message.id)
+            deps.transfers().downloadInto(mediaId, payload.k, token, message.id, MediaDownloadLimit.LINK_IMAGE)
             coroutineContext.ensureActive()
             if (!keepDownload(message, generation)) return
             attach(message) { it.copy(hasFullMedia = true) }

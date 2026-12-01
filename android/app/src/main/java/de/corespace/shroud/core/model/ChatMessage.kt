@@ -8,6 +8,7 @@ import de.corespace.shroud.core.media.files.FileType
 import de.corespace.shroud.core.media.files.FileTypes
 import de.corespace.shroud.core.net.wire.LinkPreview
 import de.corespace.shroud.core.net.wire.MessageReplyReference
+import de.corespace.shroud.core.net.wire.VoiceTake
 import java.time.Instant
 import java.util.UUID
 
@@ -110,6 +111,11 @@ data class ChatMessage(
     val durationMs: Int? = null,
     /** 0…255 per bar. */
     val voiceWaveform: Bytes? = null,
+    /**
+     * A voice note's place in a take longer than one note (docs/voice-takes.md): playback runs on into
+     * the next note of the same take. Null for every other kind and for an ordinary voice note.
+     */
+    val voiceTake: VoiceTake? = null,
     val transcript: String? = null,
     /** Outbound failure text; the bubble stays for a retry. */
     val sendError: String? = null,

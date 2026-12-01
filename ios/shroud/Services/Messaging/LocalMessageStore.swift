@@ -116,6 +116,9 @@ struct LocalMessageStore: Sendable {
         /// its duration is `voiceDurationMs`.
         var fileTitle: String? = nil
         var fileArtist: String? = nil
+        /// A voice note's place in a take (`tk`, `tp`, `tn`). Optional like `fileName`: a note
+        /// waiting for a retry must still know its place after a restart.
+        var voiceTake: VoiceTakePlace? = nil
 
         @MainActor
         static func from(_ message: MessagingController.ChatMessage) -> StoredMessage {
@@ -145,7 +148,8 @@ struct LocalMessageStore: Sendable {
                 fileName: message.fileName,
                 filePageCount: message.filePageCount,
                 fileTitle: message.fileTitle,
-                fileArtist: message.fileArtist
+                fileArtist: message.fileArtist,
+                voiceTake: message.voiceTake
             )
         }
 
@@ -212,7 +216,8 @@ struct LocalMessageStore: Sendable {
                 fileStored: fileStored,
                 filePageCount: filePageCount,
                 fileTitle: fileTitle,
-                fileArtist: fileArtist
+                fileArtist: fileArtist,
+                voiceTake: kind == .voice ? voiceTake : nil
             )
         }
     }

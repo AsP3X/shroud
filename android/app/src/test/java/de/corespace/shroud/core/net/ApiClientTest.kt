@@ -406,6 +406,37 @@ class ApiClientTest {
         assertMonotonicEndingAtOne(progress)
     }
 
+    /**
+     * A contact chooses which blob a media message points at, and the server stores blobs of up to
+     * 2 GiB: a download stops at what its kind of message allows and leaves nothing behind.
+     */
+    @Test
+    fun aDownloadDeclaredPastItsLimitIsRefusedBeforeItIsRead() = runTest {
+        server.enqueue(MockResponse.Builder().code(200).body(Buffer().write(ByteArray(300_000))).build())
+        val target = File(temp.root, "media.bin")
+        val refused = runCatching { client.getToFile("media/m/content", "tok", target, maxBytes = 100_000) }.exceptionOrNull()
+        assertEquals("MEDIA_TOO_LARGE", (refused as? ApiError.Server)?.code)
+        assertFalse(target.exists())
+    }
+
+    @Test
+    fun aDownloadThatRunsPastItsLimitIsCutOffAndLeavesNoFile() = runTest {
+        // Chunked: the server names no length, so only the bytes themselves can tell.
+        server.enqueue(MockResponse.Builder().code(200).chunkedBody(Buffer().write(ByteArray(300_000)), 8_192).build())
+        val target = File(temp.root, "media.bin")
+        val refused = runCatching { client.getToFile("media/m/content", "tok", target, maxBytes = 100_000) }.exceptionOrNull()
+        assertEquals("MEDIA_TOO_LARGE", (refused as? ApiError.Server)?.code)
+        assertFalse(target.exists())
+    }
+
+    @Test
+    fun aDownloadAtItsLimitIsKept() = runTest {
+        server.enqueue(MockResponse.Builder().code(200).body(Buffer().write(ByteArray(100_000))).build())
+        val target = File(temp.root, "media.bin")
+        assertEquals(100_000L, client.getToFile("media/m/content", "tok", target, maxBytes = 100_000))
+        assertEquals(100_000L, target.length())
+    }
+
     @Test
     fun aBrokenDownloadLeavesNoFile() = runTest {
         server.enqueue(

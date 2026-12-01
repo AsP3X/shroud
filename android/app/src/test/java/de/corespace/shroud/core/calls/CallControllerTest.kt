@@ -328,19 +328,57 @@ class CallControllerTest {
         assertEquals("Connection lost", alice.call!!.endedText)
     }
 
-    /** A pushed name is trimmed and cut to 64 characters (calls §2.7). */
+    /** A push ring the server does not know keeps ringing until the ring check hears so. */
     @Test
-    fun aPushedNameIsTrimmedAndCut() = world { world ->
+    fun aPushedRingTheServerDoesNotKnowEndsAtTheRingCheck() = world { world ->
         val bob = world.device("bob", world.bobId)
         val callId = UUID.randomUUID()
         bob.controller.handleCallPush(CallPush(NotificationKind.Call, callId, world.aliceId, "  " + "x".repeat(80) + " ", CallPush.Source.UnifiedPush))
-        assertEquals("x".repeat(64), bob.call!!.peerUsername)
+        assertEquals("alice", bob.call!!.peerUsername)
         // The confirming read fails (the server does not know it): the ring goes on (CC:802) until
         // the ring check hears the 404.
         world.settle()
         assertEquals(CallPhase.IncomingRinging, bob.phase)
         world.advance(CallController.RING_CHECK_MS)
         assertEquals("Call ended", bob.call!!.endedText)
+    }
+
+    /**
+     * The push's name is the server's word (it holds the push payload key), so it never labels a
+     * call: a contact shows under the name this phone opened for them.
+     */
+    @Test
+    fun aPushedNameNeverReplacesTheLocalName() = world { world ->
+        val bob = world.device("bob", world.bobId)
+        val callId = UUID.randomUUID()
+        bob.controller.handleCallPush(CallPush(NotificationKind.Call, callId, world.aliceId, "mallory", CallPush.Source.UnifiedPush))
+        assertEquals("alice", bob.call!!.peerUsername)
+        // A second push for the same call cannot rename it either.
+        bob.controller.handleCallPush(CallPush(NotificationKind.Call, callId, world.aliceId, "carol", CallPush.Source.UnifiedPush))
+        assertEquals("alice", bob.call!!.peerUsername)
+    }
+
+    /** A caller this phone has no name for rings under the placeholder, whatever the push says. */
+    @Test
+    fun aPushedNameForAnUnknownCallerIsThePlaceholder() = world { world ->
+        val bob = world.device("bob", world.bobId)
+        bob.controller.handleCallPush(CallPush(NotificationKind.Call, UUID.randomUUID(), UUID.randomUUID(), "alice", CallPush.Source.UnifiedPush))
+        assertEquals(CallTexts.INCOMING_CALL_PLACEHOLDER, bob.call!!.peerUsername)
+    }
+
+    /**
+     * Once a call has its peer, a later `call.ring` for the same id naming someone else changes
+     * nothing: the signal keys are the first peer's, and so is the safety number on screen.
+     */
+    @Test
+    fun aLaterRingNamingAnotherCallerDoesNotChangeThePeer() = world { world ->
+        val (_, bob) = connect(world)
+        assertEquals(world.aliceId, bob.call!!.peerUserId)
+        val forged = world.calls.values.single().dto(bob).copy(callerUserId = UUID.randomUUID(), status = "ringing")
+        world.deliver(bob, RealtimeEvent.CallRing(forged))
+        world.settle()
+        assertEquals(world.aliceId, bob.call!!.peerUserId)
+        assertEquals("alice", bob.call!!.peerUsername)
     }
 
     /** A media state lost in a socket gap comes back on the heartbeat (CC:1866-1878). */

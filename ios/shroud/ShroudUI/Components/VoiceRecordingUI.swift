@@ -24,6 +24,33 @@ enum VoiceRecordingThresholds {
 
 // MARK: - Recording bar (finger still down)
 
+/// The note above the recording bar once a take runs past its first voice note
+/// (`VoiceLimitNotice`; design "Components — voice recording").
+///
+/// Human: An amber pill under a timer glyph that says which voice message the take continues
+/// as. VoiceOver reads it when it appears and each time its text changes.
+/// Agent: Pure presentation; the host works out the notice from the note the recorder is on.
+struct VoiceLimitPill: View {
+    let notice: VoiceLimitNotice
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "timer")
+                .font(.system(size: 11, weight: .semibold))
+            Text(notice.text)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(Theme.warningText)
+        .padding(.leading, 8)
+        .padding(.trailing, 10)
+        .padding(.vertical, 4)
+        .background(Theme.warningBackground, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
 /// The bar that replaces the composer while the finger is down: blinking dot, running timer,
 /// and the "slide to cancel" hint that tracks the thumb.
 ///

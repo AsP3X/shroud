@@ -135,6 +135,11 @@ internal class FakeConversationBackend(override val myUserId: UUID? = Conversati
         return null
     }
 
+    override suspend fun retryFailedVoice(messageId: UUID, peer: UUID): String? {
+        log += "retryVoice"
+        return null
+    }
+
     override suspend fun retryFailedFile(messageId: UUID, peer: UUID): String? {
         log += "retryFile"
         return null

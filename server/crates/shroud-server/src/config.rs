@@ -21,6 +21,8 @@ const DEFAULT_REACTIONS_MAX_PER_USER: u32 = 5;
 const DEFAULT_SESSION_IDLE_DAYS: u32 = 90;
 /// `MEDIA_QUOTA_MIB` when unset: 20 GiB of encrypted media per account.
 const DEFAULT_MEDIA_QUOTA_MIB: u32 = 20 * 1024;
+/// `MESSAGE_QUOTA_MIB` when unset: 1 GiB of message ciphertext per account.
+const DEFAULT_MESSAGE_QUOTA_MIB: u32 = 1024;
 const MAX_REACTIONS_PER_USER: u32 = 20;
 const DEFAULT_MEDIA_DATA_DIR: &str = "/data/shroud-media";
 const DEFAULT_MEDIA_BUCKET: &str = "shroud-media";
@@ -106,6 +108,9 @@ pub struct Config {
     pub reactions_max_per_user: u32,
     /// Most bytes of media one account may store (`MEDIA_QUOTA_MIB`); 0 is no limit.
     pub media_quota_bytes: u64,
+    /// Most bytes of message ciphertext one account may have stored (`MESSAGE_QUOTA_MIB`); 0 is
+    /// no limit.
+    pub message_quota_bytes: u64,
     /// Days a session may go unused before it is revoked (`SESSION_IDLE_DAYS`); 0 is never.
     pub session_idle_days: u32,
     /// Where Android (UnifiedPush) subscriptions may point (`UNIFIEDPUSH_*`).
@@ -257,6 +262,16 @@ impl Config {
         )?) * 1024
             * 1024;
 
+        // Human: A message is kept until both people have cleared it, and Saved Messages needs no
+        // contact, so without a quota one account could fill the database at the send rate limit
+        // (about 11 GiB a day). 0 turns it off.
+        let message_quota_bytes = u64::from(parse_u32_env(
+            "MESSAGE_QUOTA_MIB",
+            std::env::var("MESSAGE_QUOTA_MIB").ok().as_deref(),
+            DEFAULT_MESSAGE_QUOTA_MIB,
+        )?) * 1024
+            * 1024;
+
         let unifiedpush = unifiedpush_policy(&|name| std::env::var(name).ok())?;
         if unifiedpush.allow_local_http {
             tracing::warn!(
@@ -316,6 +331,7 @@ impl Config {
             turn: ice.turn,
             reactions_max_per_user,
             media_quota_bytes,
+            message_quota_bytes,
             session_idle_days,
             unifiedpush,
             client_versions,

@@ -314,4 +314,38 @@ class MediaMessagePayloadTest {
         assertNull(blank.ar)
         assertEquals(1500, blank.d)
     }
+
+    // ---- Voice takes (docs/voice-takes.md) ----
+
+    @Test
+    fun aNoteOfATakeCarriesTkTpTnAndRoundTrips() {
+        val take = VoiceTake.of("0b0f3c3a-6f0e-4d0b-9d55-2f6c1f5f0a11", 2, 3)!!
+        val payload = MediaMessagePayload(t = "voice", mime = "audio/mp4", w = 0, h = 0, k = "a2V5", d = 1_200_000, take = take)
+        val json = Json.parseToJsonElement(payload.encoded().decodeToString()).jsonObject
+        assertEquals("\"0b0f3c3a-6f0e-4d0b-9d55-2f6c1f5f0a11\"", json["tk"].toString())
+        assertEquals("2", json["tp"].toString())
+        assertEquals("3", json["tn"].toString())
+        assertEquals(payload, MediaMessagePayload.parse(payload.encoded()))
+        assertEquals(take, MediaMessagePayload.parse(payload.encoded())!!.take)
+    }
+
+    @Test
+    fun anOrdinaryVoiceNoteWritesNoTakeFields() {
+        val json = Json.parseToJsonElement(MediaMessagePayload(t = "voice", mime = "audio/mp4", w = 0, h = 0, k = "a2V5", d = 4200).encoded().decodeToString()).jsonObject
+        assertFalse(json.containsKey("tk") || json.containsKey("tp") || json.containsKey("tn"))
+        assertNull(parse("""{"t":"voice","mime":"audio/mp4","k":"a2V5","d":4200}""")!!.take)
+    }
+
+    @Test
+    fun takeFieldsThatAreNotAllWellFormedLeaveAnOrdinaryNote() {
+        // The note itself still opens: only the take is dropped.
+        val partial = parse("""{"t":"voice","mime":"audio/mp4","k":"a2V5","d":4200,"tk":"abc","tp":2}""")!!
+        assertTrue(partial.isVoice)
+        assertEquals(4200, partial.d)
+        assertNull(partial.take)
+        assertNull(parse("""{"t":"voice","mime":"audio/mp4","k":"a2V5","tk":"abc","tp":3,"tn":2}""")!!.take)
+        assertNull(parse("""{"t":"voice","mime":"audio/mp4","k":"a2V5","tk":"","tp":1,"tn":2}""")!!.take)
+        assertNull(parse("""{"t":"voice","mime":"audio/mp4","k":"a2V5","tk":"abc","tp":1,"tn":1}""")!!.take)
+        assertEquals(VoiceTake.of("abc", 1, 2), parse("""{"t":"voice","mime":"audio/mp4","k":"a2V5","tk":"abc","tp":1,"tn":2}""")!!.take)
+    }
 }

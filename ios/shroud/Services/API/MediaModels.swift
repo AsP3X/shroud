@@ -78,6 +78,9 @@ nonisolated struct MediaMessagePayload: Codable, Equatable, Sendable {
     var ti: String? = nil
     /// Artist tag of an audio file message, like `ti`.
     var ar: String? = nil
+    /// A voice note's place in a take of two or more notes (`tk`, `tp`, `tn`;
+    /// `docs/voice-takes.md`). Nil for an ordinary note, which carries none of the three.
+    var take: VoiceTakePlace? = nil
     /// The recipient (`SealedRecipient`, security audit M7): set when sealing, checked on open
     /// from the plaintext itself. `parse` does not read it back, so a parsed payload sealed again
     /// never carries an old recipient along.
@@ -162,6 +165,13 @@ nonisolated struct MediaMessagePayload: Codable, Equatable, Sendable {
         return parse(object)
     }
 
+    /// Human: The largest `s` a payload may claim, 1 TiB: far above any upload a server takes, and
+    /// far below where the blob-length sums built on it (`FileBlob.sealedSize`) leave `Int64`. A
+    /// contact chooses this number, and Swift traps on overflow, so one message with a huge `s`
+    /// would crash the app when its file is opened (security audit). A size outside the range is
+    /// read as absent, as a missing one is.
+    static let maxSize = 1 << 40
+
     static func parse(_ object: [String: Any]) -> MediaMessagePayload? {
         guard let t = string(object["t"]), !t.isEmpty,
               let k = string(object["k"]), !k.isEmpty
@@ -176,7 +186,7 @@ nonisolated struct MediaMessagePayload: Codable, Equatable, Sendable {
             d: int(object["d"]),
             wf: string(object["wf"]),
             th: string(object["th"]),
-            s: int(object["s"]),
+            s: int(object["s"]).flatMap { (1...maxSize).contains($0) ? $0 : nil },
             re: (object["re"] as? [String: Any]).flatMap(MessageReplyReference.parse(wireObject:)),
             // Only a preview of one of the caption's own links counts (security audit L14).
             lp: LinkPreview.ofText(
@@ -186,7 +196,41 @@ nonisolated struct MediaMessagePayload: Codable, Equatable, Sendable {
             n: rawString(object["n"]),
             pg: int(object["pg"]).flatMap { $0 >= 1 ? $0 : nil },
             ti: rawString(object["ti"]),
-            ar: rawString(object["ar"])
+            ar: rawString(object["ar"]),
+            // The sender's word: kept only when all three are well-formed, and read strictly,
+            // not with the lenient `int` and the trimming `string` above (docs/voice-takes.md).
+            take: VoiceTakePlace.read(tk: object["tk"], tp: object["tp"], tn: object["tn"])
+        )
+    }
+
+    /// The payload of one voice note, before it is sealed.
+    ///
+    /// Human: `take` is the note's place when the recording ran on into further notes; an
+    /// ordinary note has none. A retry builds the payload again from the stored message, so the
+    /// place has to be handed in there too.
+    @MainActor
+    static func voiceNote(
+        key: Data,
+        durationMs: Int,
+        waveform: [UInt8]?,
+        transcript: String?,
+        replyTo: MessageReplyReference?,
+        take: VoiceTakePlace?,
+        to peerUserID: UUID
+    ) -> MediaMessagePayload {
+        MediaMessagePayload(
+            t: kindVoice,
+            mime: "audio/mp4",
+            w: 0,
+            h: 0,
+            k: key.base64EncodedString(),
+            c: (transcript?.isEmpty == false) ? transcript : nil,
+            d: durationMs,
+            wf: waveform.flatMap(VoiceWaveform.encode),
+            re: replyTo,
+            take: take,
+            // The recipient, sealed inside (security audit M7).
+            to: peerUserID
         )
     }
 
@@ -210,6 +254,11 @@ nonisolated struct MediaMessagePayload: Codable, Equatable, Sendable {
         if let pg { object["pg"] = pg }
         if let ti { object["ti"] = ti }
         if let ar { object["ar"] = ar }
+        if let take {
+            object["tk"] = take.id
+            object["tp"] = take.part
+            object["tn"] = take.count
+        }
         if let to { object[SealedRecipient.key] = SealedRecipient.wire(to) }
         return try JSONSerialization.data(withJSONObject: object)
     }

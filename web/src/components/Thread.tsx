@@ -119,7 +119,7 @@ import { VoiceBubble } from "./VoiceBubble";
 import { VoiceDroplet, VoiceStrip } from "./VoiceRecorderBar";
 import { useVoiceRecording } from "./useVoiceRecording";
 import type { PeerActivity } from "../typing";
-import type { VoiceTake } from "../voice/recorder";
+import type { RecordedNote } from "../voice/recorder";
 import { clearTranscriptChoice, transcriptTail } from "../voice/transcriptView";
 
 /*
@@ -222,6 +222,7 @@ function MessageRow({
   onOpenFile,
   onPlayAudio,
   onRetryFile,
+  onRetryVoice,
   onLoadImage,
   onLoadVideo,
   onLoadVoice,
@@ -256,6 +257,7 @@ function MessageRow({
   /** An audio file's play / pause (downloads first when needed, docs/file-sharing.md §11.4). */
   onPlayAudio: (message: ChatMessage) => void;
   onRetryFile?: (message: ChatMessage) => void;
+  onRetryVoice?: (message: ChatMessage) => void;
   onLoadImage: (message: ChatMessage) => Promise<LoadedImage | null>;
   onLoadVideo: (message: ChatMessage) => Promise<LoadedVideo | null>;
   onLoadVoice: (message: ChatMessage) => Promise<Uint8Array | null>;
@@ -399,6 +401,7 @@ function MessageRow({
           inTail={inTail}
           quote={quote}
           meta={reacted ? null : meta}
+          onRetry={onRetryVoice}
         />
         {strip(meta)}
       </div>
@@ -641,6 +644,7 @@ export function Thread({
   onSendVideos,
   onSendFiles,
   onRetryFile,
+  onRetryVoice,
   onBack,
   onShowInfo,
   onLoadVoice,
@@ -678,7 +682,7 @@ export function Thread({
   draft: string;
   onDraftChange: (value: string) => void;
   onSend: () => void;
-  onSendVoice: (take: VoiceTake) => void;
+  onSendVoice: (notes: RecordedNote[]) => void;
   /** True while this tab is capturing a voice note for `peer`. */
   onRecordingChange?: (recording: boolean) => void;
   /** Photos prepared in the send sheet; the caption belongs to the first. */
@@ -689,6 +693,8 @@ export function Thread({
   onSendFiles: (files: File[], caption: string) => void;
   /** Sends a file that failed again (the bubble's retry glyph). */
   onRetryFile?: (message: ChatMessage) => void;
+  /** Sends a voice note that failed again (the bubble's "Send again"). */
+  onRetryVoice?: (message: ChatMessage) => void;
   onBack: () => void;
   onLoadVoice: (message: ChatMessage) => Promise<Uint8Array | null>;
   onLoadImage: (message: ChatMessage) => Promise<LoadedImage | null>;
@@ -1749,6 +1755,7 @@ export function Thread({
                     onOpenFile={openFile}
                     onPlayAudio={playAudio}
                     onRetryFile={onRetryFile}
+                    onRetryVoice={onRetryVoice}
                     onLoadImage={onLoadImage}
                     onLoadVideo={onLoadVideo}
                     onLoadVoice={onLoadVoice}

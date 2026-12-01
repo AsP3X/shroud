@@ -232,6 +232,225 @@ async fn send_list_idempotent_and_delivered() {
     assert_eq!(c["conversations"][0]["peer"]["id"], user_b);
 }
 
+/// A Saved Messages send of `bytes` of ciphertext; the status and the body.
+async fn send_note(
+    app: &axum::Router,
+    token: &str,
+    user: &str,
+    bytes: usize,
+) -> (StatusCode, Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/messages")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "peer_user_id": user,
+                        "client_message_id": Uuid::new_v4(),
+                        "content_type": "text",
+                        "ciphertext": BASE64.encode(vec![7u8; bytes])
+                    })
+                    .to_string(),
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    let status = response.status();
+    (status, json_body(response).await)
+}
+
+async fn quota_app(quota_bytes: u64) -> Option<axum::Router> {
+    Some(quota_app_and_pool(quota_bytes).await?.0)
+}
+
+async fn quota_app_and_pool(quota_bytes: u64) -> Option<(axum::Router, sqlx::PgPool)> {
+    let database_url = std::env::var("DATABASE_URL").ok()?;
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&database_url)
+        .await
+        .ok()?;
+    sqlx::migrate!("../../migrations/postgres")
+        .run(&pool)
+        .await
+        .ok()?;
+    let mut state = test_state(pool.clone());
+    state.message_quota_bytes = quota_bytes;
+    Some((
+        axum::Router::new()
+            .merge(routes::router())
+            .with_state(state),
+        pool,
+    ))
+}
+
+/// What the quota counts for `user`, and what is really stored for them.
+async fn counted_and_stored(pool: &sqlx::PgPool, user: &str) -> (i64, i64) {
+    let user: Uuid = user.parse().expect("user id");
+    let counted: Option<i64> =
+        sqlx::query_scalar("SELECT bytes FROM message_usage WHERE user_id = $1")
+            .bind(user)
+            .fetch_optional(pool)
+            .await
+            .expect("usage");
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(octet_length(ciphertext)), 0)::bigint FROM messages WHERE sender_user_id = $1",
+    )
+    .bind(user)
+    .fetch_one(pool)
+    .await
+    .expect("stored");
+    (counted.unwrap_or(0), stored)
+}
+
+async fn send_to(app: &axum::Router, token: &str, peer: &str, bytes: usize) -> String {
+    let (status, body) = send_note(app, token, peer, bytes).await;
+    assert_eq!(status, StatusCode::CREATED);
+    body["id"].as_str().expect("message id").to_string()
+}
+
+async fn delete(app: &axum::Router, token: &str, path: &str) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/{path}"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert!(
+        response.status().is_success(),
+        "DELETE {path}: {}",
+        response.status()
+    );
+}
+
+/// The count follows the ciphertext wherever it goes: an unsend clears it, a chat deleted for
+/// both removes the rows, and each sender's count is still exactly what is stored for them.
+#[tokio::test]
+async fn message_quota_count_matches_what_is_stored() {
+    let Some((app, pool)) = quota_app_and_pool(1_000_000).await else {
+        eprintln!("skipping message_quota_count_matches_what_is_stored: no DATABASE_URL");
+        return;
+    };
+    let (token_a, user_a) = register(&app).await;
+    let (token_b, user_b) = register(&app).await;
+    become_contacts(&app, &token_a, &user_a, &token_b, &user_b).await;
+
+    let first = send_to(&app, &token_a, &user_b, 100).await;
+    send_to(&app, &token_a, &user_b, 200).await;
+    send_to(&app, &token_b, &user_a, 50).await;
+    send_to(&app, &token_a, &user_a, 30).await;
+    assert_eq!(counted_and_stored(&pool, &user_a).await, (330, 330));
+    assert_eq!(counted_and_stored(&pool, &user_b).await, (50, 50));
+
+    // An unsend clears the ciphertext and keeps the row.
+    delete(&app, &token_a, &format!("messages/{first}?scope=everyone")).await;
+    assert_eq!(counted_and_stored(&pool, &user_a).await, (230, 230));
+
+    // Both clear the chat: nobody can read its rows any more, and they are purged.
+    delete(&app, &token_a, &format!("conversations/{user_b}?scope=me")).await;
+    delete(&app, &token_b, &format!("conversations/{user_a}?scope=me")).await;
+    assert_eq!(counted_and_stored(&pool, &user_a).await, (30, 30));
+    assert_eq!(counted_and_stored(&pool, &user_b).await, (0, 0));
+}
+
+/// Messages stay until both people clear them and Saved Messages needs no contact, so each
+/// account has a quota of stored ciphertext (`MESSAGE_QUOTA_MIB`; security audit).
+#[tokio::test]
+async fn message_quota_refuses_a_send_past_it() {
+    let Some(app) = quota_app(100).await else {
+        eprintln!("skipping message_quota_refuses_a_send_past_it: no DATABASE_URL");
+        return;
+    };
+    let (token, user) = register(&app).await;
+
+    assert_eq!(
+        send_note(&app, &token, &user, 60).await.0,
+        StatusCode::CREATED
+    );
+    let (status, body) = send_note(&app, &token, &user, 60).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body["error"]["code"], "MESSAGE_QUOTA_EXCEEDED");
+    // What still fits is still taken.
+    assert_eq!(
+        send_note(&app, &token, &user, 40).await.0,
+        StatusCode::CREATED
+    );
+}
+
+/// The quota counts what is stored now: unsending a message gives its bytes back.
+#[tokio::test]
+async fn message_quota_is_given_back_when_a_message_is_deleted() {
+    let Some(app) = quota_app(100).await else {
+        eprintln!(
+            "skipping message_quota_is_given_back_when_a_message_is_deleted: no DATABASE_URL"
+        );
+        return;
+    };
+    let (token, user) = register(&app).await;
+
+    let (status, sent) = send_note(&app, &token, &user, 80).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(
+        send_note(&app, &token, &user, 80).await.0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+
+    let message_id = sent["id"].as_str().expect("message id");
+    let deleted = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/messages/{message_id}?scope=me"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert!(
+        deleted.status().is_success(),
+        "delete: {}",
+        deleted.status()
+    );
+
+    assert_eq!(
+        send_note(&app, &token, &user, 80).await.0,
+        StatusCode::CREATED
+    );
+}
+
+/// One account's stored messages never count against another's quota.
+#[tokio::test]
+async fn message_quota_is_per_sender() {
+    let Some(app) = quota_app(100).await else {
+        eprintln!("skipping message_quota_is_per_sender: no DATABASE_URL");
+        return;
+    };
+    let (token_a, user_a) = register(&app).await;
+    let (token_b, user_b) = register(&app).await;
+
+    assert_eq!(
+        send_note(&app, &token_a, &user_a, 90).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        send_note(&app, &token_b, &user_b, 90).await.0,
+        StatusCode::CREATED
+    );
+}
+
 #[tokio::test]
 async fn delete_for_me_and_everyone() {
     let Some(app) = test_app().await else {

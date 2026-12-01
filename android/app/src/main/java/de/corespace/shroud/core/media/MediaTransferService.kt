@@ -129,6 +129,7 @@ class MediaTransferService(
         keyBase64: String,
         token: String,
         targetMessageId: UUID,
+        maxBytes: Long,
         onProgress: ((Double) -> Unit)?,
     ) {
         val key = B64.decodeStrict(keyBase64)
@@ -141,7 +142,7 @@ class MediaTransferService(
                 cache.writer(targetMessageId).use { writer ->
                     val sealed = tempFiles.create(TEMP_STEM, TEMP_EXTENSION)
                     try {
-                        api.downloadMediaContentTo(token, mediaObjectId, sealed, onProgress)
+                        api.downloadMediaContentTo(token, mediaObjectId, sealed, maxBytes, onProgress)
                         open(sealed, key, writer, currentCoroutineContext().job)
                         writer.commit()
                     } finally {
@@ -212,7 +213,7 @@ class MediaTransferService(
                 cache.writer(targetMessageId).use { writer ->
                     val sealed = tempFiles.create(TEMP_STEM, TEMP_EXTENSION)
                     try {
-                        api.downloadMediaContentTo(token, mediaObjectId, sealed, onProgress)
+                        api.downloadMediaContentTo(token, mediaObjectId, sealed, onProgress = onProgress)
                         if (sealed.length() != Shrf1.sealedSize(plainSize)) throw MediaCrypto.MediaError.DecryptFailed
                         CancellableInputStream(FileInputStream(sealed), currentCoroutineContext().job).use { input ->
                             Shrf1.open(input, plainSize, WriterOutputStream(writer), key)

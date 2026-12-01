@@ -18,6 +18,7 @@ import de.corespace.shroud.core.net.wire.LinkPreview
 import de.corespace.shroud.core.net.wire.MediaMessagePayload
 import de.corespace.shroud.core.net.wire.MessageReplyReference
 import de.corespace.shroud.core.net.wire.MessageTextPayload
+import de.corespace.shroud.core.net.wire.VoiceTake
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -712,5 +713,21 @@ class MessageDecoderTest {
         assertNull(zero.durationMs)
         assertNull(zero.audioTitle)
         assertNull(zero.audioArtist)
+    }
+
+    /** docs/voice-takes.md: a note of a take says so on the bubble, so playback can find the next one. */
+    @Test
+    fun aVoiceNoteOfATakeCarriesItsPlaceInTheTake() = runTest {
+        val take = VoiceTake.of("0b0f3c3a-6f0e-4d0b-9d55-2f6c1f5f0a11", 1, 2)!!
+        val payload = MediaMessagePayload(t = "voice", mime = "audio/mp4", w = 0, h = 0, k = "a2V5", d = 1_200_000, take = take)
+        val dto = Dtos.message(sender = peer, contentType = ContentType.MEDIA, ciphertext = media(payload), mediaObjectId = UUID.randomUUID())
+        assertEquals(take, decoder().decode(dto, context()).voiceTake)
+
+        val ordinary = MediaMessagePayload(t = "voice", mime = "audio/mp4", w = 0, h = 0, k = "a2V5", d = 1200)
+        assertNull(decoder().decode(Dtos.message(sender = peer, contentType = ContentType.MEDIA, ciphertext = media(ordinary)), context()).voiceTake)
+
+        // Only voice notes are part of a take: the fields on a photo mean nothing.
+        val photo = MediaMessagePayload(t = "image", mime = "image/jpeg", w = 4, h = 3, k = "a2V5", take = take)
+        assertNull(decoder().decode(Dtos.message(sender = peer, contentType = ContentType.MEDIA, ciphertext = media(photo)), context()).voiceTake)
     }
 }

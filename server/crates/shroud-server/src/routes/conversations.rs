@@ -541,7 +541,20 @@ pub async fn delete_conversation(
         upsert_clear(&mut tx, auth.user_id, conversation_id, now).await?;
 
         if for_everyone {
-            cleared_for_peer = peer_allows_chat_delete(&mut tx, peer_user_id).await?;
+            // Human: "Let contacts delete chats for both" is consent given to contacts. Someone
+            // the peer blocked or removed (or who blocked them) no longer has it: they could
+            // otherwise wipe the peer's copy of what they sent, the record of it included.
+            // Agent: READS contacts and blocks in this transaction; without consent the caller's
+            // own messages are tombstoned below instead.
+            cleared_for_peer = peer_allows_chat_delete(&mut tx, peer_user_id).await?
+                && crate::routes::contacts::are_contacts_tx(&mut tx, auth.user_id, peer_user_id)
+                    .await?
+                && !crate::routes::contacts::is_blocked_either_way_tx(
+                    &mut tx,
+                    auth.user_id,
+                    peer_user_id,
+                )
+                .await?;
             if cleared_for_peer {
                 changed_for_peer =
                     peer_sees_messages(&mut tx, peer_user_id, conversation_id, now).await?;

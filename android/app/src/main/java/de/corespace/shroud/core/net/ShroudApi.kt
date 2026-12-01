@@ -464,8 +464,13 @@ class ShroudApi(internal val client: ApiClient) {
         client.getBytes("media/${Ids.wire(mediaId)}/content", token, onProgress)
 
     /** `GET /media/{id}/content` into [target] (videos up to 2 GiB); returns the bytes written (api-realtime §17-8). */
-    suspend fun downloadMediaContentTo(token: String, mediaId: UUID, target: File, onProgress: ((Double) -> Unit)? = null): Long =
-        client.getToFile("media/${Ids.wire(mediaId)}/content", token, target, onProgress)
+    suspend fun downloadMediaContentTo(
+        token: String,
+        mediaId: UUID,
+        target: File,
+        maxBytes: Long = Long.MAX_VALUE,
+        onProgress: ((Double) -> Unit)? = null,
+    ): Long = client.getToFile("media/${Ids.wire(mediaId)}/content", token, target, maxBytes, onProgress)
 
     // ---- Presence (`ContactsService.swift:90-96`) ----
 

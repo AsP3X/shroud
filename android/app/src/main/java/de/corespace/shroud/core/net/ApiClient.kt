@@ -181,20 +181,37 @@ class ApiClient(
 
     /**
      * GET raw bytes into [target] (sealed videos up to 2 GiB, which must not pass through memory);
-     * returns the bytes written. [target] (whose directory must exist) is only touched once the
+     * returns the bytes written, at most [maxBytes] (more is `MEDIA_TOO_LARGE`, and no file).
+     * [target] (whose directory must exist) is only touched once the
      * server answered 2xx: then it is created or truncated, and a body that breaks off or a
      * cancelled caller deletes it, so no partial file is left behind. Cancellation is checked
      * between 64 KiB chunks; a stalled body ends with the 20 s read timeout.
      */
-    suspend fun getToFile(path: String, token: String, target: File, onProgress: ((Double) -> Unit)? = null): Long {
+    suspend fun getToFile(
+        path: String,
+        token: String,
+        target: File,
+        maxBytes: Long = Long.MAX_VALUE,
+        onProgress: ((Double) -> Unit)? = null,
+    ): Long {
         val request = request("GET", path, token, null, emptyMap())
         return exchange(mediaHttp, request) { response ->
             requireSuccess(response, token, path)
+            // Human: A contact chooses which blob a media message points at, and the server stores
+            // blobs of up to 2 GiB. A body that says it is over the caller's limit is refused before
+            // a byte is read; one that says nothing (or lies) is cut off once it passes the limit
+            // (security audit, unbounded media downloads).
+            if (response.body.contentLength() > maxBytes) throw mediaTooLarge()
             var complete = false
             try {
                 target.sink().buffer().use { sink ->
+                    var received = 0L
                     val written = pump(progressSource(response, onProgress)) { source ->
-                        source.read(sink.buffer, SEGMENT_BYTES).also { sink.emitCompleteSegments() }
+                        source.read(sink.buffer, SEGMENT_BYTES).also { count ->
+                            if (count > 0) received += count
+                            if (received > maxBytes) throw mediaTooLarge()
+                            sink.emitCompleteSegments()
+                        }
                     }
                     sink.flush()
                     complete = true
@@ -205,6 +222,12 @@ class ApiClient(
             }
         }
     }
+
+    /**
+     * A download larger than its kind of message allows. Shaped as a refusal, not a transport
+     * failure, so nothing retries it as if the server were down.
+     */
+    private fun mediaTooLarge() = ApiError.Server(ErrorCodes.MEDIA_TOO_LARGE, "This media is larger than its message allows.", 413)
 
     /**
      * The error for a non-2xx answer (`APIError.from`, `APIError.swift:41-59`) — see

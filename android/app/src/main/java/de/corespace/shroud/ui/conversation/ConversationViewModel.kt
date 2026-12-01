@@ -98,6 +98,7 @@ interface ConversationBackend {
     fun cancelMediaDownload(messageId: UUID)
     suspend fun retryFailedImage(messageId: UUID, peer: UUID): String?
     suspend fun retryFailedVideo(messageId: UUID, peer: UUID): String?
+    suspend fun retryFailedVoice(messageId: UUID, peer: UUID): String?
     suspend fun retryFailedFile(messageId: UUID, peer: UUID): String?
     fun toggleTodo(messageId: UUID)
 
@@ -166,6 +167,7 @@ private class ContainerConversationBackend(
     override fun cancelMediaDownload(messageId: UUID) = messaging.cancelMediaDownload(messageId)
     override suspend fun retryFailedImage(messageId: UUID, peer: UUID): String? = messaging.retryFailedImage(messageId, peer)
     override suspend fun retryFailedVideo(messageId: UUID, peer: UUID): String? = messaging.retryFailedVideo(messageId, peer)
+    override suspend fun retryFailedVoice(messageId: UUID, peer: UUID): String? = messaging.retryFailedVoice(messageId, peer)
     override suspend fun retryFailedFile(messageId: UUID, peer: UUID): String? = messaging.retryFailedFile(messageId, peer)
     override fun toggleTodo(messageId: UUID) = messaging.toggleTodo(messageId)
 
@@ -820,12 +822,13 @@ class ConversationViewModel(
         compose.cancelDownload(message)
     }
 
-    /** A failed photo or video upload, again (CV:1534-1548, 1572-1585). */
+    /** A failed photo, video, voice note or file, again (CV:1534-1548, 1572-1585). */
     override fun onRetry(message: ChatMessage) {
         scope.launch {
             val error = when (message.kind) {
                 ChatMessageKind.Image -> backend.retryFailedImage(message.id, peer)
                 ChatMessageKind.Video -> backend.retryFailedVideo(message.id, peer)
+                ChatMessageKind.Voice -> backend.retryFailedVoice(message.id, peer)
                 ChatMessageKind.File -> backend.retryFailedFile(message.id, peer)
                 else -> return@launch
             }

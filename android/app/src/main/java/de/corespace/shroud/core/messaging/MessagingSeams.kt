@@ -15,6 +15,7 @@ import de.corespace.shroud.core.net.ContactRequestDto
 import de.corespace.shroud.core.net.ConversationItemDto
 import de.corespace.shroud.core.net.ReactionDto
 import de.corespace.shroud.core.net.wire.MessageReplyReference
+import de.corespace.shroud.core.net.wire.VoiceTake
 import de.corespace.shroud.core.realtime.RealtimeEvent
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -221,6 +222,8 @@ interface SendEngine {
         waveform: ByteArray?,
         transcript: String?,
         replyTo: MessageReplyReference?,
+        /** The note's place in a take of several notes (docs/voice-takes.md); null for an ordinary note. */
+        take: VoiceTake?,
         transcriptProvider: (suspend (messageId: UUID) -> String?)?,
     ): String?
 
@@ -233,6 +236,9 @@ interface SendEngine {
 
     suspend fun retryFailedImage(messageId: UUID, storePeer: UUID): String?
     suspend fun retryFailedVideo(messageId: UUID, storePeer: UUID): String?
+
+    /** A failed voice note, again: the same audio, id, take fields and reply. Null when sent, else what to tell the user. */
+    suspend fun retryFailedVoice(messageId: UUID, storePeer: UUID): String?
 
     /** Re-sends a failed file from the sealed cache (a fresh key and prefix, the same bytes). */
     suspend fun retryFailedFile(messageId: UUID, storePeer: UUID): String?

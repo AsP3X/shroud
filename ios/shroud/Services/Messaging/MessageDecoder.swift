@@ -500,7 +500,8 @@ enum MessageDecoder {
                 voiceDurationMs: payload?.d,
                 voiceWaveform: VoiceWaveform.decode(payload?.wf),
                 transcript: transcript,
-                replyTo: payload?.re
+                replyTo: payload?.re,
+                voiceTake: payload?.take
             )
         }
 

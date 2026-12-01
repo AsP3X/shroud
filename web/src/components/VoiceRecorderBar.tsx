@@ -5,9 +5,10 @@ import {
   useSyncExternalStore,
   type KeyboardEvent,
 } from "react";
-import { Mic, Send, Trash2 } from "lucide-react";
+import { Mic, Send, Timer, Trash2 } from "lucide-react";
 import { formatRecordingTime } from "../crypto/mediaPayload";
 import { VOICE_METER_MS, getVoiceRecorder, subscribeVoiceRecorder } from "../voice/recorder";
+import { continuesNotice } from "../voice/take";
 import {
   DROPLET,
   prefersReducedMotion,
@@ -229,6 +230,10 @@ export function VoiceStrip({ voice }: { voice: VoiceRecording }) {
 
   if (phase !== "opening" && phase !== "live" && phase !== "closing") return null;
 
+  // A take that has filled a note carries on in the next (docs/voice-takes.md). From then on
+  // a pill above the strip says which voice message this part will be.
+  const notice = continuesNotice(rec.note);
+
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key !== "Escape") return;
     event.preventDefault();
@@ -246,7 +251,13 @@ export function VoiceStrip({ voice }: { voice: VoiceRecording }) {
         }
       }}
     >
-      <div className="voice-strip-clip">
+      <div className="voice-strip-clip" data-notice={notice ? "" : undefined}>
+        {notice && (
+          <div className="voice-limit-note" role="status">
+            <Timer size={13} aria-hidden="true" />
+            <span>{notice}</span>
+          </div>
+        )}
         <div
           className="voice-strip-row"
           role="group"

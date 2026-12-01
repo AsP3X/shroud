@@ -16,6 +16,7 @@ import de.corespace.shroud.core.net.wire.ApiTime
 import de.corespace.shroud.core.net.wire.LinkPreview
 import de.corespace.shroud.core.net.wire.MessageReplyReference
 import de.corespace.shroud.core.net.wire.UuidSerializer
+import de.corespace.shroud.core.net.wire.VoiceTake
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -139,6 +140,15 @@ data class StoredMessage(
      */
     val fileTitle: String? = null,
     val fileArtist: String? = null,
+    /**
+     * A voice note's place in a take longer than one note (docs/voice-takes.md): the take's id, this
+     * note's place and the count. Kept in the row because a note still waiting to be sent has no payload
+     * to read them from. Absent for an ordinary note and every other kind; read back only when all
+     * three fit together ([VoiceTake.of]).
+     */
+    val voiceTakeId: String? = null,
+    val voiceTakePart: Int? = null,
+    val voiceTakeCount: Int? = null,
 ) {
     override fun toString(): String = "StoredMessage(id=$id, kind=$kind, deleted=$deleted, receipt=$receipt)"
 
@@ -176,6 +186,7 @@ data class StoredMessage(
             hasFullMedia = media,
             durationMs = voiceDurationMs,
             voiceWaveform = voiceWaveform?.let(::waveformBytes),
+            voiceTake = if (kind == ChatMessageKind.Voice) VoiceTake.of(voiceTakeId, voiceTakePart, voiceTakeCount) else null,
             transcript = transcript,
             sendError = sendError,
             todoDone = todoDone,
@@ -225,6 +236,9 @@ data class StoredMessage(
             filePages = if (message.kind == ChatMessageKind.File) message.pageCount else null,
             fileTitle = if (message.kind == ChatMessageKind.File) message.audioTitle else null,
             fileArtist = if (message.kind == ChatMessageKind.File) message.audioArtist else null,
+            voiceTakeId = if (message.kind == ChatMessageKind.Voice) message.voiceTake?.id else null,
+            voiceTakePart = if (message.kind == ChatMessageKind.Voice) message.voiceTake?.part else null,
+            voiceTakeCount = if (message.kind == ChatMessageKind.Voice) message.voiceTake?.count else null,
         )
 
         /** A stored waveform outside 0…255 (iOS would refuse the row) is dropped, the message kept. */

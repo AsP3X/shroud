@@ -22,13 +22,24 @@ nonisolated final class TransferProgressObserver: NSObject, URLSessionTaskDelega
 
     private let direction: Direction
     private let onProgress: @Sendable (Double) -> Void
+    /// The most bytes a download may have; nil is no limit.
+    private let maxBytes: Int64?
+    private var overLimit = false
     private let lock = NSLock()
     private var poller: Task<Void, Never>?
     private var lastReported: Double = -1
 
-    init(direction: Direction, onProgress: @escaping @Sendable (Double) -> Void) {
+    init(direction: Direction, maxBytes: Int? = nil, onProgress: @escaping @Sendable (Double) -> Void) {
         self.direction = direction
+        self.maxBytes = maxBytes.map(Int64.init)
         self.onProgress = onProgress
+    }
+
+    /// Whether the download was cancelled for passing `maxBytes`.
+    var exceededLimit: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return overLimit
     }
 
     func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
@@ -63,6 +74,16 @@ nonisolated final class TransferProgressObserver: NSObject, URLSessionTaskDelega
         case .download:
             done = task.countOfBytesReceived
             total = task.countOfBytesExpectedToReceive
+        }
+        // Human: A download that says it is over its limit, or has already passed it, is cut off
+        // here instead of being collected in memory to the end (see `MediaDownloadLimit`). The
+        // caller checks the final size too, for a body that arrives between two samples.
+        if direction == .download, let maxBytes, done > maxBytes || total > maxBytes {
+            lock.lock()
+            overLimit = true
+            lock.unlock()
+            task.cancel()
+            return
         }
         // A chunked response has no expected length; the UI falls back to its indeterminate look.
         guard total > 0 else { return }

@@ -334,11 +334,27 @@ async fn redis_check(
     limit: u64,
     window_secs: u64,
 ) -> Result<bool, redis::RedisError> {
-    // INCR then EXPIRE on first hit — fixed window.
-    let count: u64 = conn.incr(key, 1u64).await?;
-    if count == 1 {
-        let _: () = conn.expire(key, window_secs as i64).await?;
-    }
+    // Human: A fixed window: count, and start the window's expiry with the first hit. Both
+    // happen in one script, so a request cut off in between (a dropped connection, the caller's
+    // timeout) cannot leave a counter that never expires and locks its key out for good. A
+    // counter found without an expiry gets one, which also heals keys left by older builds.
+    // Agent: Redis EVAL (INCR, TTL, EXPIRE) on `key`; returns the count after this hit. Plain
+    // EVAL, not EVALSHA: one round trip, and no script cache to miss after a Redis restart.
+    let count: u64 = redis::cmd("EVAL")
+        .arg(
+            r"
+            local count = redis.call('INCR', KEYS[1])
+            if count == 1 or redis.call('TTL', KEYS[1]) < 0 then
+                redis.call('EXPIRE', KEYS[1], ARGV[1])
+            end
+            return count
+            ",
+        )
+        .arg(1)
+        .arg(key)
+        .arg(window_secs)
+        .query_async(conn)
+        .await?;
     Ok(count <= limit)
 }
 
@@ -699,6 +715,26 @@ mod tests {
             }
             other => panic!("expected RateLimited, got {other:?}"),
         }
+    }
+
+    /// A counter left without an expiry (the first hit of a window was cut off between its two
+    /// commands) gets one on the next hit, instead of counting up for ever. Needs `REDIS_URL`.
+    #[tokio::test]
+    async fn a_counter_without_an_expiry_gets_one_back() {
+        let Ok(url) = std::env::var("REDIS_URL") else {
+            eprintln!("skipping a_counter_without_an_expiry_gets_one_back: REDIS_URL unset");
+            return;
+        };
+        let client = redis::Client::open(url).expect("client");
+        let mut conn = ConnectionManager::new(client).await.expect("redis");
+        let key = format!("rl:test:{}", uuid::Uuid::new_v4());
+        let _: () = conn.set(&key, 3u64).await.expect("seed");
+
+        assert!(redis_check(&mut conn, &key, 10, 60).await.expect("check"));
+
+        let ttl: i64 = conn.ttl(&key).await.expect("ttl");
+        assert!((1..=60).contains(&ttl), "expiry after the hit: {ttl}");
+        let _: () = conn.del(&key).await.expect("cleanup");
     }
 
     /// A Redis that answers the connection's setup and then goes silent, as one does when its

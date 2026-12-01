@@ -1,5 +1,6 @@
 package de.corespace.shroud.core.voice
 
+import de.corespace.shroud.core.media.MediaDownloadLimit
 import de.corespace.shroud.core.lifecycle.AppPhase
 import de.corespace.shroud.core.storage.SensitiveTempFiles
 import de.corespace.shroud.testing.TempDirRule
@@ -52,10 +53,15 @@ class VoiceRecorderTest {
 
     private fun leftovers(): List<String> = temp.cacheDir.listFiles()?.map { it.name }.orEmpty()
 
-    private fun TestScope.recorder(capture: VoiceCaptureFactory, scope: CoroutineScope = backgroundScope): VoiceRecorder =
+    private fun TestScope.recorder(
+        capture: VoiceCaptureFactory,
+        scope: CoroutineScope = backgroundScope,
+        maxSeconds: Int = VoiceFormat.MAX_SECONDS,
+    ): VoiceRecorder =
         VoiceRecorder(
             scope = scope,
             capture = capture,
+            maxSeconds = maxSeconds,
             audioFocus = AudioFocusCoordinator(focusPort),
             hasPermission = { permission },
             createTempFile = { tempFiles().create(VoiceFormat.TEMP_STEM, VoiceFormat.TEMP_EXTENSION) },
@@ -159,6 +165,93 @@ class VoiceRecorderTest {
         assertEquals(3.0, state.elapsedSeconds, 1e-9)
         assertTrue(state.liveLevels.all { it in 0f..1f })
         recorder.cancel()
+    }
+
+    // ---- A take longer than one note ----
+
+    /** What [FakeVoiceEncoder] writes for the first [frames] of [speech]: 16-bit little-endian PCM. */
+    private fun pcm(frames: Int): ByteArray {
+        val out = ByteArray(frames * 2)
+        for (i in 0 until frames) {
+            val v = speech(i).toInt()
+            out[i * 2] = v.toByte()
+            out[i * 2 + 1] = (v shr 8).toByte()
+        }
+        return out
+    }
+
+    /**
+     * A take longer than one note ([VoiceFormat.MAX_SECONDS]) carries on into the next without a
+     * break: the notes laid end to end are the microphone's samples exactly, none lost, none twice.
+     */
+    @Test
+    fun aLongTakeRunsOnIntoFurtherNotesWithoutLosingASample() = runTest(UnconfinedTestDispatcher()) {
+        val source = FakePcmSource(totalFrames = rate * 5, sample = speech)
+        val capture = FakeCapture({ source })
+        val recorder = recorder(capture, maxSeconds = 2)
+        assertTrue(recorder.start())
+        assertTrue(source.delivered.await(5, TimeUnit.SECONDS))
+
+        val take = recorder.finish()
+        assertNotNull(take)
+        val notes = take!!.all
+        assertEquals(listOf(2_000, 2_000, 1_000), notes.map { it.durationMs })
+        val spoken = notes.fold(ByteArray(0)) { all, note -> all + note.data }
+        assertArrayEquals("every sample once, in order", pcm(rate * 5), spoken)
+        assertTrue(notes.all { it.waveform.size == VoiceRecorder.WAVEFORM_BUCKETS })
+        assertTrue(leftovers().isEmpty())
+    }
+
+    @Test
+    fun theMicrophoneStaysOpenAndTheTimerRunsOnAcrossNotes() = runTest(UnconfinedTestDispatcher()) {
+        val source = FakePcmSource(totalFrames = rate * 5, sample = speech)
+        val capture = FakeCapture({ source })
+        val recorder = recorder(capture, maxSeconds = 2)
+        assertTrue(recorder.start())
+        assertTrue(source.delivered.await(5, TimeUnit.SECONDS))
+        awaitCondition { recorder.state.value.levelCount == 100 }
+
+        val state = recorder.state.value
+        assertTrue(state.recording)
+        assertEquals("the timer counts the whole take", 5.0, state.elapsedSeconds, 1e-9)
+        assertEquals(3, state.part)
+        assertEquals("one microphone for the whole take", 1, capture.sources.size)
+        assertFalse(source.stopped)
+        recorder.cancel()
+    }
+
+    @Test
+    fun cancellingALongTakeThrowsEveryNoteAway() = runTest(UnconfinedTestDispatcher()) {
+        val source = FakePcmSource(totalFrames = rate * 5, sample = speech)
+        val recorder = recorder(FakeCapture({ source }), maxSeconds = 2)
+        assertTrue(recorder.start())
+        assertTrue(source.delivered.await(5, TimeUnit.SECONDS))
+
+        recorder.cancel()
+        assertTrue(source.released.await(5, TimeUnit.SECONDS))
+        awaitCondition { leftovers().isEmpty() }
+    }
+
+    /** A last note too short to be a message is dropped; what was said before it is kept. */
+    @Test
+    fun aTailTooShortToBeANoteDoesNotCostTheNotesBeforeIt() = runTest(UnconfinedTestDispatcher()) {
+        val source = FakePcmSource(totalFrames = rate * 2 + rate / 4, sample = speech)
+        val recorder = recorder(FakeCapture({ source }), maxSeconds = 2)
+        assertTrue(recorder.start())
+        assertTrue(source.delivered.await(5, TimeUnit.SECONDS))
+
+        val take = recorder.finish()
+        assertNotNull(take)
+        assertEquals(listOf(2_000), take!!.all.map { it.durationMs })
+        assertArrayEquals(pcm(rate * 2), take.data)
+        assertTrue(leftovers().isEmpty())
+    }
+
+    @Test
+    fun oneNoteFitsTheReceiversDownloadLimit() {
+        val bytes = VoiceFormat.MAX_SECONDS.toLong() * VoiceFormat.AAC_BITRATE / 8
+        assertEquals(1_200, VoiceFormat.MAX_SECONDS)
+        assertTrue(bytes < MediaDownloadLimit.VOICE)
     }
 
     // ---- Cancel ----

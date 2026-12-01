@@ -346,6 +346,62 @@ async fn delete_chat_for_everyone_clears_consenting_peer() {
     assert!(conversations(&app, &token_b).await.is_empty());
 }
 
+async fn block(app: &axum::Router, token: &str, user: &str) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/blocks")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "user_id": user }).to_string()))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert!(
+        response.status().is_success(),
+        "block: {}",
+        response.status()
+    );
+}
+
+/// Consent to "delete for both" is for contacts. Someone the peer blocked cannot use it to
+/// wipe the peer's copy of the chat.
+#[tokio::test]
+async fn delete_chat_for_everyone_does_not_clear_a_peer_who_blocked_the_caller() {
+    let Some(app) = test_app().await else {
+        eprintln!(
+            "skipping delete_chat_for_everyone_does_not_clear_a_peer_who_blocked_the_caller: no DATABASE_URL"
+        );
+        return;
+    };
+    let (token_a, user_a) = register(&app).await;
+    let (token_b, user_b) = register(&app).await;
+    become_contacts(&app, &token_a, &user_a, &token_b, &user_b).await;
+    set_allow_peer_chat_delete(&app, &token_b, true).await;
+    assert_eq!(
+        send_text(&app, &token_a, &user_b, "from-a").await,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        send_text(&app, &token_b, &user_a, "from-b").await,
+        StatusCode::CREATED
+    );
+
+    block(&app, &token_b, &user_a).await;
+
+    let (status, body) = delete_chat(&app, &token_a, &user_b, "everyone").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["cleared_for_peer"], false);
+    // The caller's own messages are unsent, as when the peer withholds consent.
+    assert_eq!(body["tombstoned"], 1);
+
+    let kept = history(&app, &token_b, &user_a).await;
+    assert_eq!(kept.len(), 2, "the blocker keeps their copy: {kept:?}");
+}
+
 #[tokio::test]
 async fn delete_chat_for_everyone_tombstones_when_peer_withholds_consent() {
     let Some(app) = test_app().await else {

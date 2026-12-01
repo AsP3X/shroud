@@ -161,6 +161,9 @@ sealed class ApiError(message: String) : Exception(message) {
  */
 object ErrorCodes {
     const val VALIDATION_ERROR = "VALIDATION_ERROR"
+
+    /** Made on this phone, never sent by the server: a download over its message kind's limit (`ApiClient.getToFile`). */
+    const val MEDIA_TOO_LARGE = "MEDIA_TOO_LARGE"
     const val USERNAME_TAKEN = "USERNAME_TAKEN"
     const val USERNAME_RESERVED = "USERNAME_RESERVED"
     const val PASSWORD_TOO_SHORT = "PASSWORD_TOO_SHORT"

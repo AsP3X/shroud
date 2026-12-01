@@ -22,6 +22,7 @@ import de.corespace.shroud.core.net.wire.MediaMessagePayload
 import de.corespace.shroud.core.net.wire.MessageReplyReference
 import de.corespace.shroud.core.net.wire.MessageTextPayload
 import de.corespace.shroud.core.net.wire.SealedRecipient
+import de.corespace.shroud.core.net.wire.VoiceTake
 import de.corespace.shroud.core.net.wire.WireText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -405,6 +406,8 @@ class MessageDecoder(
                 hasFullMedia = cached,
                 durationMs = payload.d,
                 voiceWaveform = waveform(payload.wf),
+                // The note's place in a take longer than one note (docs/voice-takes.md): playback finds the next by it.
+                voiceTake = payload.take,
                 transcript = transcript,
                 replyTo = payload.re,
             )
@@ -460,6 +463,7 @@ class MessageDecoder(
             mediaByteCount: Long? = null,
             durationMs: Int? = null,
             voiceWaveform: Bytes? = null,
+            voiceTake: VoiceTake? = null,
             transcript: String? = null,
             replyTo: MessageReplyReference? = null,
             linkPreview: LinkPreview? = null,
@@ -487,6 +491,7 @@ class MessageDecoder(
             mediaByteCount = mediaByteCount,
             durationMs = durationMs,
             voiceWaveform = voiceWaveform,
+            voiceTake = voiceTake,
             transcript = transcript,
             replyTo = replyTo,
             linkPreview = linkPreview,

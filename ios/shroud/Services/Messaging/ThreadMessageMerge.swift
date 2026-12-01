@@ -73,6 +73,8 @@ enum ThreadMessageMerge {
         // A re-decode from a cache written before replies existed has no quote; keep the one
         // the bubble already showed rather than dropping the reply header on a reload.
         if merged.replyTo == nil { merged.replyTo = prior.replyTo }
+        // A decode without the payload must not turn a note of a take into an ordinary one.
+        if merged.voiceTake == nil, merged.kind == .voice { merged.voiceTake = prior.voiceTake }
         // Same for a link preview: a cache written before previews existed has none.
         if merged.linkPreview == nil, merged.kind == .text { merged.linkPreview = prior.linkPreview }
         // Don't clobber a hydrated video with a decode that still lacks bytes.

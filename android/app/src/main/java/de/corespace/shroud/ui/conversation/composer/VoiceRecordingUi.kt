@@ -29,13 +29,16 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import de.corespace.shroud.core.model.Haptic
+import de.corespace.shroud.core.voice.VoiceLimitNotice
 import de.corespace.shroud.core.voice.VoiceTimeFormat
 import de.corespace.shroud.ui.components.GlassStyle
 import de.corespace.shroud.ui.components.ShroudIcon
@@ -165,6 +168,28 @@ internal fun VoiceLockedBar(
         ) {
             ShroudIcon(ShroudIcons.ArrowUpBold, androidx.compose.ui.graphics.Color.White, size = 18.dp)
         }
+    }
+}
+
+/**
+ * The note above the recording bar near and at the longest voice note ([VoiceLimitNotice]; design
+ * "Components — voice recording"): an amber pill with the minutes left under a timer glyph while the
+ * take still records, and with the reason under a warning triangle once recording stopped. It is
+ * read out when it appears and each time its text changes.
+ */
+@Composable
+internal fun VoiceLimitPill(notice: VoiceLimitNotice, modifier: Modifier = Modifier) {
+    val colors = ShroudTheme.colors
+    Row(
+        modifier
+            .background(colors.warningBackground, RoundedCornerShape(11.dp))
+            .padding(start = 8.dp, top = 4.dp, end = 10.dp, bottom = 4.dp)
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ShroudIcon(if (notice.stopped) ShroudIcons.TriangleAlert else ShroudIcons.Timer, colors.warningText, size = 13.dp)
+        ShroudText(notice.text, inter(12f, FontWeight.Medium), colors.warningText, maxLines = 1)
     }
 }
 

@@ -94,6 +94,7 @@ Source of truth for the Rust API (`server/`): product decisions, behavior, miles
 | Ciphertext wire | **Base64** in JSON → `BYTEA` in DB |
 | content_type | `text` \| `media` |
 | Max ciphertext | **64 KiB** decoded |
+| Message quota | An account's stored message ciphertext must fit `MESSAGE_QUOTA_MIB` (default 1 GiB). `message_usage.bytes` holds the total per sender; the trigger `messages_usage` (migration 033) moves it when a message's ciphertext is stored, cleared or deleted, so unsending or clearing a chat gives the room back |
 | Multi-device store | **One message row** + `message_deliveries` per device |
 | Real-time m4 | HTTP send + history (done) |
 | Real-time 4b | **WebSocket** in-process fan-out (**done**) |
@@ -1197,7 +1198,7 @@ Success:
 }
 ```
 
-Errors: `FORBIDDEN` (not contacts / blocked), `VALIDATION_ERROR` (size, content_type, base64), `UNAUTHORIZED`.
+Errors: `FORBIDDEN` (not contacts / blocked), `VALIDATION_ERROR` (size, content_type, base64), `UNAUTHORIZED`, `MESSAGE_QUOTA_EXCEEDED` (413: the account's stored messages, this one included, would pass `MESSAGE_QUOTA_MIB`; nothing is stored, and an idempotent replay of a stored message is never refused).
 
 #### `GET /messages` → `200`
 
@@ -1971,6 +1972,7 @@ clients go by the `UPDATE_REQUIRED` code.
 | `TRUST_PROXY_NETWORKS` | Also trust every peer on the networks this container is attached to, read from `/proc/net/route` and `/proc/net/ipv6_route` (Linux only; default false). The npm overlay sets it, since NPM's address is not known in advance. Safe only where no port of this container is published |
 | `REACTIONS_MAX_PER_USER` | Most emoji one person may leave on one message (default 5; outside 1–20 the server refuses to start); clients read it from `GET /config` |
 | `MEDIA_QUOTA_MIB` | Most encrypted media one account may store, in MiB (default 20480 = 20 GiB; 0 = no limit) |
+| `MESSAGE_QUOTA_MIB` | Most message ciphertext one account may have stored, in MiB (default 1024 = 1 GiB; 0 = no limit). Counts what the account sent and is still kept; reactions are not counted |
 | `SESSION_IDLE_DAYS` | Days a session may go unused before the hourly job revokes it (default 90; 0 = never). A revoked session answers like a sign-out (`UNAUTHORIZED`); the device signs in again, and the iPhone and web clients clear their local data as they do on any sign-out |
 | `IOS_LATEST_VERSION` / `ANDROID_LATEST_VERSION` | Newest released app version (`1.2.3`); older apps offer an update (`GET /client-version`) |
 | `IOS_MIN_VERSION` / `ANDROID_MIN_VERSION` | Oldest app version still served; older apps block until updated, and the API answers them (and any request without `X-Shroud-Client`) with `426 UPDATE_REQUIRED`. Must not be newer than the latest |

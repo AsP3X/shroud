@@ -805,6 +805,9 @@ pub(crate) async fn delete_user_account(
         ("chat_mutes", "user_id = $1 OR peer_user_id = $1"),
         ("contact_sealed_names", "owner_id = $1 OR peer_id = $1"),
         ("contact_name_books", "user_id = $1"),
+        // The quota's count (migration 033). What the account sent is tombstoned with it, and
+        // the trigger finds no row to move afterwards, which it allows.
+        ("message_usage", "user_id = $1"),
     ] {
         sqlx::query(&format!("DELETE FROM {table} WHERE {filter}"))
             .bind(user_id)

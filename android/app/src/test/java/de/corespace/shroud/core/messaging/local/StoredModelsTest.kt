@@ -12,6 +12,7 @@ import de.corespace.shroud.core.net.UserCardDto
 import de.corespace.shroud.core.net.wire.Icu4jTextUnitsRule
 import de.corespace.shroud.core.net.wire.LinkPreview
 import de.corespace.shroud.core.net.wire.MessageReplyReference
+import de.corespace.shroud.core.net.wire.VoiceTake
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -311,5 +312,40 @@ class StoredModelsTest {
         assertNull(text.fileArtist)
         val old = LocalStoreJson.decodeFromString(StoredMessage.serializer(), data.replace("\"fileTitle\"", "\"x1\"").replace("\"fileArtist\"", "\"x2\""))
         assertNull(old.toChatMessage { false }.audioTitle)
+    }
+
+    /** docs/voice-takes.md: a note's place in its take is kept in the row (a note still waiting to be sent has no payload to read it from). */
+    @Test
+    fun aVoiceNoteOfATakeKeepsItsPlaceInTheRow() {
+        val id = UUID.randomUUID()
+        val take = VoiceTake.of("0b0f3c3a-6f0e-4d0b-9d55-2f6c1f5f0a11", 2, 3)!!
+        val message = ChatMessage(
+            id = id,
+            peerUserId = UUID.randomUUID(),
+            senderUserId = UUID.randomUUID(),
+            text = "Voice message",
+            createdAt = Instant.parse("2026-11-30T10:00:00Z"),
+            isMine = true,
+            receipt = ReceiptStatus.Failed,
+            kind = ChatMessageKind.Voice,
+            durationMs = 1_200_000,
+            voiceTake = take,
+            pendingSync = true,
+        )
+        val data = LocalStoreJson.encodeToString(StoredMessage.serializer(), StoredMessage.from(message))
+        assertTrue(data.contains("\"voiceTakeId\":\"0b0f3c3a-6f0e-4d0b-9d55-2f6c1f5f0a11\"") && data.contains("\"voiceTakePart\":2") && data.contains("\"voiceTakeCount\":3"))
+        val restored = LocalStoreJson.decodeFromString(StoredMessage.serializer(), data).toChatMessage { it == id }
+        assertEquals(message.copy(hasFullMedia = true), restored)
+
+        // An ordinary note and every other kind write none of the keys.
+        val ordinary = LocalStoreJson.encodeToString(StoredMessage.serializer(), StoredMessage.from(message.copy(voiceTake = null)))
+        assertFalse(ordinary.contains("voiceTake"))
+        assertFalse(LocalStoreJson.encodeToString(StoredMessage.serializer(), StoredMessage.from(message.copy(kind = ChatMessageKind.Text))).contains("voiceTake"))
+        // A row from before takes reads as an ordinary note; a row whose fields do not fit together does too.
+        assertNull(LocalStoreJson.decodeFromString(StoredMessage.serializer(), ordinary).toChatMessage { false }.voiceTake)
+        val broken = LocalStoreJson.decodeFromString(StoredMessage.serializer(), data.replace("\"voiceTakePart\":2", "\"voiceTakePart\":9"))
+        assertNull(broken.toChatMessage { false }.voiceTake)
+        val partial = LocalStoreJson.decodeFromString(StoredMessage.serializer(), data.replace("\"voiceTakeCount\"", "\"x1\""))
+        assertNull(partial.toChatMessage { false }.voiceTake)
     }
 }

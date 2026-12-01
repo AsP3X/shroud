@@ -54,6 +54,16 @@ struct CallSignalTests {
         }
     }
 
+    /// A media-line index that does not fit the engine's 32 bits drops that candidate, and only it.
+    @Test
+    func aCandidateWithAnOutOfRangeLineIndexIsDropped() throws {
+        let json = #"{"t":"ice","n":3,"cs":[{"candidate":"candidate:1 1 udp 1 1.2.3.4 9 typ host","sdpMid":"0","sdpMLineIndex":4294967296},{"candidate":"candidate:2 1 udp 1 1.2.3.4 9 typ host","sdpMid":"0","sdpMLineIndex":-9223372036854775808},{"candidate":"candidate:3 1 udp 1 1.2.3.4 9 typ host","sdpMid":"0","sdpMLineIndex":1}]}"#
+        let parsed = try CallSignal.parse(Data(json.utf8), signalType: "ice_candidate")
+        #expect(parsed.signal == .candidates([
+            IceCandidatePayload(candidate: "candidate:3 1 udp 1 1.2.3.4 9 typ host", sdpMid: "0", sdpMLineIndex: 1),
+        ]))
+    }
+
     @Test
     func candidatesAndMediaKeepTheirFields() throws {
         let ice = CallSignal.candidates([

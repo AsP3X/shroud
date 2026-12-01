@@ -403,6 +403,44 @@ final class ThreadMessageMergeTests: XCTestCase {
         XCTAssertNil(stored.mediaObjectId)
     }
 
+    /// A voice note of a take keeps its place in the thread file: a failed note is retried after
+    /// a restart with the same `tk`/`tp`/`tn`, and a received one still plays on into the next.
+    func testVoiceTakePlaceSurvivesTheThreadFile() throws {
+        var note = chatMessage(text: "Voice message")
+        note.kind = .voice
+        note.voiceDurationMs = 1_200_000
+        note.voiceTake = VoiceTakePlace(id: "0b0e3a52-6a1f-4c0e-9b61-1f6d3c1a7e55", part: 2, count: 3)
+        XCTAssertNotNil(note.voiceTake)
+
+        let stored = LocalMessageStore.StoredMessage.from(note)
+        let decoded = try JSONDecoder().decode(
+            LocalMessageStore.StoredMessage.self,
+            from: try JSONEncoder().encode(stored)
+        )
+        let restored = decoded.toChatMessage(media: LocalMediaCache(), historyKey: SymmetricKey(size: .bits256))
+        XCTAssertEqual(restored.voiceTake, note.voiceTake)
+
+        // An ordinary note stores nothing, and a thread file written before takes still decodes.
+        var ordinary = note
+        ordinary.voiceTake = nil
+        let json = try JSONEncoder().encode(LocalMessageStore.StoredMessage.from(ordinary))
+        XCTAssertFalse(String(decoding: json, as: UTF8.self).contains("voiceTake"))
+        XCTAssertNil(try JSONDecoder().decode(LocalMessageStore.StoredMessage.self, from: json).voiceTake)
+    }
+
+    /// A page decoded without the payload (its cached plaintext is gone) must not turn a note of
+    /// a take into an ordinary one; a tombstone keeps nothing.
+    func testMergeKeepsTheVoiceTakePlaceAndATombstoneDropsIt() {
+        var prior = chatMessage(text: "Voice message")
+        prior.kind = .voice
+        prior.voiceTake = VoiceTakePlace(id: "take", part: 1, count: 2)
+        var decoded = prior
+        decoded.voiceTake = nil
+
+        XCTAssertEqual(ThreadMessageMerge.preferReadable(decoded, prior: prior).voiceTake, prior.voiceTake)
+        XCTAssertNil(ThreadMessageMerge.tombstone(of: prior).voiceTake)
+    }
+
     func testVoiceTombstoneDropsTheTranscriptAndAudio() {
         var prior = chatMessage(text: "meet at noon")
         prior.kind = .voice

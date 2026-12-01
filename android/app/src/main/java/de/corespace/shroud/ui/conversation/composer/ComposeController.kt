@@ -33,6 +33,7 @@ import de.corespace.shroud.core.model.fileType
 import de.corespace.shroud.core.model.needsMediaDownload
 import de.corespace.shroud.core.model.replyReference
 import de.corespace.shroud.core.net.wire.MessageReplyReference
+import de.corespace.shroud.core.net.wire.VoiceTake
 import de.corespace.shroud.core.voice.AudioFilePlaybackCoordinator
 import de.corespace.shroud.core.voice.VoiceRecorderException
 import de.corespace.shroud.ui.components.Toast
@@ -432,29 +433,42 @@ class ComposeController internal constructor(
             val reference = outgoingReplyReference
             clearReply()
             val hints = transcriptionHints()
-            val audio = take.data
-            val error = services.sendVoice(
-                audio = audio,
-                durationMs = take.durationMs,
-                peer = peer,
-                waveform = take.waveform.takeIf { it.isNotEmpty() },
-                replyTo = reference,
-                transcriptProvider = { messageId ->
-                    // Only when the user turned it on (Settings › Transcription), and never hold a
-                    // note back for the one-time model download (CV:1484-1494).
-                    if (!services.transcribesAutomatically() || !services.transcriptionModelInstalled()) {
-                        null
-                    } else {
-                        try {
-                            services.transcribe(audio, hints, peer, messageId)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
+            // Human: A take longer than one note is several, spoken without a break
+            // (`VoiceRecorder.Recording.all`). They go out one after the other, oldest first, so
+            // the thread reads in the order it was said; the reply belongs to the first. A note
+            // that fails keeps its bubble for Retry and does not hold back the ones after it.
+            // Each note of such a take names the take, its place in it and how many notes there are
+            // (docs/voice-takes.md), so the listener's phone plays them as one; a single note names nothing.
+            // Agent: CALLS VoiceTake.notes (fresh lower-case UUID per take) then services.sendVoice per note.
+            val takeFields = VoiceTake.notes(take.all.size)
+            var error: String? = null
+            for ((index, note) in take.all.withIndex()) {
+                val audio = note.data
+                val failed = services.sendVoice(
+                    audio = audio,
+                    durationMs = note.durationMs,
+                    peer = peer,
+                    waveform = note.waveform.takeIf { it.isNotEmpty() },
+                    replyTo = reference.takeIf { index == 0 },
+                    take = takeFields[index],
+                    transcriptProvider = { messageId ->
+                        // Only when the user turned it on (Settings › Transcription), and never hold a
+                        // note back for the one-time model download (CV:1484-1494).
+                        if (!services.transcribesAutomatically() || !services.transcriptionModelInstalled()) {
                             null
+                        } else {
+                            try {
+                                services.transcribe(audio, hints, peer, messageId)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                null
+                            }
                         }
-                    }
-                },
-            )
+                    },
+                )
+                if (error == null) error = failed
+            }
             if (left) return@launch
             if (error != null) {
                 showToast(Toast.failure(error))

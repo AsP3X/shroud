@@ -22,6 +22,7 @@ import de.corespace.shroud.core.media.video.VideoSendPlan
 import de.corespace.shroud.core.messaging.MessageArtifactSinks
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.net.wire.MessageReplyReference
+import de.corespace.shroud.core.net.wire.VoiceTake
 import de.corespace.shroud.core.voice.AudioFilePlaybackCoordinator
 import de.corespace.shroud.core.voice.VoiceFormat
 import de.corespace.shroud.core.voice.VoiceRecorder
@@ -65,6 +66,8 @@ internal interface ComposeServices {
         peer: UUID,
         waveform: ByteArray?,
         replyTo: MessageReplyReference?,
+        /** The note's place in a take of several notes (docs/voice-takes.md); null for an ordinary note. */
+        take: VoiceTake?,
         transcriptProvider: (suspend (messageId: UUID) -> String?)?,
     ): String?
 
@@ -213,8 +216,9 @@ internal class ContainerComposeServices(private val container: AppContainer) : C
         peer: UUID,
         waveform: ByteArray?,
         replyTo: MessageReplyReference?,
+        take: VoiceTake?,
         transcriptProvider: (suspend (messageId: UUID) -> String?)?,
-    ): String? = messaging.sendVoice(audio, durationMs, peer, waveform, transcript = null, replyTo = replyTo, transcriptProvider = transcriptProvider)
+    ): String? = messaging.sendVoice(audio, durationMs, peer, waveform, transcript = null, replyTo = replyTo, take = take, transcriptProvider = transcriptProvider)
 
     override fun setTyping(peer: UUID, isTyping: Boolean) = messaging.setTyping(peer, isTyping)
     override fun setRecording(peer: UUID, isRecording: Boolean) = messaging.setRecording(peer, isRecording)

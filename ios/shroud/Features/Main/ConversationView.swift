@@ -430,6 +430,10 @@ struct ConversationView: View {
             .onAppear {
                 messaging.setActivePeer(peerUserID)
                 // A file that ends hands over to the next audio file below it in this chat.
+                // A voice note of a longer take plays on into the next one (docs/voice-takes.md).
+                VoicePlaybackCoordinator.shared.noteFollowing = { [messaging, peerUserID] finished in
+                    messaging.voiceNoteFollowing(finished, in: peerUserID)
+                }
                 AudioFilePlayer.shared.onFinished = { [messaging, peerUserID] finished in
                     Self.playNextAudio(after: finished, peerUserID: peerUserID, messaging: messaging)
                 }
@@ -447,6 +451,7 @@ struct ConversationView: View {
                 // A shared audio file stops with the conversation (file-sharing §11.5).
                 AudioFilePlayer.shared.stop()
                 AudioFilePlayer.shared.onFinished = nil
+                VoicePlaybackCoordinator.shared.noteFollowing = nil
                 menuAnimationTask?.cancel()
                 if !isNotes {
                     messaging.setTyping(peerUserID: peerUserID, isTyping: false)
@@ -1530,6 +1535,10 @@ struct ConversationView: View {
                 Task.detached(priority: .utility) { await VoiceTranscriber.prepareModel() }
             }
             return true
+        } catch is CancellationError {
+            // The take was discarded while the microphone was still opening (the thread closed,
+            // a call began): nothing started and there is nothing to report.
+            return false
         } catch {
             toast = .failure(SessionController.userMessage(for: error))
             Haptics.notification(.error)
@@ -1553,44 +1562,48 @@ struct ConversationView: View {
         return Array(Set(names)).sorted().prefix(50).map { $0 }
     }
 
-    /// Finishes the take and sends it. A sub-`minimumDuration` take is treated as a mis-tap:
-    /// discarded, with a hint instead of an error.
+    /// Finishes the take and sends its notes. A sub-`minimumDuration` take is treated as a
+    /// mis-tap: discarded, with a hint instead of an error.
+    ///
+    /// Human: The recording state and the quote are cleared at once, before the last samples are
+    /// written and the files read, so the composer is free again the moment the finger lifts.
     private func sendRecording() {
-        do {
-            guard let take = try voiceRecorder.finish() else {
+        let reference = outgoingReplyReference
+        let hints = transcriptionHints
+        Task {
+            do {
+                // Synchronous up to its first suspension: the recorder reads as stopped from here.
+                let notes = try await voiceRecorder.finish()
                 if !isNotes {
                     messaging.setRecording(peerUserID: peerUserID, isRecording: false)
                 }
-                toast = .info("Hold to record, release to send")
-                Haptics.notification(.warning)
-                return
-            }
-            Haptics.impact(.light)
-            if !isNotes {
-                messaging.setRecording(peerUserID: peerUserID, isRecording: false)
-                messaging.setTyping(peerUserID: peerUserID, isTyping: false)
-            }
-            let reference = outgoingReplyReference
-            clearReply()
-            Task {
-                let error = await messaging.sendVoice(
-                    audioData: take.data,
-                    durationMs: take.durationMs,
+                guard !notes.isEmpty else {
+                    toast = .info("Hold to record, release to send")
+                    Haptics.notification(.warning)
+                    return
+                }
+                Haptics.impact(.light)
+                if !isNotes {
+                    messaging.setTyping(peerUserID: peerUserID, isTyping: false)
+                }
+                // Only if the quote is still the one the take was recorded under.
+                if outgoingReplyReference == reference { clearReply() }
+                let error = await messaging.sendVoiceTake(
+                    notes,
                     to: peerUserID,
-                    waveform: take.waveform,
                     replyTo: reference,
-                    // Best-effort on-device transcript (Tier 1). Runs beside the send, never
-                    // in front of it (see `sendVoice`): the note goes out right away and the
-                    // transcript follows once ready.
-                    transcriptProvider: { messageID in
+                    // Best-effort on-device transcript (Tier 1), per note. Runs beside the send,
+                    // never in front of it (see `sendVoice`): the note goes out right away and
+                    // the transcript follows once ready.
+                    transcriptProvider: { note, messageID in
                         // Only when the user turned it on (Settings › Transcription).
                         guard TranscriptionPreferences.transcribesAutomatically else { return nil }
                         // Never hold a note back for the one-time Whisper download (hundreds of
                         // megabytes); it keeps going in the background since recording began.
                         guard await VoiceTranscriber.modelIsInstalled() else { return nil }
                         return try? await VoiceTranscriber.transcribe(
-                            audioData: take.data,
-                            contextualStrings: transcriptionHints,
+                            audioData: note.data,
+                            contextualStrings: hints,
                             conversationID: peerUserID,
                             tracking: messageID
                         )
@@ -1602,10 +1615,10 @@ struct ConversationView: View {
                 } else {
                     Haptics.notification(.success)
                 }
+            } catch {
+                toast = .failure(SessionController.userMessage(for: error))
+                Haptics.notification(.error)
             }
-        } catch {
-            toast = .failure(SessionController.userMessage(for: error))
-            Haptics.notification(.error)
         }
     }
 
@@ -1731,6 +1744,19 @@ struct ConversationView: View {
                         toast = .failure(error.localizedDescription)
                         Haptics.notification(.error)
                         return nil
+                    }
+                },
+                onRetry: {
+                    Task {
+                        // The bubble shows the note as sending meanwhile; no modal spinner.
+                        let error = await messaging.retryFailedVoice(
+                            messageID: message.id,
+                            peerUserID: peerUserID
+                        )
+                        if let error {
+                            toast = .failure(error)
+                            Haptics.notification(.error)
+                        }
                     }
                 },
                 inTranscriptTail: key.inTranscriptTail,

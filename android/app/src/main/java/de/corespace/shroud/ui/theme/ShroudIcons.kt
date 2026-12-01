@@ -624,6 +624,14 @@ object ShroudIcons {
         "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2")
     }
 
+    /** Lucide `timer`. */
+    val Timer: ImageVector by lazy {
+        icon("Timer", 24f, true,
+        "M10 2h4",
+        "M12 14l3-3",
+        "M4.0,14.0a8.0,8.0 0 1,0 16.0,0a8.0,8.0 0 1,0 -16.0,0")
+    }
+
     /** Lucide `triangle-alert`. */
     val TriangleAlert: ImageVector by lazy {
         icon("TriangleAlert", 24f, true,

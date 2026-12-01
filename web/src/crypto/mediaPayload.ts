@@ -42,7 +42,33 @@ export type MediaPayload = {
    * it; `parseMediaPayload` does not read it.
    */
   to?: string | null;
+  /**
+   * A voice note that is one of several from one recording (docs/voice-takes.md): the take's id,
+   * this note's place in it from 1, and how many notes it has. All three or none; a take of one
+   * note carries none. `parseMediaPayload` keeps them only when all three are well-formed.
+   */
+  tk?: string | null;
+  tp?: number | null;
+  tn?: number | null;
 };
+
+/** Which note of which take a voice note is (`tk`, `tp`, `tn`). */
+export type TakeRef = { id: string; part: number; count: number };
+
+/** Longest take id read, and the most notes a take may claim (docs/voice-takes.md). */
+const MAX_TAKE_ID_CHARS = 64;
+const MAX_TAKE_NOTES = 1000;
+
+/**
+ * The take fields as sealed, or null when any of them is missing or malformed: the note is then
+ * an ordinary one. They are the sender's word, so nothing is repaired or guessed.
+ */
+function takeOf(tk: unknown, tp: unknown, tn: unknown): TakeRef | null {
+  if (typeof tk !== "string" || tk.length === 0 || tk.length > MAX_TAKE_ID_CHARS) return null;
+  if (typeof tn !== "number" || !Number.isInteger(tn) || tn < 2 || tn > MAX_TAKE_NOTES) return null;
+  if (typeof tp !== "number" || !Number.isInteger(tp) || tp < 1 || tp > tn) return null;
+  return { id: tk, part: tp, count: tn };
+}
 
 /** `pg` as sealed, or null when it is missing or not a page count. */
 function pageCountOf(raw: unknown): number | null {
@@ -55,6 +81,7 @@ export function parseMediaPayload(raw: string): MediaPayload | null {
   try {
     const parsed = JSON.parse(trimmed) as Partial<MediaPayload>;
     if (typeof parsed.t !== "string" || typeof parsed.k !== "string") return null;
+    const take = takeOf(parsed.tk, parsed.tp, parsed.tn);
     return {
       t: parsed.t,
       mime: typeof parsed.mime === "string" ? parsed.mime : "application/octet-stream",
@@ -73,6 +100,9 @@ export function parseMediaPayload(raw: string): MediaPayload | null {
       pg: pageCountOf((parsed as { pg?: unknown }).pg),
       ti: typeof parsed.ti === "string" ? parsed.ti : null,
       ar: typeof parsed.ar === "string" ? parsed.ar : null,
+      tk: take?.id ?? null,
+      tp: take?.part ?? null,
+      tn: take?.count ?? null,
     };
   } catch {
     return null;
@@ -281,4 +311,15 @@ export function payloadReply(payload: MediaPayload): ReplyRef | null {
 export function withReply<T extends MediaPayload>(payload: T, replyTo: ReplyRef | null | undefined): T {
   if (!replyTo) return payload;
   return { ...payload, re: replyRefWire(replyTo) };
+}
+
+/** Which note of which take a parsed voice payload is; null for an ordinary note. */
+export function payloadTake(payload: MediaPayload): TakeRef | null {
+  return takeOf(payload.tk, payload.tp, payload.tn);
+}
+
+/** Adds the take fields to a voice payload about to be sealed (no-op for a take of one note). */
+export function withTake<T extends MediaPayload>(payload: T, take: TakeRef | null | undefined): T {
+  if (!take) return payload;
+  return { ...payload, tk: take.id, tp: take.part, tn: take.count };
 }

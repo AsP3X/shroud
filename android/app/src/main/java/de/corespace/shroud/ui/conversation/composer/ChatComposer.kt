@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import de.corespace.shroud.core.model.Haptic
+import de.corespace.shroud.core.voice.VoiceLimitNotice
 import de.corespace.shroud.core.voice.VoiceRecorder
 import de.corespace.shroud.ui.components.GlassStyle
 import de.corespace.shroud.ui.components.NoLearningTextInput
@@ -178,6 +179,11 @@ internal fun ChatComposer(
                 onTapReply = onTapReply,
                 onCancelReply = onCancelReply,
             )
+            // Near and at the longest voice note: a pill above the bar, 8 dp clear of it.
+            val limitNotice = if (phase.isActive) VoiceLimitNotice.at(recorder.elapsedSeconds) else null
+            if (limitNotice != null) {
+                VoiceLimitPill(limitNotice, Modifier.padding(start = 2.dp, bottom = 8.dp))
+            }
             AnimatedContent(
                 targetState = phase.isLocked,
                 transitionSpec = { riseSwap(reduce) },
@@ -189,7 +195,7 @@ internal fun ChatComposer(
                     VoiceLockedBar(
                         elapsedSeconds = recorder.elapsedSeconds,
                         levels = recorder.liveLevels,
-                        blinking = !reduce && !leaving,
+                        blinking = !reduce && !leaving && limitNotice?.stopped != true,
                         onDiscard = { gesture.finish(send = false) },
                         onSend = { gesture.finish(send = true) },
                     )

@@ -271,6 +271,40 @@ class ComposeControllerTest {
         assertEquals(ComposerPhase.Idle, env.controller.gesture.phase.value)
     }
 
+    /**
+     * A take longer than one note comes back as several ([VoiceRecorder.Recording.all]): each is
+     * sent, in the order it was spoken, and the reply belongs to the first.
+     */
+    @Test
+    fun `a take of several notes sends them one after the other, oldest first`() = runTest(main.dispatcher) {
+        val original = message(text = "Call me")
+        val env = env { threads.value = mapOf(PEER to listOf(original)) }
+        val wave = ByteArray(44) { 7 }
+        env.services.finishOutcome = {
+            VoiceRecorder.Recording(
+                byteArrayOf(3), 400_000, wave,
+                before = listOf(
+                    VoiceRecorder.Recording(byteArrayOf(1), 1_800_000, wave),
+                    VoiceRecorder.Recording(byteArrayOf(2), 1_799_000, wave),
+                ),
+            )
+        }
+        env.controller.startReply(original)
+        env.controller.gesture.pointer(0f, 0f)
+        env.controller.gesture.pointerUp()
+        advanceUntilIdle()
+
+        assertEquals(listOf(1_800_000, 1_799_000, 400_000), env.services.voices.map { it.durationMs })
+        assertEquals(listOf(original.replyReference, null, null), env.services.voices.map { it.replyTo })
+        // docs/voice-takes.md, "Sending": every note names the take, its place in it and how many there are.
+        val takes = env.services.voices.map { it.take }
+        assertEquals(listOf(1, 2, 3), takes.map { it?.part })
+        assertEquals(listOf(3, 3, 3), takes.map { it?.count })
+        val takeId = takes.map { it?.id }.distinct().single()!!
+        assertEquals("a UUID in lower case", takeId, UUID.fromString(takeId).toString())
+        assertEquals("one take, one outcome", listOf(Haptic.Medium, Haptic.Light, Haptic.Success), env.effects.haptics())
+    }
+
     @Test
     fun `releasing sends the note with the reply, a transcript only once the model is here (CV 1457-1502)`() = runTest(main.dispatcher) {
         val original = message(text = "Call me")
@@ -286,6 +320,7 @@ class ComposeControllerTest {
 
         val voice = env.services.voices.single()
         assertEquals(1_500, voice.durationMs)
+        assertNull("a take of one note is an ordinary voice message (docs/voice-takes.md)", voice.take)
         assertEquals(44, voice.waveform?.size)
         assertEquals(original.replyReference, voice.replyTo)
         assertNull(env.controller.replyTarget)

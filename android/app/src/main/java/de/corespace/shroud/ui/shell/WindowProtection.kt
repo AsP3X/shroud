@@ -30,11 +30,15 @@ data class WindowProtection(val flagSecure: Boolean, val hideFromRecents: Boolea
         val None = WindowProtection(flagSecure = false, hideFromRecents = false)
 
         /**
-         * What a phrase screen needs on [sdk] (`HidePhraseFromRecents`, `OnboardingSupport.kt`): out
-         * of Recents, and `FLAG_SECURE` where Recents cannot skip the thumbnail (API 30–32).
+         * What a phrase screen needs (`HidePhraseFromRecents`, `OnboardingSupport.kt`): out
+         * of Recents and `FLAG_SECURE`, on every API level.
+         *
+         * Human: The twelve words derive every key. The capture cover that stands in for
+         * `FLAG_SECURE` from API 35 only exists while chats are unlocked, which Sign Up and the Log In
+         * phrase step never are, so without the flag a screenshot, a recorder or a cast would take the
+         * phrase (security audit, phrase screens capturable on API 33+).
          */
-        fun phrase(sdk: Int = Build.VERSION.SDK_INT): WindowProtection =
-            WindowProtection(flagSecure = sdk < Build.VERSION_CODES.TIRAMISU, hideFromRecents = true)
+        fun phrase(): WindowProtection = WindowProtection(flagSecure = true, hideFromRecents = true)
 
         /** The protection for [sdk] (P5 table above). */
         fun decide(sdk: Int, unlocked: Boolean, hidesDuringScreenCapture: Boolean): WindowProtection {

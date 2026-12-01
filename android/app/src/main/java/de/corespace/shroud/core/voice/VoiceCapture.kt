@@ -25,6 +25,15 @@ object VoiceFormat {
      */
     const val AAC_BITRATE = 64_000
 
+    /**
+     * The longest single voice note, 20 minutes. Receivers refuse a voice note of more than 64 MiB
+     * (`MediaDownloadLimit.VOICE`); twenty minutes is inside that on every client (about 10 MB
+     * at this app's [AAC_BITRATE]; the web sends uncompressed audio, about 53 MB). A take that runs longer is not
+     * cut off: [VoiceRecorder] carries on into a further note without losing a sample, and the
+     * notes are sent one after the other.
+     */
+    const val MAX_SECONDS = 1_200
+
     /** The wire MIME of a voice note (`MessagingController.swift:3649`). */
     const val MIME = "audio/mp4"
 

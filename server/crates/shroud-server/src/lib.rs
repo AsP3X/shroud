@@ -297,6 +297,7 @@ pub async fn run() -> Result<(), AppError> {
         )),
         reactions_max_per_user: config.reactions_max_per_user,
         media_quota_bytes: config.media_quota_bytes,
+        message_quota_bytes: config.message_quota_bytes,
         uploads: Arc::new(crate::routes::media::UploadSlots::default()),
         client_versions: Arc::new(config.client_versions.clone()),
         username_kdf: config.username_kdf.clone(),

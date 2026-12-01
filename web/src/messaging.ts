@@ -15,10 +15,13 @@ import {
   parseMediaPayload,
   payloadLinkPreview,
   payloadReply,
+  payloadTake,
   receivedPictureMime,
   receivedPlayableMime,
   withReply,
+  withTake,
   type MediaPayload,
+  type TakeRef,
 } from "./crypto/mediaPayload";
 import { clampSnippet, parseTextPayload, textWire, type ReplyRef } from "./reply";
 import { RECIPIENT_KEY, recipientAccepted, recipientWire } from "./sealedRecipient";
@@ -47,6 +50,7 @@ import type { PreparedImage } from "./media/prepareImage";
 import type { EncodedVideo } from "./media/prepareVideo";
 import { cacheSealedPoster, cacheSealedVideo, releaseVideo } from "./media/videos";
 import { releaseFile } from "./media/fileTransfer";
+import { downloadCap } from "./media/downloadLimits";
 import { getVoicePlayback, stopVoice } from "./voice/playback";
 
 /** `annotation` never reaches the thread: `applyAnnotations` folds it into its target. */
@@ -89,6 +93,11 @@ export type ChatMessage = {
   mediaObjectId?: string | null;
   voiceDurationMs?: number | null;
   voiceWaveform?: number[] | null;
+  /**
+   * Which note of which recording a voice note is (docs/voice-takes.md), from its payload's
+   * `tk`/`tp`/`tn`; null on an ordinary note. Playback runs on from one note of a take to the next.
+   */
+  voiceTake?: TakeRef | null;
   mediaKey?: string | null;
   mime?: string | null;
   transcript?: string | null;
@@ -448,6 +457,7 @@ export function messageFromMediaPayload(
       mediaObjectId: mediaObjectId ?? null,
       voiceDurationMs: payload.d ?? null,
       voiceWaveform: decodeWaveform(payload.wf),
+      voiceTake: payloadTake(payload),
       mediaKey: payload.k,
       mime: receivedPlayableMime(payload.mime, "audio", "audio/mp4"),
       transcript,
@@ -727,7 +737,14 @@ export function ensureVoiceLoaded(message: ChatMessage, token: string): Promise<
     const cached = await loadMediaBlob(message.id);
     if (cached && cached.length > 0) return cached;
     if (!message.mediaObjectId || !message.mediaKey) return null;
-    const sealed = await api.getMediaContent(token, message.mediaObjectId);
+    const sealed = await api.getMediaContent(
+      token,
+      message.mediaObjectId,
+      undefined,
+      undefined,
+      undefined,
+      downloadCap("voice"),
+    );
     const audio = await aesGcmOpen(b64ToBytes(message.mediaKey), sealed);
     // Deleted while it downloaded: nothing of it may be stored.
     if (isWithdrawn(message.id)) return null;
@@ -739,6 +756,16 @@ export function ensureVoiceLoaded(message: ChatMessage, token: string): Promise<
     if (voiceLoads.get(key) === task) voiceLoads.delete(key);
   });
   return task;
+}
+
+/**
+ * A voice note's audio if this device already has it; never a download. The next note of a take
+ * plays on by itself only when it is here already (docs/voice-takes.md, "Playback").
+ */
+export async function voiceIfLoaded(message: ChatMessage): Promise<Uint8Array | null> {
+  if (message.kind !== "voice" || message.deleted) return null;
+  const cached = await loadMediaBlob(message.id);
+  return cached && cached.length > 0 ? cached : null;
 }
 
 /** Stops a deleted voice note if it is the one playing: its bubble, pause button included, is gone. */
@@ -1025,30 +1052,40 @@ export async function sendVoice(opts: {
     durationMs: number;
     waveform: number[];
     transcript?: string | null;
+    /** Set on each note of a recording that ran past one note; sealed as `tk`/`tp`/`tn`. */
+    take?: TakeRef | null;
   };
   replyTo?: ReplyRef | null;
+  /** The id this note is sent under; the same on a retry, so it cannot land twice. A fresh one without it. */
+  clientId?: string | null;
 }): Promise<ChatMessage> {
   const peer = opts.peerUserId.toLowerCase();
   const me = opts.me.toLowerCase();
+  // Uploaded outside the peer lock, like a photo: a note can be 53 MB (docs/voice-takes.md), and
+  // only sealing the envelope has to wait its turn. Inside the lock, nothing the peer sends
+  // meanwhile could be decrypted until the upload was through.
+  const { key, sealed } = await sealFile(opts.take.data);
+  const upload = await api.createMediaUpload(opts.token, sealed.byteLength);
+  await api.putMediaContent(opts.token, upload.media_object_id, sealed);
   return withPeerLock(peer, async () => {
-    const { key, sealed } = await sealFile(opts.take.data);
-    const upload = await api.createMediaUpload(opts.token, sealed.byteLength);
-    await api.putMediaContent(opts.token, upload.media_object_id, sealed);
     const transcript = opts.take.transcript ? clampTranscript(opts.take.transcript) || null : null;
     const payload: MediaPayload = withReply(
-      {
-        t: "voice",
-        mime: opts.take.mime || "audio/wav",
-        w: 0,
-        h: 0,
-        k: bytesToB64(key),
-        d: opts.take.durationMs,
-        wf: encodeWaveform(opts.take.waveform),
-        s: opts.take.data.byteLength,
-        // Sealed like the iPhone does, so the recipient never has to transcribe it.
-        ...(transcript ? { c: transcript } : {}),
-        to: recipientWire(peer),
-      },
+      withTake(
+        {
+          t: "voice",
+          mime: opts.take.mime || "audio/wav",
+          w: 0,
+          h: 0,
+          k: bytesToB64(key),
+          d: opts.take.durationMs,
+          wf: encodeWaveform(opts.take.waveform),
+          s: opts.take.data.byteLength,
+          // Sealed like the iPhone does, so the recipient never has to transcribe it.
+          ...(transcript ? { c: transcript } : {}),
+          to: recipientWire(peer),
+        },
+        opts.take.take,
+      ),
       opts.replyTo,
     );
     const peerPub = await peerIdentityForSending(opts.token, peer);
@@ -1080,7 +1117,7 @@ export async function sendVoice(opts: {
     if (envelope.byteLength > MAX_SEALED_ENVELOPE_BYTES) {
       throw new Error("Media message is too large to send. Try a shorter voice note.");
     }
-    const clientId = crypto.randomUUID();
+    const clientId = opts.clientId || crypto.randomUUID();
     const dto = await api.sendMessage(opts.token, {
       peer_user_id: peer,
       client_message_id: clientId,

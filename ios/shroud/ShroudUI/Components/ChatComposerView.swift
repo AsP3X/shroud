@@ -103,6 +103,14 @@ struct ChatComposerView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
+                // Past the first note of a take: a pill above the bar, on its leading edge.
+                if phase.isActive, let notice = VoiceLimitNotice.at(note: recorder.note) {
+                    VoiceLimitPill(notice: notice)
+                        .padding(.leading, 2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(.opacity)
+                }
+
                 if phase.isLocked {
                     VoiceLockedBar(
                         elapsed: recorder.elapsed,

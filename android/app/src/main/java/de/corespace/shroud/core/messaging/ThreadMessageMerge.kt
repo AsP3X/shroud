@@ -59,6 +59,7 @@ object ThreadMessageMerge {
                 mediaObjectId = prior.mediaObjectId ?: decoded.mediaObjectId,
                 transcript = prior.transcript ?: decoded.transcript,
                 replyTo = prior.replyTo ?: decoded.replyTo,
+                voiceTake = prior.voiceTake ?: decoded.voiceTake,
                 linkPreview = prior.linkPreview ?: decoded.linkPreview,
                 fileName = prior.fileName ?: decoded.fileName,
                 pageCount = prior.pageCount ?: decoded.pageCount,
@@ -78,6 +79,8 @@ object ThreadMessageMerge {
             reactions = if (decoded.deleted) emptyList() else prior.reactions,
             // A cache written before replies existed has no quote: keep the shown one (`:71-73`).
             replyTo = decoded.replyTo ?: prior.replyTo,
+            // A note's place in its take (docs/voice-takes.md) is not lost to a decode that lacks it.
+            voiceTake = decoded.voiceTake ?: prior.voiceTake,
             fileName = decoded.fileName ?: prior.fileName,
             pageCount = decoded.pageCount ?: prior.pageCount,
             audioTitle = decoded.audioTitle ?: prior.audioTitle,

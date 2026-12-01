@@ -17,7 +17,7 @@ import {
   onVoiceInterrupt,
   startVoiceRecord,
   type RecState,
-  type VoiceTake,
+  type RecordedNote,
 } from "../voice/recorder";
 
 /*
@@ -60,7 +60,8 @@ export function useVoiceRecording({
   resetKey,
 }: {
   canSend: boolean;
-  onSendVoice: (take: VoiceTake) => void;
+  /** The notes of one take in order: one, or several when it ran past a note's length. */
+  onSendVoice: (notes: RecordedNote[]) => void;
   /** True once the mic is live, false as soon as send/discard/cancel starts. */
   onRecordingChange?: (recording: boolean) => void;
   /** Runs after the strip has folded away, e.g. to hand focus back to the field. */
@@ -290,8 +291,8 @@ export function useVoiceRecording({
     }
     // Finishing runs alongside the exit; the bubble waits for both.
     void Promise.all([finishVoiceRecord({ conversationId: resetKey }), exited]).then(
-      ([take]) => {
-        if (take) onSendVoiceRef.current(take);
+      ([notes]) => {
+        if (notes.length > 0) onSendVoiceRef.current(notes);
         else if (gen === generation.current) setHint("That recording was too short.");
       },
       () => {

@@ -113,13 +113,15 @@ interface MediaTransfers {
      * `MediaCrypto.MediaError.InvalidKey` and chats locked → `CryptoError.Locked`, both before any
      * request; a blob that does not open → `MediaCrypto.MediaError.DecryptFailed`; a
      * [LocalMediaStore.remove] of [targetMessageId] meanwhile → `IOException`, nothing stored.
-     * Cancellable.
+     * A blob of more than [maxBytes] (a [MediaDownloadLimit]) → `ApiError.Server` `MEDIA_TOO_LARGE`,
+     * nothing stored. Cancellable.
      */
     suspend fun downloadInto(
         mediaObjectId: UUID,
         keyBase64: String,
         token: String,
         targetMessageId: UUID,
+        maxBytes: Long,
         onProgress: ((Double) -> Unit)? = null,
     )
 
@@ -217,4 +219,23 @@ interface VideoPipeline {
     suspend fun durationMs(messageId: UUID): Int?
 
     val maxSealedBytes: Long
+}
+
+/**
+ * The most sealed bytes each kind of media message may download.
+ *
+ * Human: A contact chooses which blob a message points at, and the server stores blobs of up to
+ * 2 GiB. Voice notes and link-preview pictures download when their chat opens, without a tap, and
+ * are then read into memory whole, so their ceilings sit well above anything a client sends and
+ * far below that: a chat that kills the app on every open was the alternative (security audit).
+ * The size a message declares is not used: it is the sender's word.
+ */
+object MediaDownloadLimit {
+    private const val MIB = 1024L * 1024L
+    const val VOICE = 64 * MIB
+    const val LINK_IMAGE = 8 * MIB
+    const val IMAGE = 128 * MIB
+
+    /** What the server stores at most; a video downloads to a file, on a tap. */
+    const val VIDEO = 2048 * MIB
 }

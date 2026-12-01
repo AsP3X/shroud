@@ -1,6 +1,7 @@
 package de.corespace.shroud.core.messaging
 
 import de.corespace.shroud.core.media.MediaComposeQuality
+import de.corespace.shroud.core.media.MediaDownloadLimit
 import de.corespace.shroud.core.media.MediaImageSource
 import de.corespace.shroud.core.media.PlainSource
 import de.corespace.shroud.core.media.edit.MediaEdits
@@ -279,6 +280,27 @@ class MediaHydratorTest {
         assertEquals("on my way", held.transcript)
         // Voice has no ring (MC:3839-3858).
         assertTrue(w.state.transfers.phases.isEmpty())
+    }
+
+    /**
+     * Each kind downloads under its own ceiling: what loads without a tap (a voice note, a photo)
+     * may never pull in the gigabytes a video may.
+     */
+    @Test
+    fun eachKindDownloadsUnderItsOwnLimit() = runTest(main.dispatcher) {
+        val w = world()
+        val hydrator = MediaHydrator(w.state, w.deps)
+        val voice = inbound(w, ByteArray(9_000) { 1 }, ChatMessageKind.Voice, MediaMessagePayload.KIND_VOICE, caption = "hi", text = "hi")
+        val photo = inbound(w, image)
+        val clip = inbound(w, ByteArray(60_000) { 2 }, ChatMessageKind.Video, MediaMessagePayload.KIND_VIDEO, caption = "c", text = "Video")
+        hydrator.ensureVoiceLoaded(voice)
+        hydrator.ensureImageLoaded(photo)
+        hydrator.ensureVideoLoaded(clip)
+        assertEquals(MediaDownloadLimit.VOICE, w.transfers.downloadLimits[voice.id])
+        assertEquals(MediaDownloadLimit.IMAGE, w.transfers.downloadLimits[photo.id])
+        assertEquals(MediaDownloadLimit.VIDEO, w.transfers.downloadLimits[clip.id])
+        assertTrue(MediaDownloadLimit.VOICE < MediaDownloadLimit.IMAGE && MediaDownloadLimit.IMAGE < MediaDownloadLimit.VIDEO)
+        assertEquals(64L * 1024 * 1024, MediaDownloadLimit.VOICE)
     }
 
     @Test

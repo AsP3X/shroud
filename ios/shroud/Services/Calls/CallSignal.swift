@@ -139,10 +139,14 @@ nonisolated enum CallSignal: Equatable, Sendable {
             guard let list = object["cs"] as? [[String: Any]] else { throw ParseError.malformed }
             let candidates = list.compactMap { entry -> IceCandidatePayload? in
                 guard let candidate = entry["candidate"] as? String, !candidate.isEmpty else { return nil }
+                // Human: The peer chooses this number and the engine takes 32 bits. `Int32(_:)`
+                // traps on a value that does not fit, which would let a contact crash the app
+                // with one signal (security audit), so such a candidate is dropped instead.
+                guard let line = Int32(exactly: Self.int(entry["sdpMLineIndex"]) ?? 0) else { return nil }
                 return IceCandidatePayload(
                     candidate: candidate,
                     sdpMid: entry["sdpMid"] as? String,
-                    sdpMLineIndex: Int32(Self.int(entry["sdpMLineIndex"]) ?? 0)
+                    sdpMLineIndex: line
                 )
             }
             signal = .candidates(candidates)

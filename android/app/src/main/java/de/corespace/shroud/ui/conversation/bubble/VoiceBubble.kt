@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import de.corespace.shroud.core.model.Haptic
+import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.transcription.TranscriptionInstallState
 import de.corespace.shroud.core.voice.VoicePlaybackState
 import de.corespace.shroud.core.voice.VoiceTimeFormat
@@ -625,12 +626,29 @@ internal fun VoiceMessageBubble(parts: BubbleParts, context: BubbleContext, serv
             }
         }
     }
+    // Human: A note of ours that was not sent says why and offers Retry under the bubble, the same
+    // footer a failed photo, video or file has. The retry sends the same audio under the same id,
+    // still that note of its take (`SendPipeline.retryFailedVoice`, docs/voice-takes.md).
+    val failed = isMine && message.receipt == ReceiptStatus.Failed
+    val retry: () -> Unit = { handlers.run { context.onRetry(message) } }
+    val bubbleAndFooter = @Composable {
+        Column(horizontalAlignment = if (isMine) Alignment.End else Alignment.Start) {
+            bubble()
+            AnimatedVisibility(
+                visible = failed,
+                enter = fadeIn(Motion.snappy()) + expandVertically(Motion.snappy(), expandFrom = Alignment.Top),
+                exit = fadeOut(Motion.snappy()) + shrinkVertically(Motion.snappy(), shrinkTowards = Alignment.Top),
+            ) {
+                MediaFailedFooter(message.sendError, isMine, contentWidth.dp, if (handlers.interactive) retry else null)
+            }
+        }
+    }
     if (parts.embedded) {
         Box(modifier.fillMaxWidth(), contentAlignment = if (isMine) Alignment.BottomEnd else Alignment.BottomStart) {
-            Box(Modifier.widthIn(max = parts.rowWidth - VOICE_GUTTER)) { bubble() }
+            Box(Modifier.widthIn(max = parts.rowWidth - VOICE_GUTTER)) { bubbleAndFooter() }
         }
     } else {
-        Box(modifier) { bubble() }
+        Box(modifier) { bubbleAndFooter() }
     }
 }
 

@@ -363,17 +363,19 @@ class CallController(
     private fun ringFromPush(push: CallPush) {
         val id = push.callId
         val modality = if (push.kind == NotificationKind.VideoCall) CallModality.Video else CallModality.Voice
-        // Opened names are trimmed and cut to 64 characters (calls §2.7, NotificationPayload.swift:66-95).
-        val name = push.callerName?.trim()?.take(MAX_PUSH_NAME)?.takeIf { it.isNotEmpty() } ?: CallTexts.INCOMING_CALL_PLACEHOLDER
+        // Human: The push's own name is not used. The server holds the push payload key, so that
+        // name is the server's word; a call is labelled only with a name this phone opened itself.
+        // Agent: READS peers.contactUsername; `push.callerName` is ignored on purpose.
+        val name = push.peerUserId?.let { ringName(it) } ?: CallTexts.INCOMING_CALL_PLACEHOLDER
         if (callWasFinished(id)) return
         val m = machine
         // Another call is in progress: this one is not shown (CC:485-489).
         if (m != null && m.serverId != id) return
-        if (m != null) {
-            applyCallerName(name, id, modality == CallModality.Video)
-            return
-        }
+        // The call is already shown: a second push neither renames it nor changes its peer.
+        if (m != null) return
         if (!beginIncoming(id, push.peerUserId ?: UUID.randomUUID(), name, modality, peerDeviceId = null, reportKit = true)) return
+        // A push without the caller's id rings under a stand-in until the ring or the server names them.
+        machine?.peerPending = push.peerUserId == null
         scope.launch { confirmStillRinging(id) }
     }
 
@@ -664,8 +666,7 @@ class CallController(
         val m = machine
         if (m != null && m.serverId == call.id) {
             if (m.peerDeviceId == null) m.peerDeviceId = call.callerDeviceId
-            applyCallerName(name, call.id, call.callModality == CallModality.Video)
-            editActive { it.copy(peerUserId = call.callerUserId, modality = call.callModality) }
+            adoptCaller(m, call, name)
             return
         }
         beginIncoming(call.id, call.callerUserId, name, call.callModality, call.callerDeviceId, reportKit = true)
@@ -686,8 +687,7 @@ class CallController(
         if (!current(m)) return
         if (call.callProtocol == CALL_PROTOCOL && call.callStatus == CallStatus.Ringing) {
             m.peerDeviceId = call.callerDeviceId
-            applyCallerName(callerName(call), call.id, call.callModality == CallModality.Video)
-            editActive { it.copy(peerUserId = call.callerUserId, modality = call.callModality) }
+            adoptCaller(m, call, callerName(call))
             return
         }
         // Still ringing here: another of our devices answered. A call this phone already accepted
@@ -1884,6 +1884,29 @@ class CallController(
             safetyVerified = peers.isSafetyVerified(peerUserId),
         )
 
+    /**
+     * Human: What a ring or the server's record of a call already shown may still change. The
+     * caller is taken from it only while the call rings under the stand-in a push without an id
+     * left. Afterwards the peer is fixed: the signal keys and the safety number on screen are
+     * that peer's, and a server naming someone else later must not move either (security audit,
+     * call-peer swap).
+     * Agent: WRITES active.peerUserId at most once per call (`peerPending`), then only the modality.
+     */
+    private fun adoptCaller(m: Machine, call: CallDto, name: String) {
+        if (m.peerPending) {
+            m.peerPending = false
+            editActive { it.copy(peerUserId = call.callerUserId, safetyVerified = peers.isSafetyVerified(call.callerUserId)) }
+            applyCallerName(name, call.id, call.callModality == CallModality.Video)
+        } else if (active?.peerUserId != call.callerUserId) {
+            return
+        }
+        editActive { it.copy(modality = call.callModality) }
+    }
+
+    /** The name a ring from [peer] shows: the one this phone opened for them, else the placeholder. */
+    private fun ringName(peer: UUID): String =
+        localCallName(peer)?.takeIf { it.isNotEmpty() && it != "Contact" } ?: CallTexts.INCOMING_CALL_PLACEHOLDER
+
     /** A real name replaces the push's placeholder (CC:2017-2022). */
     private fun applyCallerName(name: String, callId: UUID, video: Boolean) {
         if (name.isEmpty() || name == CallTexts.INCOMING_CALL_PLACEHOLDER) return
@@ -1988,6 +2011,9 @@ class CallController(
         val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
         var serverId: UUID? = null
         var peerDeviceId: UUID? = null
+
+        /** The peer is a stand-in until the ring names the caller (a push without the caller's id). */
+        var peerPending = false
         var keys: CallSignalKeys? = null
 
         /** The identity call secret, kept only until the per-call key is derived. */
@@ -2130,7 +2156,6 @@ class CallController(
         const val ENDING_VISIBLE_MS = 2_000L
         const val ERROR_VISIBLE_MS = 4_000L
         const val FINISHED_MEMORY = 20
-        private const val MAX_PUSH_NAME = 64
 
         private const val NEVER = Long.MIN_VALUE
 

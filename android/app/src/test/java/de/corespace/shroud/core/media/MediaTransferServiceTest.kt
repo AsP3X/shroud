@@ -303,7 +303,7 @@ class MediaTransferServiceTest {
     fun aDownloadOfTheCrossClientVectorLandsInTheCache() = runTest {
         server.enqueue(MockResponse.Builder().code(200).body(Buffer().write(B64.decodeStrict(vector)!!)).build())
         val progress = CopyOnWriteArrayList<Double>()
-        service().downloadInto(media, B64.encode(key), "tok", message) { progress += it }
+        service().downloadInto(media, B64.encode(key), "tok", message, MediaDownloadLimit.VIDEO) { progress += it }
         assertEquals("media bytes", String(cache.readAll(message)!!, Charsets.UTF_8))
         val request = server.takeRequest()
         assertEquals("GET", request.method)
@@ -320,7 +320,7 @@ class MediaTransferServiceTest {
         val sealed = MediaCrypto.sealFile(plaintext, ScriptedEntropy(key, nonce)).sealed
         server.enqueue(MockResponse.Builder().code(200).body(Buffer().write(sealed)).throttleBody(4L * 1024 * 1024, 20, TimeUnit.MILLISECONDS).build())
         val progress = CopyOnWriteArrayList<Double>()
-        withContext(Dispatchers.Default) { service().downloadInto(media, B64.encode(key), "tok", message) { progress += it } }
+        withContext(Dispatchers.Default) { service().downloadInto(media, B64.encode(key), "tok", message, MediaDownloadLimit.VIDEO) { progress += it } }
         assertArrayEquals(plaintext, cache.readAll(message))
         assertMonotonicEndingAtOne(progress)
         assertNoTempFiles()
@@ -331,7 +331,7 @@ class MediaTransferServiceTest {
         // Wrong key (small path), and a tampered large blob (streaming path: the tag fails at the end).
         server.enqueue(MockResponse.Builder().code(200).body(Buffer().write(B64.decodeStrict(vector)!!)).build())
         try {
-            service().downloadInto(media, B64.encode(ByteArray(32) { 9 }), "tok", message)
+            service().downloadInto(media, B64.encode(ByteArray(32) { 9 }), "tok", message, MediaDownloadLimit.VIDEO)
             fail("wrong key")
         } catch (_: MediaCrypto.MediaError.DecryptFailed) {
         }
@@ -339,7 +339,7 @@ class MediaTransferServiceTest {
         big[big.size - 1] = (big[big.size - 1].toInt() xor 1).toByte()
         server.enqueue(MockResponse.Builder().code(200).body(Buffer().write(big)).build())
         try {
-            withContext(Dispatchers.Default) { service().downloadInto(media, B64.encode(key), "tok", message) }
+            withContext(Dispatchers.Default) { service().downloadInto(media, B64.encode(key), "tok", message, MediaDownloadLimit.VIDEO) }
             fail("tampered")
         } catch (_: MediaCrypto.MediaError.DecryptFailed) {
         }
@@ -353,7 +353,7 @@ class MediaTransferServiceTest {
         val bad = listOf("", "AQID", "not base64!", B64.encode(ByteArray(31)), B64.encode(key).trimEnd('='), " " + B64.encode(key))
         for (k in bad) {
             try {
-                service().downloadInto(media, k, "tok", message)
+                service().downloadInto(media, k, "tok", message, MediaDownloadLimit.VIDEO)
                 fail("key '$k'")
             } catch (_: MediaCrypto.MediaError.InvalidKey) {
             }
@@ -365,7 +365,7 @@ class MediaTransferServiceTest {
     fun whileChatsAreLockedNothingIsDownloaded() = runTest {
         state.lock()
         try {
-            service().downloadInto(media, B64.encode(key), "tok", message)
+            service().downloadInto(media, B64.encode(key), "tok", message, MediaDownloadLimit.VIDEO)
             fail("locked")
         } catch (_: CryptoError.Locked) {
         }
@@ -376,7 +376,7 @@ class MediaTransferServiceTest {
     fun aServerRefusalStoresNothing() = runTest {
         server.enqueue(MockResponse(code = 403, body = """{"error":{"code":"FORBIDDEN","message":"This media was deleted for everyone."}}"""))
         val error = try {
-            service().downloadInto(media, B64.encode(key), "tok", message)
+            service().downloadInto(media, B64.encode(key), "tok", message, MediaDownloadLimit.VIDEO)
             null
         } catch (e: ApiError.Server) {
             e
@@ -392,7 +392,7 @@ class MediaTransferServiceTest {
         server.enqueue(MockResponse.Builder().code(200).body(Buffer().write(sealed)).throttleBody(64L * 1024, 50, TimeUnit.MILLISECONDS).build())
         val started = CountDownLatch(1)
         val job = async(Dispatchers.Default) {
-            service().downloadInto(media, B64.encode(key), "tok", message) { started.countDown() }
+            service().downloadInto(media, B64.encode(key), "tok", message, MediaDownloadLimit.VIDEO) { started.countDown() }
         }
         assertTrue(started.await(10, TimeUnit.SECONDS))
         job.cancelAndJoin()

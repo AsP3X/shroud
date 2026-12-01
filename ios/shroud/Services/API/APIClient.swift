@@ -289,6 +289,39 @@ nonisolated final class APIClient: Sendable {
         try Self.throwIfNeeded(data: data, status: http.statusCode)
     }
 
+    /// GET raw bytes of at most `maxBytes`, reporting how much of the body has arrived (0…1).
+    func getRaw(
+        path: String,
+        bearerToken: String? = nil,
+        maxBytes: Int,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> Data {
+        let request = makeRequest(path: path, method: "GET", bearerToken: bearerToken)
+
+        let observer = TransferProgressObserver(
+            direction: .download,
+            maxBytes: maxBytes,
+            onProgress: onProgress ?? { _ in }
+        )
+        defer { observer.finish() }
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request, delegate: observer)
+        } catch {
+            if observer.exceededLimit { throw APIError.mediaTooLarge }
+            throw APIError.transport(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError.transport("Invalid response")
+        }
+        Self.noteOutcome(method: "GET", path: path, status: http.statusCode, data: data, bearerToken: bearerToken)
+        try Self.throwIfNeeded(data: data, status: http.statusCode)
+        guard data.count <= maxBytes else { throw APIError.mediaTooLarge }
+        return data
+    }
+
     /// GET raw bytes, reporting how much of the body has arrived (0…1).
     func getRaw(
         path: String,

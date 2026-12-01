@@ -21,6 +21,7 @@ import de.corespace.shroud.core.net.wire.MediaMessagePayload
 import de.corespace.shroud.core.net.wire.MessageAnnotation
 import de.corespace.shroud.core.net.wire.MessageReplyReference
 import de.corespace.shroud.core.net.wire.MessageTextPayload
+import de.corespace.shroud.core.net.wire.VoiceTake
 import de.corespace.shroud.testing.MainDispatcherRule
 import de.corespace.shroud.testing.TempDirRule
 import kotlinx.coroutines.CompletableDeferred
@@ -594,6 +595,49 @@ class SendPipelineTest {
         assertEquals(2, w.transfers.uploads.size)
     }
 
+    /**
+     * A failed voice note, again: the same audio under the same id (so a first attempt that did
+     * arrive is not doubled), still that note of its take, still the answer to what it replied to.
+     */
+    @Test
+    fun aFailedVoiceNoteRetriesWithTheSameIdAudioTakeAndReply() = runTest(main.dispatcher) {
+        val w = world()
+        val pipeline = w.pipeline()
+        val reply = MessageReplyReference(UUID.randomUUID(), w.peer, MessageReplyReference.Kind.Text, "Call me")
+        w.transfers.failUploads = 1
+        val error = pipeline.sendVoice(voice, 1_200_000, w.peer, waveform, null, reply, take, null)
+        assertEquals("The network connection was lost.", error)
+        val failed = w.state.messages(w.peer)!!.single()
+        assertEquals(ReceiptStatus.Failed, failed.receipt)
+
+        assertNull(pipeline.retryFailedVoice(failed.id, w.peer))
+        val request = w.server.lastRequest()
+        assertEquals(failed.id, request.clientMessageId)
+        val payload = MediaMessagePayload.parse(w.openAsPeer(request))!!
+        assertArrayEquals(voice, w.transfers.open(request.mediaObjectId!!, payload.k))
+        assertEquals(take, payload.take)
+        assertEquals(1_200_000, payload.d)
+        assertEquals(reply, payload.re)
+        val sent = w.state.messages(w.peer)!!.single()
+        assertEquals(w.server.dtoFor(request).id, sent.id)
+        assertEquals(ReceiptStatus.Sent, sent.receipt)
+        assertEquals(take, sent.voiceTake)
+    }
+
+    /** Nothing is sent twice: a note that has gone out, or was never there, has nothing to retry. */
+    @Test
+    fun aVoiceNoteThatIsNotFailedHasNothingToRetry() = runTest(main.dispatcher) {
+        val w = world()
+        val pipeline = w.pipeline()
+        assertEquals("Nothing to retry.", pipeline.retryFailedVoice(UUID.randomUUID(), w.peer))
+
+        assertNull(pipeline.sendVoice(voice, 2_000, w.peer, waveform, null, null, null, null))
+        val sent = w.state.messages(w.peer)!!.single()
+        val requests = w.server.requests.size
+        assertEquals("Nothing to retry.", pipeline.retryFailedVoice(sent.id, w.peer))
+        assertEquals(requests, w.server.requests.size)
+    }
+
     @Test
     fun retryWithoutLocalBytesHasNothingToRetry() = runTest(main.dispatcher) {
         val w = world()
@@ -640,7 +684,7 @@ class SendPipelineTest {
     @Test
     fun aVoiceNoteIsSentAsAudioMp4AndRekeyed() = runTest(main.dispatcher) {
         val w = world()
-        val error = w.pipeline().sendVoice(voice, 3_400, w.peer, waveform, "  hello from the park  ", null, null)
+        val error = w.pipeline().sendVoice(voice, 3_400, w.peer, waveform, "  hello from the park  ", null, null, null)
         assertNull(error)
 
         val request = w.server.lastRequest()
@@ -655,6 +699,9 @@ class SendPipelineTest {
         assertEquals(B64.encode(waveform), payload.wf)
         // iOS voice payloads carry no `s` (messaging-core §11.7).
         assertNull(payload.s)
+        // An ordinary note has no take fields (docs/voice-takes.md).
+        assertNull(payload.take)
+        assertFalse(String(w.openAsPeer(request)).contains("\"tk\""))
         assertArrayEquals(voice, w.transfers.open(request.mediaObjectId!!, payload.k))
 
         val sent = w.state.messages(w.peer)!!.single()
@@ -672,7 +719,7 @@ class SendPipelineTest {
     @Test
     fun aVoiceNoteWithoutTranscriptReadsVoiceMessage() = runTest(main.dispatcher) {
         val w = world()
-        w.pipeline().sendVoice(voice, 1_000, w.peer, ByteArray(0), null, null, null)
+        w.pipeline().sendVoice(voice, 1_000, w.peer, ByteArray(0), null, null, null, null)
         val payload = MediaMessagePayload.parse(w.openAsPeer(w.server.lastRequest()))!!
         assertNull(payload.c)
         assertNull(payload.wf)
@@ -683,7 +730,7 @@ class SendPipelineTest {
     fun aTranscriptTooLargeForThePayloadIsDroppedNotTheNote() = runTest(main.dispatcher) {
         val w = world()
         val long = "w".repeat(MessageAnnotation.MAX_TRANSCRIPT_BYTES)
-        assertNull(w.pipeline().sendVoice(voice, 1_000, w.peer, waveform, long, null, null))
+        assertNull(w.pipeline().sendVoice(voice, 1_000, w.peer, waveform, long, null, null, null))
         assertNull(MediaMessagePayload.parse(w.openAsPeer(w.server.lastRequest()))!!.c)
         // Shown here all the same.
         assertEquals(long, w.state.messages(w.peer)!!.single().transcript)
@@ -694,7 +741,7 @@ class SendPipelineTest {
         // Without its transcript the payload is still too large (an outsized waveform): the voice
         // wording of the iOS error (MC:3724-3730), the note kept as failed with its transcript.
         val w = world()
-        val error = w.pipeline().sendVoice(voice, 1_000, w.peer, ByteArray(50_000) { 1 }, "kept here", null, null)
+        val error = w.pipeline().sendVoice(voice, 1_000, w.peer, ByteArray(50_000) { 1 }, "kept here", null, null, null)
         assertEquals("Media message is too large to send. Try a shorter voice note.", error)
         val failed = w.state.messages(w.peer)!!.single()
         assertEquals(ReceiptStatus.Failed, failed.receipt)
@@ -707,7 +754,7 @@ class SendPipelineTest {
     @Test
     fun voiceInNotesStaysLocal() = runTest(main.dispatcher) {
         val w = world()
-        assertNull(w.pipeline().sendVoice(voice, 1_000, NOTES_PEER_ID, waveform, "memo", null, null))
+        assertNull(w.pipeline().sendVoice(voice, 1_000, NOTES_PEER_ID, waveform, "memo", null, null, null))
         val note = w.state.messages(NOTES_PEER_ID)!!.single()
         assertEquals(ReceiptStatus.Sent, note.receipt)
         assertFalse(note.pendingSync)
@@ -721,7 +768,7 @@ class SendPipelineTest {
         val w = world()
         w.online = false
         val pipeline = w.pipeline()
-        pipeline.sendVoice(voice, 2_000, w.peer, waveform, "later", null, null)
+        pipeline.sendVoice(voice, 2_000, w.peer, waveform, "later", null, null, null)
         val failed = w.state.messages(w.peer)!!.single()
         assertEquals(ReceiptStatus.Failed, failed.receipt)
         assertEquals("Waiting for connection…", failed.sendError)
@@ -743,7 +790,7 @@ class SendPipelineTest {
         val w = world()
         val transcript = CompletableDeferred<String?>()
         var askedFor: UUID? = null
-        val error = w.pipeline().sendVoice(voice, 2_000, w.peer, waveform, null, null) { id ->
+        val error = w.pipeline().sendVoice(voice, 2_000, w.peer, waveform, null, null, null) { id ->
             askedFor = id
             transcript.await()
         }
@@ -774,7 +821,7 @@ class SendPipelineTest {
         val w = world()
         w.online = false
         val pipeline = w.pipeline()
-        pipeline.sendVoice(voice, 2_000, w.peer, waveform, null, null) { "made offline" }
+        pipeline.sendVoice(voice, 2_000, w.peer, waveform, null, null, null) { "made offline" }
         // Queued: the transcript shows, nothing is shared yet.
         val queued = w.state.messages(w.peer)!!.single()
         assertEquals("made offline", queued.transcript)
@@ -810,7 +857,7 @@ class SendPipelineTest {
         // An annotation that arrived before its note (MC:3776).
         val w = world()
         w.host.sharedForAny = "from the other side"
-        w.pipeline().sendVoice(voice, 2_000, w.peer, waveform, null, null, null)
+        w.pipeline().sendVoice(voice, 2_000, w.peer, waveform, null, null, null, null)
         val sent = w.state.messages(w.peer)!!.single()
         assertEquals(w.server.dtoFor(w.server.lastRequest()).id, sent.id)
         assertEquals("from the other side", sent.transcript)
@@ -843,4 +890,60 @@ class SendPipelineTest {
     }
 
     private fun MessageCryptoFromWire(ciphertext: String): ByteArray = B64.decodeStrict(ciphertext)!!
+
+    // ---- voice takes (docs/voice-takes.md, "Sending") ----
+
+    private val take = VoiceTake.of("0b0f3c3a-6f0e-4d0b-9d55-2f6c1f5f0a11", 2, 3)!!
+
+    @Test
+    fun aNoteOfATakeSealsItsTakeFieldsAndKeepsThemOnTheBubble() = runTest(main.dispatcher) {
+        val w = world()
+        assertNull(w.pipeline().sendVoice(voice, 1_200_000, w.peer, waveform, null, null, take, null))
+
+        val request = w.server.lastRequest()
+        val payload = MediaMessagePayload.parse(w.openAsPeer(request))!!
+        assertEquals(take, payload.take)
+        assertEquals(1_200_000, payload.d)
+        val sent = w.state.messages(w.peer)!!.single()
+        assertEquals(w.server.dtoFor(request).id, sent.id)
+        assertEquals(take, sent.voiceTake)
+    }
+
+    /** The take fields live with the bubble: a note that waited for the network goes out with them. */
+    @Test
+    fun aNoteOfATakeThatWaitedForTheNetworkKeepsItsTakeFields() = runTest(main.dispatcher) {
+        val w = world()
+        w.online = false
+        val pipeline = w.pipeline()
+        pipeline.sendVoice(voice, 1_200_000, w.peer, waveform, null, null, take, null)
+        val waiting = w.state.messages(w.peer)!!.single()
+        assertEquals(ReceiptStatus.Failed, waiting.receipt)
+        assertEquals(take, waiting.voiceTake)
+
+        w.online = true
+        pipeline.flushOutbox()
+        val request = w.server.lastRequest()
+        assertEquals(waiting.id, request.clientMessageId)
+        assertEquals(take, MediaMessagePayload.parse(w.openAsPeer(request))!!.take)
+        assertEquals(take, w.state.messages(w.peer)!!.single().voiceTake)
+    }
+
+    /** So does a note whose send failed: its bubble stays for Retry with the take fields on it. */
+    @Test
+    fun aNoteOfATakeThatFailedKeepsItsTakeFieldsForRetry() = runTest(main.dispatcher) {
+        val w = world()
+        // Too large to send even without a transcript (an outsized waveform).
+        val error = w.pipeline().sendVoice(voice, 1_000, w.peer, ByteArray(50_000) { 1 }, null, null, take, null)
+        assertEquals("Media message is too large to send. Try a shorter voice note.", error)
+        val failed = w.state.messages(w.peer)!!.single()
+        assertEquals(ReceiptStatus.Failed, failed.receipt)
+        assertEquals(take, failed.voiceTake)
+    }
+
+    @Test
+    fun aNoteOfATakeInNotesKeepsItsTakeFields() = runTest(main.dispatcher) {
+        val w = world()
+        assertNull(w.pipeline().sendVoice(voice, 1_000, NOTES_PEER_ID, waveform, null, null, take, null))
+        assertEquals(take, w.state.messages(NOTES_PEER_ID)!!.single().voiceTake)
+    }
 }

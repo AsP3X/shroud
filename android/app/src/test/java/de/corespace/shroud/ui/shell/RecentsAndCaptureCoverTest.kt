@@ -139,10 +139,20 @@ class RecentsAndCaptureCoverTest {
     fun aPhraseScreensHoldOutlivesTheShellsRelease() = runTest(UnconfinedTestDispatcher()) {
         val rig = rig()
         rig.unlock()
-        rig.guard.hold("phrase", WindowProtection.phrase(Build.VERSION.SDK_INT))
+        rig.guard.hold("phrase", WindowProtection.phrase())
         rig.shell.actions.lockChatsNow()
         assertEquals("one release does not undo the other (shell-chats §3.8)", false, rig.window.recentsScreenshots)
         rig.guard.hold("phrase", WindowProtection.None)
         assertEquals(true, rig.window.recentsScreenshots)
+    }
+
+    /**
+     * The twelve words derive every key, and the capture cover only exists once chats are unlocked,
+     * which Sign Up and Log In never are: the phrase screens are `FLAG_SECURE` on every API level.
+     */
+    @Test
+    @Config(sdk = [33])
+    fun aPhraseScreenIsSecureOnEveryApiLevel() {
+        assertEquals(WindowProtection(flagSecure = true, hideFromRecents = true), WindowProtection.phrase())
     }
 }

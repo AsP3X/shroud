@@ -1,5 +1,6 @@
 import { apiBase, CLIENT_HEADER, clientName } from "../config";
 import { normalizeUsername, rememberUsernameKdf, usernameAuthFields } from "../crypto/username";
+import { readBody, type TransferProgress } from "./cappedBody";
 import type { Invite } from "../invite";
 
 const UUID_RE =
@@ -266,8 +267,7 @@ async function withPassword(call: Promise<void>): Promise<void> {
   }
 }
 
-/** Bytes moved so far, and the expected total when the server (or caller) knows it. */
-export type TransferProgress = (loaded: number, total: number | null) => void;
+export type { TransferProgress } from "./cappedBody";
 
 async function requestBytes(
   path: string,
@@ -275,6 +275,7 @@ async function requestBytes(
   onProgress?: TransferProgress,
   expectedBytes?: number,
   signal?: AbortSignal,
+  maxBytes?: number,
 ): Promise<Uint8Array> {
   const headers = new Headers({
     Accept: "*/*",
@@ -297,32 +298,7 @@ async function requestBytes(
     }
     throw apiErrorFrom(res.status, res.statusText, body);
   }
-  if (!onProgress || !res.body) return new Uint8Array(await res.arrayBuffer());
-  // Read in chunks so a photo can show how far along it is.
-  const declared = Number(res.headers.get("Content-Length"));
-  const total = declared > 0 ? declared : (expectedBytes ?? null);
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let loaded = 0;
-  onProgress(0, total);
-  for (;;) {
-    if (signal?.aborted) {
-      await reader.cancel();
-      throw signal.reason ?? new DOMException("Aborted", "AbortError");
-    }
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    loaded += value.byteLength;
-    onProgress(loaded, total);
-  }
-  const out = new Uint8Array(loaded);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
+  return readBody(res, { maxBytes, onProgress, expectedBytes, signal });
 }
 
 /**
@@ -712,7 +688,10 @@ export const api = {
     onProgress?: TransferProgress,
     expectedBytes?: number,
     signal?: AbortSignal,
-  ) => requestBytes(`/media/${mediaId.toLowerCase()}/content`, token, onProgress, expectedBytes, signal),
+    /** The most bytes this kind of message may download (`media/downloadLimits`). */
+    maxBytes?: number,
+  ) =>
+    requestBytes(`/media/${mediaId.toLowerCase()}/content`, token, onProgress, expectedBytes, signal, maxBytes),
   createMediaUpload: (token: string, sizeBytes: number, contentType = "application/octet-stream") =>
     request<{ media_object_id: string; upload_url: string; object_key: string; expires_at: string }>(
       "/media/uploads",

@@ -1813,6 +1813,15 @@ button.reply-quote { cursor: pointer; }
   background: var(--accent-soft); color: var(--accent-text);
 }
 .bubble.out .voice-rate { background: var(--accent-soft); color: var(--accent-text); }
+/* A note of ours that was not sent: "Send again" in the footer, white on the failed bubble's red. */
+.voice-retry {
+  display: inline-flex; align-items: center; gap: 4px;
+  border: 0; border-radius: var(--r-full);
+  padding: 2px 8px;
+  font-size: 11px; font-weight: 600;
+  background: rgba(255, 255, 255, 0.22); color: #fff;
+}
+.voice-retry:hover { background: rgba(255, 255, 255, 0.32); }
 /* The time and ticks close the footer while the transcript is folded... */
 .voice-footer > .bubble-meta { margin-left: auto; }
 .bubble.out .voice-footer { color: var(--text-secondary); }
@@ -2172,6 +2181,19 @@ button.reply-quote { cursor: pointer; }
 @keyframes voice-strip-close { to { opacity: 0; } }
 .voice-strip-clip { flex: 1; min-width: 0; display: flex; }
 .voice-strip-row { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; }
+/* A take past its first note (docs/voice-takes.md): a pill above the strip, its left edge on
+   the capsule's. The strip is as wide as before; the composer grows by the pill and its gap. */
+.voice-strip-clip[data-notice] { flex-direction: column; align-items: stretch; gap: 8px; }
+.voice-limit-note {
+  align-self: flex-start;
+  display: inline-flex; align-items: center; gap: 6px;
+  margin-left: 42px; padding: 4px 10px 4px 8px;
+  border-radius: 11px;
+  background: var(--warn-bg); color: var(--warn-text);
+  font-size: 12px; font-weight: 500; line-height: 15px;
+}
+.voice-limit-note svg { flex-shrink: 0; }
+.voice-strip[data-state="closing"] .voice-limit-note { opacity: 0; transition: opacity 140ms ease; }
 .compose.is-recording > :not(.voice-strip) { display: none; }
 .voice-strip-discard {
   width: 34px; height: 34px; flex-shrink: 0; margin-bottom: 1px;

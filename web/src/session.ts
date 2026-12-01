@@ -1,4 +1,5 @@
 import type { Session } from "./api/client";
+import { HIDE_LOCK_MS, IDLE_MS, lockIsDue } from "./autoLockDue";
 import { forgetPeerKeyCache } from "./crypto/peerIdentity";
 import { closeVault, hasVault, isVaultOpen, onVaultOpen, vaultGet, vaultSet } from "./crypto/vault";
 import { TOKEN_HASH_KEY, tokenHash } from "./deviceRemoval";
@@ -12,9 +13,6 @@ const LOCKED_KEY = "shroud.locked";
 const TAB_LIVE_KEY = "shroud.tab-live";
 const LAST_ACTIVE_KEY = "shroud.last-active";
 const LOCK_HIDDEN_KEY = "shroud.lock-on-hidden";
-const IDLE_MS = 5 * 60 * 1000;
-/** Delay before a hidden tab locks, so reload/navigation does not demand a PIN. */
-const HIDE_LOCK_MS = 15_000;
 /** Away this long → PIN on the next visit (not a full login). */
 const PIN_AFTER_MS = 12 * 60 * 60 * 1000;
 /** No activity this long → drop the token; next visit is a full login. */
@@ -354,8 +352,22 @@ export function installAutoLock(onLock: () => void): () => void {
     onLock();
   }
 
+  /**
+   * Locks when a deadline passed while the timers could not run: the machine slept, the browser
+   * froze the tab, or the page sat in the back/forward cache. Every return to the page asks this
+   * before it starts a fresh idle period. A call's hold still wins (`lock` leaves it alone).
+   */
+  function lockIfDue(): boolean {
+    if (isLocked() || autoLockHolds > 0) return false;
+    const hiddenLocks = !unloading && lockOnHidden();
+    if (!lockIsDue(Date.now(), { lastInput, hiddenAt, hiddenLocks })) return false;
+    lock();
+    return true;
+  }
+
   function bump() {
     if (isLocked()) return;
+    if (lockIfDue()) return;
     lastInput = Date.now();
     touchLastActive();
     window.clearTimeout(timer);
@@ -370,6 +382,7 @@ export function installAutoLock(onLock: () => void): () => void {
       window.clearTimeout(hideTimer);
       hideTimer = window.setTimeout(lock, HIDE_LOCK_MS);
     } else {
+      if (lockIfDue()) return;
       hiddenAt = 0;
       bump();
     }
@@ -404,7 +417,10 @@ export function installAutoLock(onLock: () => void): () => void {
 
   function onPageShow() {
     unloading = false;
-    if (!document.hidden) bump();
+    if (document.hidden) return;
+    if (lockIfDue()) return;
+    hiddenAt = 0;
+    bump();
   }
 
   if (document.hidden && lockOnHidden()) {

@@ -1,5 +1,29 @@
 import Foundation
 
+/// The most sealed bytes each kind of media message may download into memory.
+///
+/// Human: A contact chooses which blob a message points at, and the server stores blobs of up to
+/// 2 GiB. Voice notes and link-preview pictures load when their chat opens, without a tap, so
+/// their ceilings sit well above anything a client sends and far below that; an app killed for
+/// memory on every open of a chat was the alternative (security audit). The size a message
+/// declares is not used: it is the sender's word.
+nonisolated enum MediaDownloadLimit: Sendable {
+    case voice
+    case linkImage
+    case image
+    case video
+
+    var bytes: Int {
+        let mib = 1024 * 1024
+        switch self {
+        case .voice: return 64 * mib
+        case .linkImage: return 8 * mib
+        case .image: return 128 * mib
+        case .video: return VideoMedia.maxSealedBytes
+        }
+    }
+}
+
 /// Media upload/download via the Shroud API (encrypted blobs stay behind Bearer auth).
 struct MediaService: Sendable {
     private var client: APIClient { .makeConfiguredClient() }
@@ -110,18 +134,21 @@ struct MediaService: Sendable {
         )
     }
 
-    /// GET encrypted bytes from `media/{id}/content` (API, authenticated).
+    /// GET encrypted bytes from `media/{id}/content` (API, authenticated), at most `limit` of
+    /// them: a larger blob throws `APIError.mediaTooLarge` instead of filling memory.
     ///
     /// `onProgress` (0…1) drives the download ring on the media bubble.
     func downloadContent(
         mediaID: UUID,
         token: String,
+        limit: MediaDownloadLimit,
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> Data {
-        let path = "media/\(mediaID.uuidString.lowercased())/content"
-        if let onProgress {
-            return try await client.getRaw(path: path, bearerToken: token, onProgress: onProgress)
-        }
-        return try await client.getRaw(path: path, bearerToken: token)
+        try await client.getRaw(
+            path: "media/\(mediaID.uuidString.lowercased())/content",
+            bearerToken: token,
+            maxBytes: limit.bytes,
+            onProgress: onProgress
+        )
     }
 }
