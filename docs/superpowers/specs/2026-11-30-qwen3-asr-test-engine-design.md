@@ -3,6 +3,16 @@
 **Status:** approved by Niklas 2026-11-30; built on branch `feature/qwen3-asr-test-engine`, awaiting
 device testing (see "As built" at the end). Plan:
 `docs/superpowers/plans/2026-11-30-qwen3-asr-test-engine.md`.
+
+**Superseded in part on 2026-12-01 (branch `feature/qwen3-asr-default-engine`).** After testing on
+his phone, Niklas decided to replace Whisper with Qwen3-ASR on the normal transcription path of
+the iOS and Android apps. On that branch the non-goal "Replacing Whisper" and the anti-goals "the
+test engine or its library reaches users in a release build" and "a test model produces the note's
+real transcript" no longer hold: Qwen3-ASR 0.6B is the app's engine, sherpa-onnx ships in release
+builds, and its transcripts are stored and shared like any other. The Developer test feature
+described below stays debug-only and still keeps its own results in memory. What the app does now
+is described in `docs/architecture.md` (Voice transcription); this document remains the record of
+how the test feature was designed and built.
 **Scope:** iOS/iPad and Android. Web is out.
 
 ## Intent
