@@ -106,7 +106,7 @@ class TestTranscriptPanelTest {
 
     private fun finish() {
         coordinator.select(TranscriptionModelId.Qwen3_0_6B)
-        coordinator.run(messageId.toString(), ByteArray(4))
+        coordinator.run(messageId.toString(), ByteArray(4), null)
         assertTrue(coordinator.states.value[messageId.toString()] is TestTranscriptState.Done)
     }
 

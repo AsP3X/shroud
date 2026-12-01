@@ -50,6 +50,8 @@ import de.corespace.shroud.ui.components.PushedScreen
 import de.corespace.shroud.ui.components.SettingsCard
 import de.corespace.shroud.ui.components.SettingsRow
 import de.corespace.shroud.ui.components.ShroudText
+import de.corespace.shroud.ui.components.ToggleRow
+import de.corespace.shroud.ui.components.ToggleRowSpacing
 import de.corespace.shroud.ui.components.highlightRow
 import de.corespace.shroud.ui.components.pressable
 import de.corespace.shroud.ui.theme.ShroudIcons
@@ -158,6 +160,8 @@ object DeveloperCopy {
     const val BUSY_HINT = "Another download is running."
     const val CANCEL = "Cancel"
     const val CANCEL_DESCRIPTION = "Cancel download"
+    const val LANGUAGE_HINT = "Tell the model the language"
+    const val LANGUAGE_HINT_SUBTITLE = "Uses the pinned language, else the chat's usual language, else the phone's. Off: the model detects it."
 
     /** Settings › Developer exists only in a debug build that has the test coordinator; every entry point asks this. */
     fun isAvailable(isDebug: Boolean, hasTestTranscription: Boolean): Boolean = isDebug && hasTestTranscription
@@ -195,7 +199,8 @@ object DeveloperCopy {
  * Settings › Developer (debug builds only): the test transcription model. Off, a Qwen3-ASR model, or
  * one of this phone's Whisper models; a Qwen model that is not here downloads when picked, with a
  * progress bar and Cancel, and is selected once the download succeeded. With a model picked, voice
- * notes gain "Transcribe with test model" in their long-press menu.
+ * notes gain "Transcribe with test model" in their long-press menu. Under the models, a switch
+ * decides whether a Qwen3-ASR run is told the language (on by default) or detects it.
  *
  * Reads and writes `TranscriptionModule.testTranscription` (null in a release build, where this
  * screen shows nothing) and the module's [de.corespace.shroud.core.transcription.test.QwenDownloads],
@@ -211,6 +216,7 @@ fun DeveloperScreen(onBack: () -> Unit) {
     }
     val colors = ShroudTheme.colors
     val selected by test.selectedModel.collectAsState()
+    val tellsLanguage by test.languageHintEnabled.collectAsState()
     val downloads = module.qwenDownloads
     val download by downloads.state.collectAsState()
     // Bumped after a delete so the rows read the disk again even when the download state did not change.
@@ -256,6 +262,15 @@ fun DeveloperScreen(onBack: () -> Unit) {
                         DownloadProgress(download.fraction, onCancel = downloads::cancel)
                     }
                 }
+            }
+            SettingsCard {
+                ToggleRow(
+                    title = DeveloperCopy.LANGUAGE_HINT,
+                    subtitle = DeveloperCopy.LANGUAGE_HINT_SUBTITLE,
+                    checked = tellsLanguage,
+                    spacing = ToggleRowSpacing.Privacy,
+                    onCheckedChange = test::setLanguageHintEnabled,
+                )
             }
             SettingsCard {
                 SettingsRow(

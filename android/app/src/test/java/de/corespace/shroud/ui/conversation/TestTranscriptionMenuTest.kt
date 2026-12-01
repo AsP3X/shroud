@@ -37,10 +37,13 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TestTranscriptionMenuTest {
-    private class FakeEngine : TranscriptionEngine {
+    private class FakeEngine(val requests: MutableList<TranscriptionRequest> = ArrayList()) : TranscriptionEngine {
         override val id = "sherpa-qwen3"
         override suspend fun prepare(model: TranscriptionModelId, progress: ((Double) -> Unit)?) = Unit
-        override suspend fun transcribe(pcm16k: FloatArray, request: TranscriptionRequest) = TranscriptionOutput("test words", "en", 0.0, null)
+        override suspend fun transcribe(pcm16k: FloatArray, request: TranscriptionRequest): TranscriptionOutput {
+            requests += request
+            return TranscriptionOutput("test words", "en", 0.0, null)
+        }
     }
 
     private class Rig(val test: TestScope) {
@@ -48,11 +51,12 @@ class TestTranscriptionMenuTest {
         val backend = FakeConversationBackend()
         val slot = TranscriptionModelSlot()
         val decoded = ArrayList<ByteArray>()
+        val qwenRequests = ArrayList<TranscriptionRequest>()
         val coordinator = TestTranscription(
             prefs = prefs,
             seal = StorageSeal(),
             newSession = { engine -> TranscriptionSession(engine, prefs, StorageSeal(), TestTranscription.MODEL_KEY, slot, SlotOwner.Test) },
-            qwenEngine = { FakeEngine() },
+            qwenEngine = { FakeEngine(qwenRequests) },
             whisperTestEngine = { FakeEngine() },
             qwenInstalled = { true },
             whisperInstalled = { true },
@@ -91,6 +95,20 @@ class TestTranscriptionMenuTest {
         assertEquals("test words", (state as TestTranscriptState.Done).result.text)
         // The result is memory-only: the backend saw nothing but the audio read.
         assertEquals(listOf("voiceAudio"), r.backend.log)
+        r.close()
+    }
+
+    @Test
+    fun theRunTellsTheModelTheHintTheBackendGivesForTheNotesChat() = runTest {
+        val r = Rig(this)
+        r.backend.languageHint = "de"
+        r.coordinator.select(TranscriptionModelId.Qwen3_0_6B)
+
+        r.vm.handleMenu(MessageMenuAction.TranscribeWithTestModel, r.note)
+        runCurrent()
+
+        assertEquals(listOf(r.note.peerUserId), r.backend.languageHintAsked)
+        assertEquals(listOf("de"), r.qwenRequests.map { it.language })
         r.close()
     }
 

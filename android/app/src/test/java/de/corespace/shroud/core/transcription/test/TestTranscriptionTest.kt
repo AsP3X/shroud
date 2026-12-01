@@ -53,6 +53,9 @@ class TestTranscriptionTest {
         /** When true the gate wait ignores cancellation, so the job resumes after a cancel and tries to write. */
         var ignoreCancel = false
 
+        /** Returns the request's language as the output's, as the Qwen engine does for a language it supports. */
+        var echoRequestLanguage = false
+
         /** Parks [prepare] the same way, so a run can be caught while loading a cold model. */
         var prepareGate: CompletableDeferred<Unit>? = null
 
@@ -72,7 +75,7 @@ class TestTranscriptionTest {
             events += "$id transcribe end"
             failure?.let { throw it }
             clock.now += transcribeNanos
-            return TranscriptionOutput(text, language, 0.0, null)
+            return TranscriptionOutput(text, if (echoRequestLanguage) request.language else language, 0.0, null)
         }
 
         override suspend fun release() {
@@ -143,7 +146,7 @@ class TestTranscriptionTest {
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
         rig.clock.now = 0
         rig.qwen.transcribeNanos = 2_000_000_000
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         val done = rig.test.states.value["m1"] as TestTranscriptState.Done
         assertEquals("hello world", done.result.text)
@@ -158,7 +161,7 @@ class TestTranscriptionTest {
         val rig = Rig(this)
         rig.qwen.text = "   "
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         assertEquals(TestTranscriptState.Failed("No speech found"), rig.test.states.value["m1"])
     }
@@ -168,7 +171,7 @@ class TestTranscriptionTest {
         val rig = Rig(this)
         rig.qwenInstalled = false
         rig.test.select(TranscriptionModelId.Qwen3_1_7B)
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         assertEquals(TestTranscriptState.Failed("This test model is not downloaded."), rig.test.states.value["m1"])
         assertEquals(0, rig.decodes)
@@ -179,11 +182,11 @@ class TestTranscriptionTest {
         val rig = Rig(this)
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
         rig.qwen.failure = TranscriptionEngineError.Failed("It broke.")
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         assertEquals(TestTranscriptState.Failed("It broke."), rig.test.states.value["m1"])
         rig.qwen.failure = IllegalStateException("/data/secret/path hello")
-        rig.test.run("m2", ByteArray(10))
+        rig.test.run("m2", ByteArray(10), null)
         runCurrent()
         assertEquals(TestTranscriptState.Failed("The test model could not transcribe this note."), rig.test.states.value["m2"])
     }
@@ -193,7 +196,7 @@ class TestTranscriptionTest {
         // Part 2: the only observable outputs are the states map and the calls on the injected fakes.
         val rig = Rig(this)
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         assertEquals(
             listOf("reset peak", "decode", "sherpa-qwen3 prepare qwen3-0.6b", "sherpa-qwen3 transcribe", "sherpa-qwen3 transcribe end"),
@@ -224,10 +227,10 @@ class TestTranscriptionTest {
     fun aQwenModelUsesTheQwenEngineAndAWhisperModelTheTestWhisperEngine() = runTest {
         val rig = Rig(this)
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run("q", ByteArray(10))
+        rig.test.run("q", ByteArray(10), null)
         runCurrent()
         rig.test.select(TranscriptionModelId.Base)
-        rig.test.run("w", ByteArray(10))
+        rig.test.run("w", ByteArray(10), null)
         runCurrent()
         assertTrue(rig.events.contains("sherpa-qwen3 transcribe"))
         assertTrue(rig.events.contains("whispercpp-test prepare base"))
@@ -237,17 +240,66 @@ class TestTranscriptionTest {
     }
 
     @Test
-    fun theGlobalPinIsPassedAsTheRequestLanguage() = runTest {
+    fun aWhisperTestModelGetsTheGlobalPinAndIgnoresTheHint() = runTest {
         val rig = Rig(this)
         rig.pin = "de"
+        rig.test.select(TranscriptionModelId.Base)
+        rig.test.run("m1", ByteArray(10), "fr")
+        runCurrent()
+        assertEquals("de", rig.whisper.lastRequest?.language)
+        rig.pin = null
+        rig.test.run("m2", ByteArray(10), "fr")
+        runCurrent()
+        assertNull(rig.whisper.lastRequest?.language)
+    }
+
+    @Test
+    fun aQwenTestModelGetsTheCallersHintAndNotItsOwnPinRead() = runTest {
+        val rig = Rig(this)
+        rig.pin = "fr"
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), "de")
         runCurrent()
         assertEquals("de", rig.qwen.lastRequest?.language)
-        rig.pin = null
-        rig.test.run("m2", ByteArray(10))
+        rig.test.run("m2", ByteArray(10), null)
         runCurrent()
-        assertNull(rig.qwen.lastRequest?.language)
+        assertNull("no hint: the model detects, pin or not", rig.qwen.lastRequest?.language)
+    }
+
+    @Test
+    fun aQwenResultNamesTheLanguageTheModelWasTold() = runTest {
+        val rig = Rig(this)
+        rig.qwen.echoRequestLanguage = true
+        rig.test.select(TranscriptionModelId.Qwen3_1_7B)
+        rig.test.run("m1", ByteArray(10), "de")
+        runCurrent()
+        assertEquals("de", (rig.test.states.value["m1"] as TestTranscriptState.Done).result.language)
+    }
+
+    @Test
+    fun theLanguageHintSwitchIsOnByDefaultAndKeepsRunsAndResults() = runTest {
+        val rig = Rig(this)
+        assertTrue(rig.test.languageHintEnabled.value)
+        rig.test.select(TranscriptionModelId.Qwen3_0_6B)
+        rig.test.run("m1", ByteArray(10), "de")
+        runCurrent()
+        rig.qwen.gate = CompletableDeferred()
+        rig.test.run("m2", ByteArray(10), "de")
+        runCurrent()
+
+        rig.test.setLanguageHintEnabled(false)
+
+        assertFalse(rig.test.languageHintEnabled.value)
+        assertEquals(false, rig.prefs.getBoolean(TestTranscription.LANGUAGE_HINT_KEY, true))
+        assertTrue(rig.test.states.value["m1"] is TestTranscriptState.Done)
+        assertEquals(TestTranscriptState.Transcribing, rig.test.states.value["m2"])
+        rig.qwen.gate?.complete(Unit)
+        runCurrent()
+        assertTrue(rig.test.states.value["m2"] is TestTranscriptState.Done)
+
+        rig.test.setLanguageHintEnabled(true)
+        assertTrue(rig.test.languageHintEnabled.value)
+        assertEquals(true, rig.prefs.getBoolean(TestTranscription.LANGUAGE_HINT_KEY, false))
     }
 
     @Test
@@ -255,7 +307,7 @@ class TestTranscriptionTest {
         val rig = Rig(this)
         rig.qwen.gate = CompletableDeferred()
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         assertEquals(TestTranscriptState.Transcribing, rig.test.states.value["m1"])
         rig.test.cancel("m1")
@@ -271,15 +323,15 @@ class TestTranscriptionTest {
         val rig = Rig(this)
         rig.qwen.gate = CompletableDeferred()
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), null)
         runCurrent()
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         assertEquals(1, rig.decodes)
         rig.qwen.gate!!.complete(Unit)
         runCurrent()
         assertTrue(rig.test.states.value["m1"] is TestTranscriptState.Done)
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         assertEquals(2, rig.decodes)
     }
@@ -289,8 +341,8 @@ class TestTranscriptionTest {
         val rig = Rig(this)
         rig.qwen.gate = CompletableDeferred()
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run("a", ByteArray(10))
-        rig.test.run("b", ByteArray(10))
+        rig.test.run("a", ByteArray(10), null)
+        rig.test.run("b", ByteArray(10), null)
         runCurrent()
         rig.test.clear()
         runCurrent()
@@ -304,7 +356,7 @@ class TestTranscriptionTest {
     fun selectingOffReleasesTheTestEngineAndForgetsTheChoice() = runTest {
         val rig = Rig(this)
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run("a", ByteArray(10))
+        rig.test.run("a", ByteArray(10), null)
         runCurrent()
         assertEquals(TranscriptionModelId.Qwen3_0_6B, rig.test.selectedModel.value)
         rig.test.select(null)
@@ -313,7 +365,7 @@ class TestTranscriptionTest {
         assertFalse(rig.prefs.contains("transcription.test.model"))
         assertTrue(rig.test.states.value.isEmpty())
         assertEquals(1, rig.qwen.releases)
-        rig.test.run("b", ByteArray(10))
+        rig.test.run("b", ByteArray(10), null)
         runCurrent()
         assertTrue(rig.test.states.value.isEmpty())
     }
@@ -338,7 +390,7 @@ class TestTranscriptionTest {
         val rig = Rig(this)
         val noQwen = coordinatorOn(rig, this)
         noQwen.select(TranscriptionModelId.Qwen3_0_6B)
-        noQwen.run("m", ByteArray(1))
+        noQwen.run("m", ByteArray(1), null)
         runCurrent()
         assertEquals(TestTranscriptState.Failed("This test model is not downloaded."), noQwen.states.value["m"])
     }
@@ -351,7 +403,7 @@ class TestTranscriptionTest {
         rig.qwen.transcribeNanos = 2_000_000_000
         rig.decodeNanos = 7_000_000_000
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         val done = rig.test.states.value["m1"] as TestTranscriptState.Done
         assertEquals(2.0, done.result.decodeSeconds, 0.0001)
@@ -363,12 +415,12 @@ class TestTranscriptionTest {
         rig.qwen.prepareNanos = 5_000_000_000
         rig.qwen.transcribeNanos = 2_000_000_000
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run("a", ByteArray(10))
+        rig.test.run("a", ByteArray(10), null)
         runCurrent()
         assertEquals(1, rig.qwen.prepares)
         rig.slot.run(SlotOwner.Normal) { }
         assertEquals(1, rig.qwen.releases)
-        rig.test.run("a", ByteArray(10))
+        rig.test.run("a", ByteArray(10), null)
         assertEquals(TestTranscriptState.LoadingModel, rig.test.states.value["a"])
         runCurrent()
         assertEquals(2, rig.qwen.prepares)
@@ -380,11 +432,11 @@ class TestTranscriptionTest {
     fun aRunAfterLockLoadsAgainAndShowsLoading() = runTest {
         val rig = Rig(this)
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run("a", ByteArray(10))
+        rig.test.run("a", ByteArray(10), null)
         runCurrent()
         rig.test.onAppLocked()
         runCurrent()
-        rig.test.run("b", ByteArray(10))
+        rig.test.run("b", ByteArray(10), null)
         assertEquals(TestTranscriptState.LoadingModel, rig.test.states.value["b"])
         runCurrent()
         assertEquals(2, rig.qwen.prepares)
@@ -404,7 +456,7 @@ class TestTranscriptionTest {
             launch(start = CoroutineStart.UNDISPATCHED) { rig.slot.run(SlotOwner.Normal) { normalGate.await() } }
         }
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         assertEquals(TestTranscriptState.Transcribing, rig.test.states.value["m1"])
         assertFalse(rig.events.contains("sherpa-qwen3 transcribe"))
@@ -420,7 +472,7 @@ class TestTranscriptionTest {
         val rig = Rig(this)
         rig.qwen.prepareFailure = TranscriptionEngineError.Failed(TestTranscription.COULD_NOT_LOAD)
         rig.test.select(TranscriptionModelId.Qwen3_1_7B)
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         assertEquals(
             TestTranscriptState.Failed("The test model could not be loaded on this phone."),
@@ -428,7 +480,7 @@ class TestTranscriptionTest {
         )
         // Nothing was marked warm: the next run shows the load again.
         rig.qwen.prepareFailure = null
-        rig.test.run("m2", ByteArray(10))
+        rig.test.run("m2", ByteArray(10), null)
         assertEquals(TestTranscriptState.LoadingModel, rig.test.states.value["m2"])
         runCurrent()
     }
@@ -437,9 +489,9 @@ class TestTranscriptionTest {
     fun eachRunResetsThePeakMemoryBeforeItStarts() = runTest {
         val rig = Rig(this)
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run("a", ByteArray(10))
+        rig.test.run("a", ByteArray(10), null)
         runCurrent()
-        rig.test.run("b", ByteArray(10))
+        rig.test.run("b", ByteArray(10), null)
         runCurrent()
         assertEquals(2, rig.peakResets)
         assertTrue(rig.events.indexOf("reset peak") < rig.events.indexOf("decode"))
@@ -449,14 +501,14 @@ class TestTranscriptionTest {
     fun aThrowingTestEvictorDoesNotFailANormalRun() = runTest {
         val rig = Rig(this)
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run("a", ByteArray(10))
+        rig.test.run("a", ByteArray(10), null)
         runCurrent()
         rig.qwen.releaseFailure = IllegalStateException("native free failed")
         assertEquals(42, rig.slot.run(SlotOwner.Normal) { 42 })
         assertEquals(1, rig.qwen.releases)
         // The model may still be loaded, so the next run prepares again.
         rig.qwen.releaseFailure = null
-        rig.test.run("b", ByteArray(10))
+        rig.test.run("b", ByteArray(10), null)
         assertEquals(TestTranscriptState.LoadingModel, rig.test.states.value["b"])
         runCurrent()
     }
@@ -465,11 +517,11 @@ class TestTranscriptionTest {
     fun theLoadingStateShowsOnlyWhenTheModelIsNotYetPrepared() = runTest {
         val rig = Rig(this)
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run("a", ByteArray(10))
+        rig.test.run("a", ByteArray(10), null)
         assertEquals(TestTranscriptState.LoadingModel, rig.test.states.value["a"])
         runCurrent()
         rig.qwen.gate = CompletableDeferred()
-        rig.test.run("b", ByteArray(10))
+        rig.test.run("b", ByteArray(10), null)
         assertEquals(TestTranscriptState.Transcribing, rig.test.states.value["b"])
         rig.qwen.gate!!.complete(Unit)
         runCurrent()
@@ -480,7 +532,7 @@ class TestTranscriptionTest {
         rig.qwen.gate = gate
         rig.qwen.ignoreCancel = true
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run(id, ByteArray(10))
+        rig.test.run(id, ByteArray(10), null)
         runCurrent()
         assertEquals(TestTranscriptState.Transcribing, rig.test.states.value[id])
         return gate
@@ -525,7 +577,7 @@ class TestTranscriptionTest {
         rig.qwen.gate = second
         rig.qwen.ignoreCancel = false
         rig.qwen.text = "stale"
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         first.complete(Unit)
         runCurrent()
@@ -541,7 +593,7 @@ class TestTranscriptionTest {
         val rig = Rig(this)
         rig.qwen.failure = OutOfMemoryError("oom /data/x")
         rig.test.select(TranscriptionModelId.Qwen3_1_7B)
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         assertEquals(TestTranscriptState.Failed("The test model could not transcribe this note."), rig.test.states.value["m1"])
         assertEquals(1, rig.qwen.releases)
@@ -551,7 +603,7 @@ class TestTranscriptionTest {
     fun lockingTheAppClearsResultsAndFreesTheEngine() = runTest {
         val rig = Rig(this)
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run("a", ByteArray(10))
+        rig.test.run("a", ByteArray(10), null)
         runCurrent()
         assertTrue(rig.test.states.value["a"] is TestTranscriptState.Done)
         rig.test.onAppLocked()
@@ -565,7 +617,7 @@ class TestTranscriptionTest {
         val rig = Rig(this)
         rig.whisperInstalled = false
         rig.test.select(TranscriptionModelId.Base)
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         assertEquals(TestTranscriptState.Failed("This test model is not downloaded."), rig.test.states.value["m1"])
         assertEquals(0, rig.decodes)
@@ -576,7 +628,7 @@ class TestTranscriptionTest {
     fun theWhisperTestPathUsesItsOwnReadyMarkerOnly() = runTest {
         val rig = Rig(this)
         rig.test.select(TranscriptionModelId.Base)
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         assertEquals(setOf("transcription.test.model", "transcription.whispercpp-test.ready"), rig.prefs.all.keys)
     }
@@ -585,12 +637,12 @@ class TestTranscriptionTest {
     fun theNormalPathAndTheTestPathEvictEachOther() = runTest {
         val rig = Rig(this)
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run("a", ByteArray(10))
+        rig.test.run("a", ByteArray(10), null)
         runCurrent()
         rig.slot.run(SlotOwner.Normal) { }
         assertEquals(1, rig.qwen.releases)
         assertTrue(rig.normalEvictions.isEmpty())
-        rig.test.run("a", ByteArray(10))
+        rig.test.run("a", ByteArray(10), null)
         runCurrent()
         assertEquals(listOf("normal"), rig.normalEvictions)
     }
@@ -600,7 +652,7 @@ class TestTranscriptionTest {
         val gate = CompletableDeferred<Unit>()
         rig.qwen.prepareGate = gate
         rig.test.select(TranscriptionModelId.Qwen3_0_6B)
-        rig.test.run(id, ByteArray(10))
+        rig.test.run(id, ByteArray(10), null)
         runCurrent()
         assertEquals(TestTranscriptState.LoadingModel, rig.test.states.value[id])
         assertTrue(rig.events.contains("sherpa-qwen3 prepare qwen3-0.6b"))
@@ -644,7 +696,7 @@ class TestTranscriptionTest {
         rig.test.cancel("m1")
         // The new run ends at once, without touching the engine.
         rig.qwenInstalled = false
-        rig.test.run("m1", ByteArray(10))
+        rig.test.run("m1", ByteArray(10), null)
         runCurrent()
         val failed = TestTranscriptState.Failed("This test model is not downloaded.")
         assertEquals(failed, rig.test.states.value["m1"])
@@ -658,7 +710,7 @@ class TestTranscriptionTest {
     fun aFailureElsewhereDoesNotReleaseTheEngineUnderARunningDecode() = runTest {
         val rig = Rig(this)
         val gate = parkedRun(rig, "b")
-        rig.test.run("a", ByteArray(FAILING_AUDIO))
+        rig.test.run("a", ByteArray(FAILING_AUDIO), null)
         runCurrent()
         assertTrue(rig.test.states.value["a"] is TestTranscriptState.Failed)
         assertFalse(rig.events.contains("sherpa-qwen3 release"))

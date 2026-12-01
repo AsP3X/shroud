@@ -17,6 +17,7 @@ import de.corespace.shroud.core.transcription.QwenModelStore
 import de.corespace.shroud.core.transcription.TranscriptionBenchmark
 import de.corespace.shroud.core.transcription.TranscriptionLanguage
 import de.corespace.shroud.core.transcription.SlotOwner
+import de.corespace.shroud.core.transcription.TestLanguageHint
 import de.corespace.shroud.core.transcription.TranscriptionLanguageMemory
 import de.corespace.shroud.core.transcription.TranscriptionModelSlot
 import de.corespace.shroud.core.transcription.TranscriptionSession
@@ -36,6 +37,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 
 /**
  * On-device transcription (00-plan §1.7.13, P7). Owner: W2-WHISPER (native engine, model
@@ -203,6 +205,24 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
             override fun onLock() = coordinator.onAppLocked()
         })
         coordinator
+    }
+
+    /**
+     * Debug-only: the language a test run on a note in [conversationId] tells the test model
+     * ([TestLanguageHint.forRun]), or null to let it detect. Read from the same sources as the
+     * normal request: the pin, this chat's language history (read only; empty while locked) and
+     * the device's languages. Null with no test coordinator (a release build) or with the
+     * Developer switch off. Worked out here, by the caller's side, so the coordinator never holds
+     * the language history.
+     */
+    fun testLanguageHint(conversationId: UUID?): String? {
+        val test = testTranscription ?: return null
+        return TestLanguageHint.forRun(
+            enabled = test.languageHintEnabled.value,
+            pinned = language.pinnedLanguage(),
+            chatHistory = languageMemory.history(conversationId),
+            deviceLanguages = language.deviceLanguages(),
+        )
     }
 
     /** The P7 benchmark (speed and memory of each model on this device), for the instrumented test and diagnostics. */

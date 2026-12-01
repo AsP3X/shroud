@@ -90,6 +90,15 @@ internal class FakeConversationBackend(override val myUserId: UUID? = Conversati
         return audioById[message.id]
     }
 
+    /** The test-model language hint to hand out, and the chats it was asked for (kept out of [log]). */
+    var languageHint: String? = null
+    val languageHintAsked = ArrayList<UUID>()
+
+    override fun testLanguageHint(conversationId: UUID): String? {
+        languageHintAsked += conversationId
+        return languageHint
+    }
+
     fun setThread(peer: UUID, messages: List<ChatMessage>) {
         threads.value = threads.value + (peer to messages)
     }

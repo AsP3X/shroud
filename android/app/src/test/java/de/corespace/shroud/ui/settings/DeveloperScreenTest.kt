@@ -7,6 +7,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
 import de.corespace.shroud.ShroudApplication
+import de.corespace.shroud.core.transcription.TestLanguageHint
 import de.corespace.shroud.core.transcription.TranscriptionModelId
 import de.corespace.shroud.ui.LocalAppContainer
 import de.corespace.shroud.ui.components.ComposeHarness
@@ -19,6 +20,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.util.Locale
+import java.util.UUID
 
 /**
  * Settings › Developer on the real container (debug build, nothing downloaded): its rows and copy,
@@ -75,5 +78,31 @@ class DeveloperScreenTest {
         ui.row("Off").config[SemanticsActions.OnClick].action!!.invoke()
         ui.idle()
         assertNull(test.selectedModel.value)
+    }
+
+    @Test
+    fun theLanguageSwitchIsOnByDefaultAndOffMeansNoHint() {
+        val module = app.container.transcription
+        val test = module.testTranscription!!
+        val chat = UUID.randomUUID()
+        val ui = host()
+        val toggle = ui.nodes().first { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Tell the model the language") == true }
+        assertEquals("On", toggle.config.getOrNull(SemanticsProperties.StateDescription))
+        assertTrue(test.languageHintEnabled.value)
+
+        toggle.config[SemanticsActions.OnClick].action!!.invoke()
+        ui.idle()
+        assertEquals(false, test.languageHintEnabled.value)
+        assertNull("off: the model detects", module.testLanguageHint(chat))
+
+        // Back on through the row, and settled, so no change is left pending for a later test's compositions.
+        toggle.config[SemanticsActions.OnClick].action!!.invoke()
+        ui.idle()
+        assertTrue(test.languageHintEnabled.value)
+        assertEquals(
+            "on: the phone's language, with no pin and no chat history",
+            TestLanguageHint.pick(pinned = null, chatHistory = emptyMap(), deviceLanguages = listOf(Locale.getDefault().language)),
+            module.testLanguageHint(chat),
+        )
     }
 }

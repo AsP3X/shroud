@@ -58,7 +58,7 @@ class TestTranscription(
     private val decode: suspend (ByteArray) -> FloatArray,
     /** The cleaning the normal transcript gets. */
     private val clean: (String) -> String,
-    /** The global language pin, or null on Automatic. */
+    /** The global language pin, or null on Automatic. Read for a Whisper test model only; a Qwen run gets its language from [run]. */
     private val pinnedLanguage: () -> String?,
     /** The process's peak resident memory in bytes. */
     private val peakMemoryBytes: () -> Long,
@@ -79,6 +79,21 @@ class TestTranscription(
     val selectedModel: StateFlow<TranscriptionModelId?> = _selectedModel.asStateFlow()
 
     private val _states = MutableStateFlow<Map<String, TestTranscriptState>>(emptyMap())
+
+    private val _languageHintEnabled = MutableStateFlow(prefs.getBoolean(LANGUAGE_HINT_KEY, true))
+
+    /**
+     * Settings › Developer's "Tell the model the language" switch, kept in [prefs] under
+     * [LANGUAGE_HINT_KEY]; on when never set. The caller of [run] reads it and, when it is off,
+     * passes no hint at all, not even the pin: off means the model detects the language, full stop.
+     */
+    val languageHintEnabled: StateFlow<Boolean> = _languageHintEnabled.asStateFlow()
+
+    /** Sets [languageHintEnabled]. Runs in progress and finished results stay; the next run reads the new value. */
+    fun setLanguageHintEnabled(enabled: Boolean) {
+        _languageHintEnabled.value = enabled
+        if (!seal.isSealed) prefs.edit(commit = true) { putBoolean(LANGUAGE_HINT_KEY, enabled) }
+    }
 
     /** Per message id: where its test run stands. Memory only. */
     val states: StateFlow<Map<String, TestTranscriptState>> = _states.asStateFlow()
@@ -122,14 +137,20 @@ class TestTranscription(
     /**
      * Starts a test run of [audio] for [messageId]. Ignored with no model selected or while that
      * message already has a run in progress; a finished run (done or failed) starts again.
+     *
+     * [languageHint] is the ISO 639-1 code a Qwen3-ASR test model is told, or null to let it detect
+     * the language. The caller works it out (`TestLanguageHint.forRun`, from the pin, the chat's
+     * usual language and the phone's languages), so this coordinator never sees a language history.
+     * A Whisper test model ignores it and gets the global pin only, as before: forcing a language
+     * on Whisper would compare something other than its normal detection.
      */
-    fun run(messageId: String, audio: ByteArray) {
+    fun run(messageId: String, audio: ByteArray, languageHint: String?) {
         synchronized(lock) {
             val model = _selectedModel.value ?: return
             if (jobs[messageId]?.isActive == true) return
             val ready = warmModel == model
             _states.update { it + (messageId to if (ready) TestTranscriptState.Transcribing else TestTranscriptState.LoadingModel) }
-            val job = scope.launch(start = CoroutineStart.LAZY) { execute(messageId, model, audio) }
+            val job = scope.launch(start = CoroutineStart.LAZY) { execute(messageId, model, audio, languageHint) }
             jobs[messageId] = job
             job.invokeOnCompletion { synchronized(lock) { if (jobs[messageId] === job) jobs.remove(messageId) } }
             job.start()
@@ -217,7 +238,7 @@ class TestTranscription(
         }
     }
 
-    private suspend fun execute(messageId: String, model: TranscriptionModelId, audio: ByteArray) {
+    private suspend fun execute(messageId: String, model: TranscriptionModelId, audio: ByteArray, languageHint: String?) {
         val me = coroutineContext.job
         try {
             val engine = engineFor(model)
@@ -243,8 +264,12 @@ class TestTranscription(
             write(messageId, me, TestTranscriptState.Transcribing)
             // The engine's own transcribe only: not the slot or queue wait, nor a reload by the session.
             val span = DecodeSpan()
+            val language = when (model.family) {
+                TranscriptionModelFamily.Qwen3 -> languageHint
+                TranscriptionModelFamily.Whisper -> pinnedLanguage()
+            }
             val output = withContext(span) {
-                live.transcribe(pcm, TranscriptionRequest.voiceNote(language = pinnedLanguage()))
+                live.transcribe(pcm, TranscriptionRequest.voiceNote(language = language))
             }
             val seconds = (span.nanos ?: error("untimed engine")) / NANOS_PER_SECOND
             val text = clean(output.text)
@@ -318,6 +343,7 @@ class TestTranscription(
             if (model.family == TranscriptionModelFamily.Whisper) "Whisper ${model.displayName}" else model.displayName
 
         const val MODEL_KEY = "transcription.test.model"
+        const val LANGUAGE_HINT_KEY = "transcription.test.languageHint"
         const val NO_SPEECH = "No speech found"
         const val NOT_DOWNLOADED = "This test model is not downloaded."
         const val GENERIC_FAILURE = "The test model could not transcribe this note."

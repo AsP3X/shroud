@@ -129,6 +129,9 @@ interface ConversationBackend {
     /** [message]'s decrypted audio, as tap-to-transcribe reads it (memory only); null when it is not on this phone. */
     suspend fun voiceAudio(message: ChatMessage): ByteArray? = null
 
+    /** Debug builds: the language a test run on a note in [conversationId] tells the test model, or null to let it detect. */
+    fun testLanguageHint(conversationId: UUID): String? = null
+
     companion object {
         /**
          * The real backend over the process's engines. [activityContext] is the hosting activity:
@@ -206,6 +209,8 @@ private class ContainerConversationBackend(
     override val testTranscription: TestTranscription? get() = container.transcription.testTranscription
 
     override suspend fun voiceAudio(message: ChatMessage): ByteArray? = messaging.mediaBytes(message.id)
+
+    override fun testLanguageHint(conversationId: UUID): String? = container.transcription.testLanguageHint(conversationId)
 }
 
 /**
@@ -672,14 +677,15 @@ class ConversationViewModel(
     /**
      * "Transcribe with test model" (debug builds): hands the note's decrypted audio to the test
      * coordinator, whose result shows in the bubble's test panel. Nothing here shares, stores or
-     * annotates: the audio goes to [TestTranscription.run] and the text stays in its memory.
+     * annotates: the audio goes to [TestTranscription.run] and the text stays in its memory. The
+     * language hint is read for the note's chat as the run starts ([ConversationBackend.testLanguageHint]).
      */
     private fun transcribeWithTestModel(message: ChatMessage) {
         val test = backend.testTranscription ?: return
         if (!BuildConfig.DEBUG || !MessageActions.offersTestTranscription(message, test.selectedModel.value)) return
         scope.launch {
             val audio = backend.voiceAudio(message)
-            if (audio == null) failFeedback(TEST_AUDIO_MISSING) else test.run(message.id.toString(), audio)
+            if (audio == null) failFeedback(TEST_AUDIO_MISSING) else test.run(message.id.toString(), audio, backend.testLanguageHint(message.peerUserId))
         }
     }
 
