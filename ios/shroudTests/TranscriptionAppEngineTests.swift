@@ -83,7 +83,11 @@ struct TranscriptionMemoryReliefTests {
     func aMemoryWarningBackgroundAndLockEachFreeTheModel() async {
         let center = NotificationCenter()
         let releases = Counter()
-        let relief = TranscriptionMemoryRelief(center: center) { releases.add() }
+        let relief = TranscriptionMemoryRelief(
+            center: center,
+            onMemoryWarning: { releases.add() },
+            onLockOrBackground: { releases.add() }
+        )
         relief.start()
         relief.start() // A second start registers nothing more.
         #expect(relief.observerCount == 2)
@@ -121,17 +125,23 @@ struct TranscriptionMemoryReliefTests {
         #expect(await engine.events.filter { $0 == "prepare" }.count == 2)
     }
 
-    /// A release never cancels a prepare in flight (a download of the app's model, say).
+    /// A memory warning during a prepare of the real engine: the unload waits at the engine's gate
+    /// behind the prepare (which is mid-load, parked in the store) and does not cancel it.
     @Test(.timeLimit(.minutes(1)))
-    func releasingMemoryCancelsNoPrepare() async throws {
-        let engine = GatedEngine(gatePrepare: true)
+    func releasingMemoryWaitsForAPrepareInFlightAndCancelsNothing() async {
+        let files = ParkedStore()
+        let engine = SherpaQwenEngine(store: files)
         let session = TranscriptionSession(engine: engine, modelKey: "transcription.test-\(UUID().uuidString)")
-        let prepare = Task { try await session.prepare(model: .qwen3_0_6b) }
-        await engine.waitUntilPreparing()
-        await session.releaseMemory()
-        await engine.finishPrepare()
-        try await prepare.value
-        #expect(await engine.prepareWasCancelled == false)
+        let prepare = Task { try? await session.prepare(model: .qwen3_0_6b) }
+        await files.waitUntilParked()
+        let release = Task { await session.releaseMemory() }
+        while await engine.waiterCount < 1 { await Task.yield() }
+        #expect(await files.answered == false, "the unload waits behind the prepare")
+        await files.answer(installed: false)
+        await prepare.value
+        await release.value
+        #expect(await files.sawCancellation == false)
+        #expect(await engine.isLoaded == false)
     }
 }
 
@@ -183,25 +193,43 @@ struct ModelLoadFailureSentenceTests {
     }
 }
 
-/// Prepares at once (or when the test lets it), and decodes until the test lets it finish.
+/// A store whose first `isInstalled` (the prepare's) suspends until the test answers it, and
+/// records whether the asking task was cancelled meanwhile.
+private actor ParkedStore: QwenModelFiles {
+    private var parked: CheckedContinuation<Bool, Never>?
+    private(set) var answered = false
+    private(set) var sawCancellation = false
+
+    func isInstalled(_: TranscriptionModelID) async -> Bool {
+        guard !answered else { return false }
+        let installed = await withCheckedContinuation { parked = $0 }
+        sawCancellation = Task.isCancelled
+        return installed
+    }
+
+    func directory(for _: TranscriptionModelID) -> URL { URL(fileURLWithPath: "/nonexistent/qwen") }
+    func vadFile() -> URL { URL(fileURLWithPath: "/nonexistent/qwen/vad.onnx") }
+    func install(_: TranscriptionModelID, progress _: (@Sendable (Double) -> Void)?) async throws {}
+
+    func waitUntilParked() async {
+        while parked == nil { await Task.yield() }
+    }
+
+    func answer(installed: Bool) {
+        answered = true
+        parked?.resume(returning: installed)
+        parked = nil
+    }
+}
+
+/// Prepares at once, and decodes until the test lets it finish.
 private actor GatedEngine: TranscriptionEngine {
     nonisolated let id = "gated-\(UUID().uuidString)"
-    private let gatePrepare: Bool
     private(set) var events: [String] = []
-    private(set) var prepareWasCancelled = false
     private var decodeGate: CheckedContinuation<Void, Never>?
-    private var prepareGate: CheckedContinuation<Void, Never>?
-
-    init(gatePrepare: Bool = false) {
-        self.gatePrepare = gatePrepare
-    }
 
     func prepare(model _: TranscriptionModelID, progress _: (@Sendable (Double) -> Void)?) async throws {
         events.append("prepare")
-        if gatePrepare {
-            await withCheckedContinuation { prepareGate = $0 }
-            prepareWasCancelled = Task.isCancelled
-        }
     }
 
     func transcribe(fileURL _: URL, request _: TranscriptionRequest) async throws -> TranscriptionOutput {
@@ -225,18 +253,9 @@ private actor GatedEngine: TranscriptionEngine {
         while decodeGate == nil { await Task.yield() }
     }
 
-    func waitUntilPreparing() async {
-        while prepareGate == nil { await Task.yield() }
-    }
-
     func finishDecode() {
         decodeGate?.resume()
         decodeGate = nil
-    }
-
-    func finishPrepare() {
-        prepareGate?.resume()
-        prepareGate = nil
     }
 }
 

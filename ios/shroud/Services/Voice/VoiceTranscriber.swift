@@ -112,8 +112,12 @@ enum VoiceTranscriber {
             tracking: tracking,
             userAsked: false,
             session: .shared
-        ) { request in
-            let output = try await TranscriptionSession.shared.transcribe(fileURL: fileURL, request: request)
+        ) { request, generation in
+            let output = try await TranscriptionSession.shared.transcribe(
+                fileURL: fileURL,
+                request: request,
+                generation: generation
+            )
             return (output, audioDuration(of: fileURL))
         }
     }
@@ -141,7 +145,7 @@ enum VoiceTranscriber {
             tracking: tracking,
             userAsked: userAsked,
             session: session
-        ) { request in
+        ) { request, generation in
             // Human: Decoding a long note takes a moment; keep it off the main actor.
             let pcm = try await Task.detached(priority: .userInitiated) {
                 try InMemoryAudioDecoder.decode(audioData)
@@ -149,7 +153,8 @@ enum VoiceTranscriber {
             let output = try await session.transcribe(
                 samples: pcm.samples,
                 sampleRate: pcm.sampleRate,
-                request: request
+                request: request,
+                generation: generation
             )
             return (output, pcm.seconds)
         }
@@ -167,10 +172,12 @@ enum VoiceTranscriber {
         tracking: UUID?,
         userAsked: Bool,
         session: TranscriptionSession,
-        decode: (TranscriptionRequest) async throws -> (output: TranscriptionOutput, seconds: Double)
+        decode: (TranscriptionRequest, Int) async throws -> (output: TranscriptionOutput, seconds: Double)
     ) async throws -> String {
         TranscriptionModelInstall.shared.begin(messageID: tracking)
         defer { Task { @MainActor in TranscriptionModelInstall.shared.finish() } }
+        // Taken before the download, so a note whose download ends behind the lock loads nothing.
+        let generation = await session.generation
 
         do {
             try await session.download { fraction in
@@ -184,6 +191,8 @@ enum VoiceTranscriber {
             }
         } catch let error as TranscriptionEngineError {
             throw map(error)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw TranscribeError.modelUnavailable
         }
@@ -196,9 +205,12 @@ enum VoiceTranscriber {
                 contextualStrings: contextualStrings,
                 conversationID: conversationID,
                 userAsked: userAsked
-            ))
+            ), generation)
         } catch let error as TranscriptionEngineError {
             throw map(error)
+        } catch is CancellationError {
+            // Lock or background: no sentence; the caller folds the bubble back.
+            throw CancellationError()
         } catch {
             throw TranscribeError.failed(error.localizedDescription)
         }
@@ -244,6 +256,13 @@ enum VoiceTranscriber {
         } catch {
             return false
         }
+    }
+
+    /// The sentence the chat shows for a failed transcription, or nil when there is nothing to say:
+    /// a run cancelled by the lock or the background ends silently, and the bubble folds back to
+    /// "can be transcribed".
+    static func userMessage(for error: any Error) -> String? {
+        error is CancellationError ? nil : error.localizedDescription
     }
 
     static func availableLocales() async -> [Locale] {

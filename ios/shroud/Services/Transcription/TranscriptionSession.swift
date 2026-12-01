@@ -41,6 +41,17 @@ actor TranscriptionSession {
     private var downloading: (model: TranscriptionModelID, task: Task<Void, Error>)?
     /// Completes when the most recently queued transcription has finished.
     private var queueTail: Task<Void, Never>?
+    /// Bumped by `cancelTranscriptionsAndFreeModel` (lock, background). A transcription keeps the
+    /// value it started under; work under an older value is cancelled before it loads or decodes.
+    private(set) var generation = 0
+    /// Every `oneAtATime` job not yet finished, by number, with whether lock cancels it (a
+    /// transcription) or not (an unload).
+    private var jobs: [Int: (cancellable: Bool, cancel: @Sendable () -> Void)] = [:]
+    private var nextJobNumber = 0
+    /// Transcriptions between entry and return. For tests that must know one has queued.
+    private(set) var transcriptionsInFlight = 0
+    /// `oneAtATime` jobs queued or running. For tests that must know an unload has queued.
+    var pendingJobCount: Int { jobs.count }
 
 #if DEBUG
     /// Which side of the model slot this session is, and the slot it takes turns in. The debug test
@@ -105,17 +116,39 @@ actor TranscriptionSession {
         await engine.unload()
     }
 
-    // Human: The app's answer to a memory warning, the app locking and the app going to the
-    // background (`TranscriptionMemoryRelief`). The loaded model (1.5–1.9 GB for Qwen3-ASR 0.6B) is
-    // freed, but never under a running transcription: the unload is queued behind every
-    // transcription already queued (`oneAtATime`), and the engine's own gate orders it after a load
-    // or decode in flight. Unlike `unload` it cancels no prepare, so a download or a note being
-    // transcribed carries on; the model a prepare in flight loads is freed once it is done, and the
-    // engine loads it again for the next note (`SherpaQwenEngine.transcribe` reloads after `unload`).
+    // Human: The app's answer to a memory warning (`TranscriptionMemoryRelief`); lock and
+    // background use `cancelTranscriptionsAndFreeModel`. The loaded model (1.5–1.9 GB for Qwen3-ASR
+    // 0.6B) is freed, but never under a running transcription: the person asked for it, so it
+    // completes. The unload is queued behind every transcription already queued (`oneAtATime`), and
+    // the engine's own gate orders it after a load or decode in flight. It cancels nothing. A
+    // transcription queued after the unload loads the model again: acceptable, as those notes were
+    // asked for, and the next lock or background frees it again.
     // Agent: QUEUES engine.unload behind queueTail; SETS loaded = nil afterwards; touches no slot.
     func releaseMemory() async {
         let engine = self.engine
-        _ = try? await oneAtATime { await engine.unload() }
+        _ = try? await oneAtATime(generation: nil) { await engine.unload() }
+        loaded = nil
+    }
+
+    // Human: The app's answer to the chats locking and the app going to the background
+    // (`TranscriptionMemoryRelief`): no decrypted audio or partial transcript should stay in memory
+    // behind the lock, no model should load there, and a suspended app should not hold 1.5–1.9 GB.
+    // It bumps `generation`, so every transcription that started before stops with
+    // `CancellationError` before it loads or decodes; cancels the transcription jobs running or
+    // queued and the prepare (load) in flight; then queues the unload behind them. Timing: a decode
+    // in flight stops at its next cancellation check, about once per second of audio in the VAD
+    // pass and between pieces of up to 20 s; the native call already running (one load, or one
+    // piece's decode) cannot be interrupted and finishes first, its stream freed and the VAD reset
+    // as always. A model download (`download`) is not cancelled and loads nothing when it ends.
+    // Agent: BUMPS generation; CANCELS jobs with cancellable == true and preparing.task; QUEUES
+    // engine.unload via oneAtATime(generation: nil); SETS loaded = nil; leaves `downloading` alone.
+    func cancelTranscriptionsAndFreeModel() async {
+        generation += 1
+        for job in jobs.values where job.cancellable { job.cancel() }
+        preparing?.task.cancel()
+        preparing = nil
+        let engine = self.engine
+        _ = try? await oneAtATime(generation: nil) { await engine.unload() }
         loaded = nil
     }
 
@@ -177,6 +210,7 @@ actor TranscriptionSession {
         progress: (@Sendable (Double) -> Void)?
     ) async throws {
         let target = model ?? selectedModel
+        let started = generation
         if loaded == target { return }
         if let preparing, preparing.model == target {
             try await preparing.task.value
@@ -192,36 +226,64 @@ actor TranscriptionSession {
             throw error
         }
         if preparing?.model == target { preparing = nil }
-        // `use(_:)` may have swapped the backend while we were downloading.
+        // `use(_:)` may have swapped the backend while we were downloading; a lock meanwhile has
+        // queued an unload, so the model must not count as loaded.
         guard self.engine.id == engine.id else { return }
-        loaded = target
         defaults.set(target.rawValue, forKey: readyKey)
+        guard started == generation else { return }
+        loaded = target
     }
 
-    func transcribe(fileURL: URL, request: TranscriptionRequest) async throws -> TranscriptionOutput {
-        if request.userAsked { await engine.allowLoadRetry() }
-        return try await inSlot { session in
-            try await session.prepareUnslotted(model: nil, progress: nil)
-            let engine = session.engine
-            return try await session.oneAtATime {
-                try await engine.transcribe(fileURL: fileURL, request: request)
-            }
+    func transcribe(
+        fileURL: URL,
+        request: TranscriptionRequest,
+        generation: Int? = nil
+    ) async throws -> TranscriptionOutput {
+        try await guarded(request, generation: generation) { engine in
+            try await engine.transcribe(fileURL: fileURL, request: request)
         }
     }
 
     func transcribe(
         samples: [Float],
         sampleRate: Double,
-        request: TranscriptionRequest
+        request: TranscriptionRequest,
+        generation: Int? = nil
     ) async throws -> TranscriptionOutput {
+        try await guarded(request, generation: generation) { engine in
+            try await engine.transcribe(samples: samples, sampleRate: sampleRate, request: request)
+        }
+    }
+
+    // Human: One transcription: prepare (load) inside the slot, then decode in turn. `generation`
+    // is the value the caller started under (VoiceTranscriber reads it before its download), else
+    // the current one. It is checked on entry, before the load and before the decode starts, so
+    // work that a lock or background overtook throws `CancellationError` without loading or
+    // decoding. A run the person asked for first lets the engine retry a load that ended the app.
+    // Agent: CALLS engine.allowLoadRetry when request.userAsked; prepareUnslotted; oneAtATime with
+    // the ticket; COUNTS transcriptionsInFlight.
+    private func guarded(
+        _ request: TranscriptionRequest,
+        generation started: Int?,
+        _ decode: @escaping @Sendable (any TranscriptionEngine) async throws -> TranscriptionOutput
+    ) async throws -> TranscriptionOutput {
+        let ticket = started ?? generation
+        transcriptionsInFlight += 1
+        defer { transcriptionsInFlight -= 1 }
+        try ensureCurrent(ticket)
         if request.userAsked { await engine.allowLoadRetry() }
         return try await inSlot { session in
+            try session.ensureCurrent(ticket)
             try await session.prepareUnslotted(model: nil, progress: nil)
+            try session.ensureCurrent(ticket)
             let engine = session.engine
-            return try await session.oneAtATime {
-                try await engine.transcribe(samples: samples, sampleRate: sampleRate, request: request)
-            }
+            return try await session.oneAtATime(generation: ticket) { try await decode(engine) }
         }
+    }
+
+    /// Throws `CancellationError` when a lock or background came after `ticket` was taken.
+    private func ensureCurrent(_ ticket: Int) throws {
+        if ticket != generation { throw CancellationError() }
     }
 
     func detectLanguage(fileURL: URL) async -> String? {
@@ -257,18 +319,31 @@ actor TranscriptionSession {
 #endif
     }
 
-    /// Runs `work` after every transcription queued before it. An engine keeps the whole model in
-    /// memory and one instance must not decode two notes at once.
+    // Human: Runs `work` after every job queued before it. An engine keeps the whole model in
+    // memory and one instance must not decode two notes at once. A transcription passes the
+    // generation it started under: its job is kept (`jobs`) so a lock can cancel it, and when its
+    // turn comes under a newer generation it throws `CancellationError` without running. An unload
+    // passes nil and is never cancelled.
+    // Agent: QUEUES behind queueTail; RECORDS the job in `jobs` until it ends; job runs on this actor
+    // until `work`.
     private func oneAtATime<T: Sendable>(
+        generation ticket: Int?,
         _ work: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         let previous = queueTail
+        let number = nextJobNumber
+        nextJobNumber += 1
         let job = Task {
             await previous?.value
             try Task.checkCancellation()
+            if let ticket { try self.ensureCurrent(ticket) }
             return try await work()
         }
-        queueTail = Task { _ = try? await job.value }
+        jobs[number] = (ticket != nil, { job.cancel() })
+        queueTail = Task {
+            _ = try? await job.value
+            self.jobs[number] = nil
+        }
         return try await withTaskCancellationHandler {
             try await job.value
         } onCancel: {

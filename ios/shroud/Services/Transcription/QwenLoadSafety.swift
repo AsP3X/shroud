@@ -54,9 +54,11 @@ nonisolated enum QwenMemoryCheck {
 /// per process for the app's one engine) and refuses every load with "could not be loaded", until
 /// the person taps Transcribe on a voice note (`allowRetry`): that clears the flag and tries once
 /// more. Automatic transcription of sent notes never clears it. A refusal clears nothing.
-/// Agent: READS/WRITES one Bool in `defaults` under `key`; state is behind a Mutex, so the type is
-/// Sendable; logs nothing; THROWS TranscriptionEngineError.modelLoadFailed when refusing.
-nonisolated final class QwenLoadGuard: Sendable {
+/// Agent: READS/WRITES one Bool in `defaults` under `key`; logs nothing; THROWS
+/// TranscriptionEngineError.modelLoadFailed when refusing. `@unchecked Sendable` is true because
+/// the only mutable state (`refusing`) is behind a Mutex, `key` is immutable, and `UserDefaults` is
+/// documented as thread-safe (its type is just not annotated Sendable in this SDK).
+nonisolated final class QwenLoadGuard: @unchecked Sendable {
     /// The app engine's flag key.
     static let appKey = "transcription.qwen.loadInFlight"
 

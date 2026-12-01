@@ -1746,8 +1746,11 @@ struct ConversationView: View {
                         }
                         return transcript
                     } catch {
-                        toast = .failure(error.localizedDescription)
-                        Haptics.notification(.error)
+                        // Cancelled by the lock or the background: no toast; nil folds the bubble back.
+                        if let message = VoiceTranscriber.userMessage(for: error) {
+                            toast = .failure(message)
+                            Haptics.notification(.error)
+                        }
                         return nil
                     }
                 },

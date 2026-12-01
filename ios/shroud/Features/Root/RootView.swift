@@ -312,7 +312,8 @@ struct RootView: View {
         .onChange(of: router.isUnlocked) { _, unlocked in
             notifications.isUnlocked = unlocked
             if !unlocked { notifications.dismissBanner() }
-            // Nothing transcribes behind the lock: free the voice-note model (after any note in flight).
+            // Lock cancels voice-note transcriptions (a decode in flight stops within about a second
+            // of audio or at the next piece) and frees the model; a model download carries on.
             if !unlocked { TranscriptionMemoryRelief.shared.appLocked() }
 #if DEBUG
             // Decrypted test transcripts must not stay in memory behind the lock; frees the test model too.
