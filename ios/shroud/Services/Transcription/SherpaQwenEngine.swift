@@ -18,11 +18,14 @@ extension QwenModelStore: QwenModelFiles {}
 /// The whole file is `#if DEBUG`, so a Release build has neither this type nor a reference to the
 /// library. Behaves like Android's `SherpaQwenEngine` so results compare across the two phones.
 ///
-/// Qwen3-ASR takes a bounded input (`maxTotalLen` 512 tokens for prompt, audio and text), so a note
-/// is cut by sherpa-onnx's Silero VAD into speech segments of at most `maxSegmentSeconds`, each is
-/// decoded on its own stream and the texts are joined (`QwenTranscriptJoin`). A pinned language
-/// Qwen3-ASR knows goes in as the per-stream `language` option (`QwenLanguage`); otherwise the model
-/// detects per segment. sherpa-onnx does not report the detected language.
+/// Qwen3-ASR takes a bounded input (`maxTotalLen` 512 tokens for prompt, audio and text). sherpa-onnx's
+/// Silero VAD finds the speech in a note; neighbouring speech segments are packed into stretches of
+/// at most `maxSegmentSeconds` (`QwenSegments.pack`), each stretch is cut from the note's 16 kHz audio
+/// with the pauses in it and decoded on its own stream, so the model hears whole passages rather than
+/// single sentences (measured: single sentences decode worse). Each text is cleaned of a prompt header
+/// the model can leak (`QwenOutput`) and the texts are joined (`QwenTranscriptJoin`). A pinned
+/// language Qwen3-ASR knows goes in as the per-stream `language` option (`QwenLanguage`); otherwise
+/// the model detects per stretch. sherpa-onnx does not report the detected language.
 ///
 /// `prepare` never downloads: the files come from `QwenModelStore.install`. Audio and text stay in
 /// memory and are never logged or written to disk.
@@ -38,12 +41,15 @@ extension QwenModelStore: QwenModelFiles {}
 actor SherpaQwenEngine: TranscriptionEngine {
     static let engineID = "sherpa-qwen3"
 
-    /// Longest speech segment decoded at once (Silero `maxSpeechDuration`). Measured on the Mac:
-    /// complete text up to 26 s; 20 s leaves room. Same as Android's `MAX_SEGMENT_SECONDS`.
+    /// Longest stretch of audio decoded at once: the cap `QwenSegments.pack` packs speech up to, and
+    /// Silero's `maxSpeechDuration`. Measured on the Mac: complete text up to 26 s; 20 s (260 audio
+    /// tokens of the 512) leaves room. Same as Android's `MAX_SEGMENT_SECONDS`.
     nonisolated static let maxSegmentSeconds: Float = 20
 
-    /// Silence that ends a speech segment. A first guess, to be tuned on a device: the library's
-    /// 0.25 s splits speech too often. Same as Android's `MIN_SILENCE_SECONDS`.
+    /// Silence that ends a VAD speech segment. The VAD only finds speech; it no longer decides what
+    /// is decoded together, since neighbouring segments are packed into stretches of up to
+    /// `maxSegmentSeconds` with their pauses. The library's 0.25 s splits speech too often. Same as
+    /// Android's `MIN_SILENCE_SECONDS`.
     nonisolated static let minSilenceSeconds: Float = 0.5
 
     /// Shortest speech kept as a segment. Mirrors Android, which takes the Kotlin default 0.25 s;
@@ -152,10 +158,10 @@ actor SherpaQwenEngine: TranscriptionEngine {
         throw TranscriptionEngineError.unavailable
     }
 
-    /// Resamples to 16 kHz, segments with the VAD and decodes each segment. No speech at all gives
-    /// an empty text, not an error. Loads the last prepared model again after `unload`;
-    /// `.modelUnavailable` when nothing was ever prepared. A cancelled caller stops before the next
-    /// segment; the VAD state is cleared either way.
+    /// Resamples to 16 kHz, finds the speech with the VAD and decodes it in packed stretches. No
+    /// speech at all gives an empty text, not an error. Loads the last prepared model again after
+    /// `unload`; `.modelUnavailable` when nothing was ever prepared. A cancelled caller stops before
+    /// the next piece; the VAD state is cleared either way.
     func transcribe(
         samples: [Float],
         sampleRate: Double,
@@ -211,13 +217,36 @@ actor SherpaQwenEngine: TranscriptionEngine {
         )
     }
 
-    // Human: Feeds the VAD a second at a time and decodes each finished segment at once, yielding and
-    // checking for cancellation between segments. The VAD is reset before and after, so nothing of
-    // this note outlives the call.
-    // Agent: CALLS native.acceptWaveform/flush/front/pop/reset, native.decode per segment; RETURNS texts in order.
+    // Human: Finds the speech in `pcm`, packs neighbouring speech into stretches of at most
+    // `maxSegmentSeconds` and decodes each stretch, cut from `pcm` with its pauses, as one piece, so the
+    // model hears sentences in context. A stretch still over the cap (one long VAD segment) is cut into
+    // equal pieces. Yields and checks for cancellation between pieces.
+    // Agent: CALLS findSpeech, QwenSegments.pack/split, native.decode per piece, QwenOutput.text on
+    // each result; `pcm` is the resampled 16 kHz buffer the VAD saw, so its ranges index it; RETURNS
+    // texts in order.
     private func segmentAndDecode(_ live: Loaded, pcm: [Float], language: String?) async throws -> [String] {
-        var parts: [String] = []
         let native = live.native
+        var parts: [String] = []
+        for stretch in QwenSegments.pack(try findSpeech(native, pcm: pcm), maxSamples: Self.maxSegmentSamples) {
+            for piece in QwenSegments.split(length: stretch.count, maxSamples: Self.maxSegmentSamples) {
+                try Task.checkCancellation()
+                let samples = Array(pcm[(stretch.lowerBound + piece.lowerBound) ..< (stretch.lowerBound + piece.upperBound)])
+                let raw = try native.decode(samples, sampleRate: Self.sampleRate, language: language)
+                parts.append(QwenOutput.text(from: raw))
+                await Task.yield()
+            }
+        }
+        return parts
+    }
+
+    // Human: Feeds the VAD a second at a time and collects every speech segment it finds as a range of
+    // sample indices into `pcm`. The VAD only finds speech; what is decoded together is
+    // `QwenSegments.pack`'s choice. The VAD is reset before and after, so nothing of this note
+    // outlives the call.
+    // Agent: CALLS native.acceptWaveform/flush/frontSegment/pop/reset; RETURNS ordered ranges clamped
+    // to 0..<pcm.count; THROWS CancellationError between seconds.
+    private func findSpeech(_ native: Native, pcm: [Float]) throws -> [Range<Int>] {
+        var speech: [Range<Int>] = []
         native.resetVad()
         defer { native.resetVad() }
         var offset = 0
@@ -226,27 +255,24 @@ actor SherpaQwenEngine: TranscriptionEngine {
             let end = min(offset + Self.feedSamples, pcm.count)
             native.acceptWaveform(Array(pcm[offset ..< end]))
             offset = end
-            try await drain(native, language: language, into: &parts)
+            try collect(native, count: pcm.count, into: &speech)
         }
         native.flushVad()
-        try await drain(native, language: language, into: &parts)
-        return parts
+        try collect(native, count: pcm.count, into: &speech)
+        return speech
     }
 
-    /// Decodes and pops every segment the VAD has finished.
-    private func drain(_ native: Native, language: String?, into parts: inout [String]) async throws {
+    // Human: A segment's `start` is its first sample counted from the first sample fed since the last
+    // reset (checked against sherpa-onnx 2.0.3: the segment's samples equal the fed audio at that
+    // index). Clamped to the buffer anyway; an empty range is dropped.
+    // Agent: CALLS native.frontSegment/popSegment until the VAD is empty; APPENDS start ..< start + n.
+    private func collect(_ native: Native, count: Int, into speech: inout [Range<Int>]) throws {
         while !native.vadIsEmpty() {
-            try Task.checkCancellation()
             let segment = try native.frontSegment()
             native.popSegment()
-            // The VAD cuts long speech near maxSpeechDuration but does not promise it; equal pieces
-            // keep every decode inside Qwen3-ASR's token budget and leave no tiny tail.
-            for piece in QwenSegments.split(length: segment.count, maxSamples: Self.maxSegmentSamples) {
-                try Task.checkCancellation()
-                let samples = piece.count == segment.count ? segment : Array(segment[piece])
-                parts.append(try native.decode(samples, sampleRate: Self.sampleRate, language: language))
-                await Task.yield()
-            }
+            let start = min(max(segment.start, 0), count)
+            let end = min(max(segment.start + segment.count, start), count)
+            if end > start { speech.append(start ..< end) }
         }
     }
 
@@ -401,12 +427,14 @@ actor SherpaQwenEngine: TranscriptionEngine {
             SherpaOnnxVoiceActivityDetectorEmpty(vad) == 1
         }
 
-        /// The oldest finished speech segment's samples; the segment is freed before this returns.
-        func frontSegment() throws -> [Float] {
+        /// Where the oldest finished speech segment lies in the fed samples: its `start` index and its
+        /// sample count `n`. Its samples are not copied; the segment is freed before this returns.
+        func frontSegment() throws -> (start: Int, count: Int) {
             guard let pointer = SherpaOnnxVoiceActivityDetectorFront(vad) else {
                 throw TranscriptionEngineError.failed(SherpaQwenEngine.failedMessage)
             }
-            return SherpaOnnxSpeechSegmentWrapper(p: pointer).samples
+            let segment = SherpaOnnxSpeechSegmentWrapper(p: pointer)
+            return (segment.start, segment.n)
         }
 
         func popSegment() {
@@ -421,7 +449,7 @@ actor SherpaQwenEngine: TranscriptionEngine {
             SherpaOnnxVoiceActivityDetectorFlush(vad)
         }
 
-        /// One segment on its own stream; the stream is freed when this returns.
+        /// One piece of audio on its own stream; the stream is freed when this returns.
         func decode(_ samples: [Float], sampleRate: Int, language: String?) throws -> String {
             guard let pointer = SherpaOnnxCreateOfflineStream(recognizer) else {
                 throw TranscriptionEngineError.failed(SherpaQwenEngine.failedMessage)
