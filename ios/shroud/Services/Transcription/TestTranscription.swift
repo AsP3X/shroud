@@ -492,6 +492,9 @@ final class TestTranscription {
         case .modelLoadFailed:
             // The normal sentence names "the speech model"; the panel says it is the test model.
             couldNotLoad
+        case .insufficientSpace:
+            // The test engine never downloads, but the sentence is the same if it ever arrives.
+            error.errorDescription ?? genericFailure
         case let .failed(text):
             // Only the Qwen engine's own constant is safe; any other text may carry a path or content.
             text == SherpaQwenEngine.failedMessage ? text : genericFailure

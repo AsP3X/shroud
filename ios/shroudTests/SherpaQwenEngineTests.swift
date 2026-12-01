@@ -250,6 +250,64 @@ struct SherpaQwenEngineTests {
         #expect(await screen.sets == [true, false])
     }
 
+    /// Running out of space is not a connection problem: the store's own refusal, Foundation's
+    /// out-of-space write error and ENOSPC each give the space sentence, and nothing is loaded.
+    @Test(.timeLimit(.minutes(1)))
+    func aFullDiskSaysThereIsNotEnoughSpace() async {
+        let failures: [any Error & Sendable] = [
+            PinnedDownloadError.insufficientSpace(needed: 756_000_000),
+            CocoaError(.fileWriteOutOfSpace),
+            POSIXError(.ENOSPC),
+        ]
+        for failure in failures {
+            let files = StubFiles()
+            let screen = await FakeScreen.make()
+            let engine = SherpaQwenEngine(store: files, downloadsMissingModel: true, screenAwake: await screen.awake)
+            await files.onInstall { _ in throw failure }
+            do {
+                try await engine.download(model: .qwen3_0_6b, progress: nil)
+                Issue.record("expected a failure for \(failure)")
+            } catch {
+                #expect(error as? TranscriptionEngineError == .insufficientSpace, "\(failure)")
+                #expect(error.localizedDescription == "Not enough free space for the speech model. It needs about 1 GB.")
+            }
+            #expect(await files.directoryCalls == 0)
+        }
+    }
+
+    /// A network failure and a checksum mismatch still ask to check the connection.
+    @Test(.timeLimit(.minutes(1)))
+    func networkAndChecksumFailuresStillBlameTheConnection() async {
+        let failures: [any Error & Sendable] = [
+            URLError(.notConnectedToInternet),
+            PinnedDownloadError.hashMismatch(file: "encoder.int8.onnx"),
+        ]
+        for failure in failures {
+            let files = StubFiles()
+            let screen = await FakeScreen.make()
+            let engine = SherpaQwenEngine(store: files, downloadsMissingModel: true, screenAwake: await screen.awake)
+            await files.onInstall { _ in throw failure }
+            do {
+                try await engine.prepare(model: .qwen3_0_6b, progress: nil)
+                Issue.record("expected a failure for \(failure)")
+            } catch {
+                #expect(error as? TranscriptionEngineError == .modelUnavailable, "\(failure)")
+                #expect(error.localizedDescription == "Couldn't download the transcription model. Check your connection and try again.")
+            }
+        }
+    }
+
+    /// Every surface shows the same space sentence, the debug test panel included.
+    @MainActor
+    @Test func theSpaceSentenceIsTheSameEverywhere() {
+        let sentence = "Not enough free space for the speech model. It needs about 1 GB."
+        #expect(TranscriptionEngineError.insufficientSpace.errorDescription == sentence)
+        #expect(VoiceTranscriber.TranscribeError.insufficientSpace.errorDescription == sentence)
+#if DEBUG
+        #expect(TestTranscription.sentence(for: .insufficientSpace) == sentence)
+#endif
+    }
+
     /// Cancelling the caller cancels the download and reaches the caller as `CancellationError`,
     /// even when the download itself reports URLSession's own `URLError(.cancelled)`.
     @Test(.timeLimit(.minutes(1)))

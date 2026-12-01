@@ -382,6 +382,8 @@ nonisolated enum TranscriptionEngineError: Error, LocalizedError, Equatable {
     /// The model's files are all on the phone, but the engine could not load them (sherpa-onnx
     /// returned no recogniser or no VAD; on a phone usually not enough memory).
     case modelLoadFailed
+    /// The model's download stopped because the phone ran out of storage.
+    case insufficientSpace
     case failed(String)
 
     var errorDescription: String? {
@@ -392,6 +394,8 @@ nonisolated enum TranscriptionEngineError: Error, LocalizedError, Equatable {
             "Couldn't download the transcription model. Check your connection and try again."
         case .modelLoadFailed:
             "The speech model could not be loaded on this phone."
+        case .insufficientSpace:
+            "Not enough free space for the speech model. It needs about 1 GB."
         case let .failed(message):
             message
         }

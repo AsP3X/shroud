@@ -47,7 +47,7 @@ extension QwenModelStore: QwenModelFiles {}
 // Agent: READS model files via QwenModelStore paths; CALLS store.install only when
 // downloadsMissingModel; CALLS the sherpa-onnx C API (and the wrapper's config builders, stream and
 // segment classes) only on `queue`; `Native` is non-Sendable and never leaves the actor; THROWS
-// modelUnavailable/modelLoadFailed/failed/CancellationError.
+// modelUnavailable/modelLoadFailed/insufficientSpace/failed/CancellationError.
 actor SherpaQwenEngine: TranscriptionEngine {
     static let engineID = "sherpa-qwen3"
 
@@ -209,13 +209,16 @@ actor SherpaQwenEngine: TranscriptionEngine {
     }
 
     // Human: Mirrors `WhisperKitEngine.prepare`: the download's progress goes to the caller (here
-    // thinned by `ProgressGate`, since the store reports every network chunk) and any failure becomes
-    // `.modelUnavailable`, whose sentence asks to check the connection. A cancelled caller gets
-    // `CancellationError`: URLSession reports its own cancel as `URLError(.cancelled)`, so the task's
-    // flag decides. The screen stays awake for the whole download (`ScreenAwake`), and the files are
-    // checked again afterwards. Runs inside the gate, so nothing loads or decodes meanwhile.
+    // thinned by `ProgressGate`, since the store reports every network chunk). A full disk (the
+    // store's own free-space refusal, or a write that ran out of space) becomes `.insufficientSpace`,
+    // whose sentence says the model needs about 1 GB; every other failure, a checksum mismatch
+    // included, becomes `.modelUnavailable`, whose sentence asks to check the connection. A
+    // cancelled caller gets `CancellationError`: URLSession reports its own cancel as
+    // `URLError(.cancelled)`, so the task's flag decides. The screen stays awake for the whole
+    // download (`ScreenAwake`), and the files are checked again afterwards. From `prepare` it runs
+    // inside the gate; from `download` (the record-start prefetch and a tapped note) outside it.
     // Agent: CALLS screenAwake.whileRunning { store.install }; CALLS progress from the downloader's
-    // thread; THROWS CancellationError or .modelUnavailable.
+    // thread; THROWS CancellationError, .insufficientSpace or .modelUnavailable.
     private func fetchMissing(_ model: TranscriptionModelID, progress: (@Sendable (Double) -> Void)?) async throws {
         let gate = ProgressGate()
         let store = self.store
@@ -227,6 +230,7 @@ actor SherpaQwenEngine: TranscriptionEngine {
             }
         } catch {
             if Task.isCancelled || error is CancellationError { throw CancellationError() }
+            if Self.isOutOfSpace(error) { throw TranscriptionEngineError.insufficientSpace }
             throw TranscriptionEngineError.modelUnavailable
         }
         try Task.checkCancellation()
@@ -251,6 +255,15 @@ actor SherpaQwenEngine: TranscriptionEngine {
     /// The person tapped Transcribe: forget a load that ended an earlier process (`QwenLoadGuard`).
     func allowLoadRetry() async {
         loadGuard?.allowRetry()
+    }
+
+    /// True for the ways a download reports a full disk: the downloader's own check before a file,
+    /// Foundation's out-of-space write error, and ENOSPC from a write.
+    nonisolated static func isOutOfSpace(_ error: any Error) -> Bool {
+        if case PinnedDownloadError.insufficientSpace = error { return true }
+        if let cocoa = error as? CocoaError, cocoa.code == .fileWriteOutOfSpace { return true }
+        if let posix = error as? POSIXError, posix.code == .ENOSPC { return true }
+        return false
     }
 
     /// A voice note in a file: its bytes are read and decoded in memory (`InMemoryAudioDecoder`,

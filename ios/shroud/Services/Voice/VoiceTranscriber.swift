@@ -84,6 +84,8 @@ enum VoiceTranscriber {
         case modelUnavailable
         /// The model is on the phone but could not be loaded (usually memory).
         case modelLoadFailed
+        /// The model's download ran out of storage.
+        case insufficientSpace
         case failed(String)
 
         var errorDescription: String? {
@@ -94,6 +96,8 @@ enum VoiceTranscriber {
                 TranscriptionEngineError.modelUnavailable.errorDescription
             case .modelLoadFailed:
                 TranscriptionEngineError.modelLoadFailed.errorDescription
+            case .insufficientSpace:
+                TranscriptionEngineError.insufficientSpace.errorDescription
             case let .failed(msg): msg
             }
         }
@@ -299,6 +303,7 @@ enum VoiceTranscriber {
         case .unavailable: .unavailable
         case .modelUnavailable: .modelUnavailable
         case .modelLoadFailed: .modelLoadFailed
+        case .insufficientSpace: .insufficientSpace
         case let .failed(message): .failed(message)
         }
     }
