@@ -115,6 +115,11 @@ actor SherpaQwenEngine: TranscriptionEngine {
 
     private let store: any QwenModelFiles
     private let screenAwake: ScreenAwake
+    /// Remembers a load that ended the process (the app's instance); nil for the test instance and
+    /// the load test, which keep their own isolation.
+    private let loadGuard: QwenLoadGuard?
+    /// Bytes the process may still allocate (`QwenMemoryCheck.systemAvailable`); tests inject a figure.
+    private let availableMemory: @Sendable () -> UInt64
     /// Serial queue every actor job runs on; see the type's Human note.
     private nonisolated let queue = DispatchSerialQueue(label: "shroud-qwen", qos: .userInitiated)
 
@@ -131,6 +136,9 @@ actor SherpaQwenEngine: TranscriptionEngine {
     /// Whether a recogniser is in memory. Read-only, for tests that must see a model was freed.
     var isLoaded: Bool { loaded != nil }
 
+    /// Whether this instance refuses to load after a load ended the app (the app's instance). For tests.
+    var guardsAgainstAKilledLoad: Bool { loadGuard != nil }
+
     /// How many calls wait behind the one holding the engine. Read-only, for tests that must know a
     /// call has queued.
     var waiterCount: Int { waiters.count }
@@ -146,18 +154,24 @@ actor SherpaQwenEngine: TranscriptionEngine {
     ///   - threads: The recogniser's thread count; the load test varies it.
     ///   - downloadsMissingModel: True for the app's instance: `prepare` installs a missing model.
     ///   - screenAwake: Kept awake while such a download runs; tests pass one over a fake.
+    ///   - loadGuard: Refuses to load after a load ended the app (the app's instance only).
+    ///   - availableMemory: Read before every load (`QwenMemoryCheck`); tests pass a fixed figure.
     init(
         id: String = SherpaQwenEngine.engineID,
         store: any QwenModelFiles,
         threads: Int = SherpaQwenEngine.threads,
         downloadsMissingModel: Bool = false,
-        screenAwake: ScreenAwake = .shared
+        screenAwake: ScreenAwake = .shared,
+        loadGuard: QwenLoadGuard? = nil,
+        availableMemory: @escaping @Sendable () -> UInt64 = QwenMemoryCheck.systemAvailable
     ) {
         self.id = id
         self.store = store
         threadCount = max(1, threads)
         self.downloadsMissingModel = downloadsMissingModel
         self.screenAwake = screenAwake
+        self.loadGuard = loadGuard
+        self.availableMemory = availableMemory
     }
 
     // MARK: - TranscriptionEngine
@@ -175,7 +189,7 @@ actor SherpaQwenEngine: TranscriptionEngine {
         // Inside the gate, so an `unload` or `transcribe` queued earlier has run before this call looks.
         if await !store.isInstalled(model) {
             guard downloadsMissingModel else { throw TranscriptionEngineError.modelUnavailable }
-            try await download(model, progress: progress)
+            try await fetchMissing(model, progress: progress)
         }
         do {
             // Recorded first: after a failed load, transcribe retries this model, not the one before.
@@ -202,7 +216,7 @@ actor SherpaQwenEngine: TranscriptionEngine {
     // checked again afterwards. Runs inside the gate, so nothing loads or decodes meanwhile.
     // Agent: CALLS screenAwake.whileRunning { store.install }; CALLS progress from the downloader's
     // thread; THROWS CancellationError or .modelUnavailable.
-    private func download(_ model: TranscriptionModelID, progress: (@Sendable (Double) -> Void)?) async throws {
+    private func fetchMissing(_ model: TranscriptionModelID, progress: (@Sendable (Double) -> Void)?) async throws {
         let gate = ProgressGate()
         let store = self.store
         do {
@@ -217,6 +231,26 @@ actor SherpaQwenEngine: TranscriptionEngine {
         }
         try Task.checkCancellation()
         guard await store.isInstalled(model) else { throw TranscriptionEngineError.modelUnavailable }
+    }
+
+    // Human: The record-start prefetch fetches the model without loading it: a load beside a running
+    // recording could push the app over its memory limit, and iOS would kill it with the take. The
+    // files are fetched outside the gate, so a lock or background `unload` never waits for (or
+    // cancels) a 756 MB download, and nothing is loaded when it ends. The store runs one install at
+    // a time, and a model only counts as installed once every file is in place, so a load meanwhile
+    // never sees half a model.
+    // Agent: READS store.isInstalled; CALLS fetchMissing only when downloadsMissingModel; never
+    // takes the gate, never builds a sherpa object; THROWS like prepare's download.
+    func download(model: TranscriptionModelID, progress: (@Sendable (Double) -> Void)?) async throws {
+        guard model.family == .qwen3 else { throw TranscriptionEngineError.modelUnavailable }
+        if await store.isInstalled(model) { return }
+        guard downloadsMissingModel else { throw TranscriptionEngineError.modelUnavailable }
+        try await fetchMissing(model, progress: progress)
+    }
+
+    /// The person tapped Transcribe: forget a load that ended an earlier process (`QwenLoadGuard`).
+    func allowLoadRetry() async {
+        loadGuard?.allowRetry()
     }
 
     /// A voice note in a file: its bytes are read and decoded in memory (`InMemoryAudioDecoder`,
@@ -358,13 +392,26 @@ actor SherpaQwenEngine: TranscriptionEngine {
 
     // MARK: - Loading
 
-    /// Checks the files again (they may have been deleted since `prepare`), then builds the
-    /// recogniser and the VAD.
+    // Human: Checks the files again (they may have been deleted since `prepare`), then the two
+    // guards against being killed by iOS, then builds the recogniser and the VAD. A load that iOS
+    // would kill for memory ends the process with no callback, so the engine answers
+    // `.modelLoadFailed` instead when an earlier process died in a load nobody retried
+    // (`QwenLoadGuard`, the app's instance only) or when less memory is left than the model needs
+    // (`QwenMemoryCheck`; a reading of 0 is unknown and allowed). The guard's flag is set only
+    // around the native build.
+    // Agent: READS store paths, availableMemory(); CALLS loadGuard refuse/whileLoading; THROWS
+    // modelUnavailable/modelLoadFailed; logs nothing.
     private func load(_ model: TranscriptionModelID) async throws -> Loaded {
         guard await store.isInstalled(model) else { throw TranscriptionEngineError.modelUnavailable }
         let files = ModelFiles(folder: await store.directory(for: model), vad: await store.vadFile())
         guard files.allReadable else { throw TranscriptionEngineError.modelUnavailable }
-        return try Self.build(model, files: files, threads: threadCount)
+        try loadGuard?.refuseIfAnEarlierLoadEndedTheApp()
+        guard QwenMemoryCheck.allowsLoad(available: availableMemory(), model: model) else {
+            throw TranscriptionEngineError.modelLoadFailed
+        }
+        let threads = threadCount
+        guard let loadGuard else { return try Self.build(model, files: files, threads: threads) }
+        return try loadGuard.whileLoading { try Self.build(model, files: files, threads: threads) }
     }
 
     // Human: Every config field Android relies on is set explicitly rather than trusting the Swift

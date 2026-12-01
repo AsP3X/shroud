@@ -88,12 +88,17 @@ nonisolated struct TranscriptionRequest: Sendable {
     var profile: TranscriptionProfile
     /// Optional clip in seconds, e.g. `0...8` for language detection.
     var clipSeconds: ClosedRange<Double>?
+    /// True when the person asked for this run (a tap on Transcribe on a voice note), false for
+    /// automatic ones. Only such a run retries a model whose earlier load ended the app
+    /// (`QwenLoadGuard`).
+    var userAsked = false
 
     static func voiceNote(
         language: String? = nil,
         hints: [String] = [],
         candidateLanguages: [String] = [],
-        languageHistory: [String: Double] = [:]
+        languageHistory: [String: Double] = [:],
+        userAsked: Bool = false
     ) -> TranscriptionRequest {
         TranscriptionRequest(
             language: language,
@@ -101,7 +106,8 @@ nonisolated struct TranscriptionRequest: Sendable {
             candidateLanguages: candidateLanguages,
             languageHistory: languageHistory,
             profile: .voiceNote,
-            clipSeconds: nil
+            clipSeconds: nil,
+            userAsked: userAsked
         )
     }
 

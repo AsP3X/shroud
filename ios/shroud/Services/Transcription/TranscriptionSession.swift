@@ -13,9 +13,10 @@ actor TranscriptionSession {
     /// store, downloading the model the first time a note is transcribed.
     static let shared = TranscriptionSession(engine: makeAppEngine(), modelKey: TranscriptionSession.appModelKey)
 
-    /// The app session's engine: id `sherpa-qwen3`, downloading a missing model on first use.
+    /// The app session's engine: id `sherpa-qwen3`, downloading a missing model on first use, and
+    /// refusing to load again on its own after a load ended the app (`QwenLoadGuard`).
     nonisolated static func makeAppEngine() -> SherpaQwenEngine {
-        SherpaQwenEngine(store: QwenModelStore.shared, downloadsMissingModel: true)
+        SherpaQwenEngine(store: QwenModelStore.shared, downloadsMissingModel: true, loadGuard: QwenLoadGuard())
     }
 
     /// The app session's model key. Nothing writes it yet; with no valid Qwen3 id stored the
@@ -36,6 +37,8 @@ actor TranscriptionSession {
     private var loaded: TranscriptionModelID?
     /// The download/load in flight; later callers for the same model wait on it.
     private var preparing: (model: TranscriptionModelID, task: Task<Void, Error>)?
+    /// The download-only fetch in flight (`download`); later callers for the same model wait on it.
+    private var downloading: (model: TranscriptionModelID, task: Task<Void, Error>)?
     /// Completes when the most recently queued transcription has finished.
     private var queueTail: Task<Void, Never>?
 
@@ -132,6 +135,34 @@ actor TranscriptionSession {
         loaded != nil || defaults.string(forKey: readyKey) == selectedModel.rawValue
     }
 
+    // Human: Puts the model's files on the phone without loading it: the record-start prefetch and
+    // the first step of a voice-note transcription (which shows its progress). Single-flight per
+    // model, like `prepare`, and outside the slot, since nothing is loaded. A completed download
+    // writes the ready marker, so `isPrepared` (the gate of the automatic transcript on send) is
+    // true once the files are installed; `loaded` stays as it was, so the next transcription still
+    // prepares (loads). Nothing on lock or background cancels it: the files are public and
+    // refetching 756 MB is costly.
+    // Agent: CALLS engine.download in an unstructured task; WRITES readyKey on success; never
+    // touches `loaded` or the slot.
+    func download(
+        model: TranscriptionModelID? = nil,
+        progress: (@Sendable (Double) -> Void)? = nil
+    ) async throws {
+        let target = model ?? selectedModel
+        if let downloading, downloading.model == target {
+            try await downloading.task.value
+            return
+        }
+        let engine = self.engine
+        let task = Task { try await engine.download(model: target, progress: progress) }
+        downloading = (target, task)
+        defer { if downloading?.model == target { downloading = nil } }
+        try await task.value
+        // `use(_:)` may have swapped the backend while we were downloading.
+        guard self.engine.id == engine.id else { return }
+        defaults.set(target.rawValue, forKey: readyKey)
+    }
+
     func prepare(
         model: TranscriptionModelID? = nil,
         progress: (@Sendable (Double) -> Void)? = nil
@@ -168,7 +199,8 @@ actor TranscriptionSession {
     }
 
     func transcribe(fileURL: URL, request: TranscriptionRequest) async throws -> TranscriptionOutput {
-        try await inSlot { session in
+        if request.userAsked { await engine.allowLoadRetry() }
+        return try await inSlot { session in
             try await session.prepareUnslotted(model: nil, progress: nil)
             let engine = session.engine
             return try await session.oneAtATime {
@@ -182,7 +214,8 @@ actor TranscriptionSession {
         sampleRate: Double,
         request: TranscriptionRequest
     ) async throws -> TranscriptionOutput {
-        try await inSlot { session in
+        if request.userAsked { await engine.allowLoadRetry() }
+        return try await inSlot { session in
             try await session.prepareUnslotted(model: nil, progress: nil)
             let engine = session.engine
             return try await session.oneAtATime {

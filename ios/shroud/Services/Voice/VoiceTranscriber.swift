@@ -110,6 +110,7 @@ enum VoiceTranscriber {
             contextualStrings: contextualStrings,
             conversationID: conversationID,
             tracking: tracking,
+            userAsked: false,
             session: .shared
         ) { request in
             let output = try await TranscriptionSession.shared.transcribe(fileURL: fileURL, request: request)
@@ -122,6 +123,8 @@ enum VoiceTranscriber {
     /// Human: The bytes are plaintext audio, so they are decoded in memory and never written to a
     /// file; everything on disk must be sealed with the history key (`docs/architecture.md`,
     /// security invariants 1 and 4). This used to write `tmp/shroud-tx-<uuid>.m4a` for Whisper.
+    /// `userAsked` is true only for a tap on Transcribe: such a run retries a model whose earlier
+    /// load ended the app (`QwenLoadGuard`); automatic transcription of sent notes never does.
     /// Agent: READS audioData; CALLS InMemoryAudioDecoder.decode off the main actor, then
     /// session.transcribe(samples:sampleRate:); WRITES no file. `session` is a test seam.
     static func transcribe(
@@ -129,12 +132,14 @@ enum VoiceTranscriber {
         contextualStrings: [String] = [],
         conversationID: UUID? = nil,
         tracking: UUID? = nil,
+        userAsked: Bool = false,
         session: TranscriptionSession = .shared
     ) async throws -> String {
         try await transcribe(
             contextualStrings: contextualStrings,
             conversationID: conversationID,
             tracking: tracking,
+            userAsked: userAsked,
             session: session
         ) { request in
             // Human: Decoding a long note takes a moment; keep it off the main actor.
@@ -152,12 +157,15 @@ enum VoiceTranscriber {
 
     /// Shared by both entry points: progress for the bubble, the model, the decode, the cleanup.
     ///
-    /// Agent: CALLS session.prepare (may download the speech model), then `decode` with the
-    /// voice-note request; WRITES TranscriptionLanguageMemory when the note settled its language.
+    /// Agent: CALLS session.download (may download the speech model; loads nothing), then `decode`
+    /// with the voice-note request, which loads the model inside the session; `userAsked` (a tap on
+    /// Transcribe) goes in the request; WRITES TranscriptionLanguageMemory when the note settled its
+    /// language.
     private static func transcribe(
         contextualStrings: [String],
         conversationID: UUID?,
         tracking: UUID?,
+        userAsked: Bool,
         session: TranscriptionSession,
         decode: (TranscriptionRequest) async throws -> (output: TranscriptionOutput, seconds: Double)
     ) async throws -> String {
@@ -165,7 +173,7 @@ enum VoiceTranscriber {
         defer { Task { @MainActor in TranscriptionModelInstall.shared.finish() } }
 
         do {
-            try await session.prepare { fraction in
+            try await session.download { fraction in
                 Task { @MainActor in
                     TranscriptionModelInstall.shared.downloading(
                         languageName: "speech model",
@@ -186,7 +194,8 @@ enum VoiceTranscriber {
         do {
             decoded = try await decode(voiceNoteRequest(
                 contextualStrings: contextualStrings,
-                conversationID: conversationID
+                conversationID: conversationID,
+                userAsked: userAsked
             ))
         } catch let error as TranscriptionEngineError {
             throw map(error)
@@ -207,8 +216,10 @@ enum VoiceTranscriber {
         return text
     }
 
+    /// The prefetch at recording start: downloads the speech model if it is missing and loads
+    /// nothing, so no load ever runs beside a recording. True once the files are installed.
     @discardableResult
-    static func prepareModel(locale: Locale? = nil) async -> Bool {
+    static func prepareModel(locale: Locale? = nil, session: TranscriptionSession = .shared) async -> Bool {
         let alreadyBusy = TranscriptionModelInstall.shared.isBusy
         if !alreadyBusy {
             TranscriptionModelInstall.shared.begin(messageID: nil)
@@ -219,7 +230,7 @@ enum VoiceTranscriber {
             }
         }
         do {
-            try await TranscriptionSession.shared.prepare { fraction in
+            try await session.download { fraction in
                 Task { @MainActor in
                     TranscriptionModelInstall.shared.downloading(
                         languageName: "speech model",
@@ -252,13 +263,15 @@ enum VoiceTranscriber {
     /// does not use them (they weighed Whisper's detection, `SpokenLanguagePick`).
     private static func voiceNoteRequest(
         contextualStrings: [String],
-        conversationID: UUID?
+        conversationID: UUID?,
+        userAsked: Bool
     ) -> TranscriptionRequest {
         TranscriptionRequest.voiceNote(
             language: TranscriptionLanguage.pinnedLanguage,
             hints: contextualStrings,
             candidateLanguages: TranscriptionLanguage.detectionCandidates(TranscriptionLanguage.deviceLanguages),
-            languageHistory: TranscriptionLanguageMemory.history(peerID: conversationID)
+            languageHistory: TranscriptionLanguageMemory.history(peerID: conversationID),
+            userAsked: userAsked
         )
     }
 

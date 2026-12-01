@@ -1540,7 +1540,8 @@ struct ConversationView: View {
             }
             // With automatic transcription on, recording is a clear signal the user wants a
             // transcript, so start fetching the speech model now — it downloads while they
-            // speak instead of stalling the send. No-op once installed.
+            // speak instead of stalling the send. Downloads only, never loads: a load beside the
+            // recording could get the app killed with the take. No-op once installed.
             if TranscriptionPreferences.transcribesAutomatically {
                 Task.detached(priority: .utility) { await VoiceTranscriber.prepareModel() }
             }
@@ -1725,11 +1726,13 @@ struct ConversationView: View {
                 onRequestTranscript: {
                     guard let data = message.voiceData else { return nil }
                     do {
+                        // A tap: the person asked, so a model that once ended the app loading is tried again.
                         let transcript = try await VoiceTranscriber.transcribe(
                             audioData: data,
                             contextualStrings: transcriptionHints,
                             conversationID: peerUserID,
-                            tracking: message.id
+                            tracking: message.id,
+                            userAsked: true
                         )
                         if !transcript.isEmpty {
                             // Keep it, and share it so the other side sees it too (web included).
