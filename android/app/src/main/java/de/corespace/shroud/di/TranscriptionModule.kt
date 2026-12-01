@@ -21,6 +21,7 @@ import de.corespace.shroud.core.transcription.SherpaQwenEngine
 import de.corespace.shroud.core.transcription.SlotOwner
 import de.corespace.shroud.core.transcription.TestLanguageHint
 import de.corespace.shroud.core.transcription.TranscriptionLanguageMemory
+import de.corespace.shroud.core.transcription.TranscriptionModelId
 import de.corespace.shroud.core.transcription.TranscriptionModelSlot
 import de.corespace.shroud.core.transcription.TranscriptionSession
 import de.corespace.shroud.core.transcription.VoiceTranscriber
@@ -84,7 +85,7 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
     val qwenDownloads: QwenDownloads by lazy {
         QwenDownloads(
             install = { id, progress -> qwenModels.install(id, progress) },
-            deleteAll = qwenModels::deleteAll,
+            deleteTestModels = { qwenModels.delete(TranscriptionModelId.Qwen3_1_7B) },
             scope = testScope,
             selection = { testTranscription?.selectedModel?.value },
             isInstalled = qwenModels::isInstalled,

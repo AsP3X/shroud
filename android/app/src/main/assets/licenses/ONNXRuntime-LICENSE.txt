@@ -1,6 +1,6 @@
 ONNX Runtime 1.28.2
 https://github.com/microsoft/onnxruntime
-Debug builds only: inside the sherpa-onnx AAR as libonnxruntime.so; release builds do not contain it.
+Inside the sherpa-onnx AAR, shipped as libonnxruntime.so.
 Licensed under the MIT License (below).
 
 MIT License

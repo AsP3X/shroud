@@ -127,6 +127,15 @@ class DeveloperScreenStateTest {
         assertEquals(DeveloperNote("Unofficial build. May not load on this phone.", isFailure = false), developerNote(large, failed))
     }
 
+    /** The delete now removes the 1.7B only; the app's 0.6B is its transcription model. */
+    @Test
+    fun theDeleteSheetSaysTheAppsModelStays() {
+        assertEquals(
+            "Removes the Qwen3-ASR 1.7B files from this phone and turns the test model off. The app's own model and Whisper models stay.",
+            DeveloperCopy.DELETE_MESSAGE,
+        )
+    }
+
     @Test
     fun theScreenExistsOnlyInADebugBuildWithTheTestCoordinator() {
         assertEquals(true, DeveloperCopy.isAvailable(isDebug = true, hasTestTranscription = true))

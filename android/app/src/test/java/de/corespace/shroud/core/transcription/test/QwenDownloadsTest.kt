@@ -51,8 +51,8 @@ class QwenDownloadsTest {
 
     private fun downloads(
         install: suspend (TranscriptionModelId, (Double) -> Unit) -> Unit,
-        deleteAll: suspend () -> Unit = { events += "deleteAll" },
-    ) = QwenDownloads(install, deleteAll, scope, selection = { selection.get() }, isInstalled = { installedOnDisk.get() })
+        deleteTestModels: suspend () -> Unit = { events += "deleteTestModels" },
+    ) = QwenDownloads(install, deleteTestModels, scope, selection = { selection.get() }, isInstalled = { installedOnDisk.get() })
 
     private suspend fun QwenDownloads.await(what: String, test: (QwenDownloadState) -> Boolean) =
         withTimeout(10_000) { state.first(test) }.also { events += what }
@@ -280,10 +280,10 @@ class QwenDownloadsTest {
         d.start(TranscriptionModelId.Qwen3_0_6B) {}
         d.await("running") { it.downloading != null }
 
-        d.deleteAllModelsInBackground(onStopped = { events += "off" }, onDone = { events += "done"; done.complete(Unit) })
+        d.deleteTestModelsInBackground(onStopped = { events += "off" }, onDone = { events += "done"; done.complete(Unit) })
         withTimeout(10_000) { done.await() }
 
-        assertEquals(listOf("running", "install ended", "off", "deleteAll", "done"), events.toList())
+        assertEquals(listOf("running", "install ended", "off", "deleteTestModels", "done"), events.toList())
         assertEquals(QwenDownloadState(), d.state.value)
     }
 

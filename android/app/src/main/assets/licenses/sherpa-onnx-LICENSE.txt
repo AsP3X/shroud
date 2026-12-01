@@ -1,7 +1,7 @@
 sherpa-onnx 2.0.3 (commit 38016c6e0622e90bf417c35e8b47e0eb805af417)
 https://github.com/k2-fsa/sherpa-onnx
-Debug builds only: the Qwen3-ASR test engine. Vendored in android/vendor/sherpa-onnx (see its
-VENDORED.md) and shipped as libsherpa-onnx-jni.so; release builds do not contain it.
+Runs Qwen3-ASR for voice-note transcription. Vendored in android/vendor/sherpa-onnx (see its
+VENDORED.md) and shipped as libsherpa-onnx-jni.so.
 Copyright (c) the k2-fsa/sherpa-onnx authors (Xiaomi Corporation and contributors).
 Licensed under the Apache License, Version 2.0 (below).
 

@@ -162,9 +162,18 @@ class QwenModelStore(
     }
 
     /**
+     * Deletes [id]'s folder with any partial download in it; the VAD and every other model stay.
+     * Takes the install lock, as [deleteAll] does. Settings › Developer removes the 1.7B test model
+     * with it; the app's 0.6B is never deleted this way.
+     */
+    suspend fun delete(id: TranscriptionModelId) {
+        lock.withLock { withContext(Dispatchers.IO) { directory(id).deleteRecursively() } }
+    }
+
+    /**
      * Deletes every model, the VAD and any partial download. Takes the install lock, so it waits for
      * a running [install] to end instead of pulling the folder out from under it; cancel the install
-     * first to make it end sooner.
+     * first to make it end sooner. Nothing in the app calls it now; the device wipe keeps the folder.
      */
     suspend fun deleteAll() {
         lock.withLock { withContext(Dispatchers.IO) { directory.deleteRecursively() } }

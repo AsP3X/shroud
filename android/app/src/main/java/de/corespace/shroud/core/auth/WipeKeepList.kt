@@ -1,6 +1,5 @@
 package de.corespace.shroud.core.auth
 
-import de.corespace.shroud.BuildConfig
 import de.corespace.shroud.core.storage.PrefsFiles
 import de.corespace.shroud.core.transcription.QwenModelStore
 import java.io.File
@@ -71,18 +70,19 @@ class WipeKeepList {
         /** Public Whisper weights under `no_backup/` (W2-WHISPER / W3-TRANSCRIPTION), kept across Log Out (P7). */
         const val WHISPER_DIR = "whisper"
 
+        /** The app's model key (`TranscriptionSession.QWEN_MODEL_KEY`), kept like `transcription.model`. */
+        private const val QWEN_MODEL_KEY = "transcription.qwen.model"
+
         private const val WORK_DATABASE = "androidx.work.workdb"
         private const val WORK_PREFS = "androidx.work.util.preferences"
 
         /**
          * The app's keep-list: the kept rows of 00-plan §1.5 and the platform state of settings-lock
-         * §14.3.2 — none of it the account's (`DeviceDataWipe.swift:78-89, 226-237`).
-         *
-         * [keepsTestModels] (debug builds) also keeps the debug-only Qwen3-ASR test models. A release
-         * build has no screen to delete them, and debug and release share the application id, so
-         * there the wipe deletes that directory like any other data that is not listed here.
+         * §14.3.2 — none of it the account's (`DeviceDataWipe.swift:78-89, 226-237`). The same in
+         * every build: the Qwen3-ASR directory holds the app's own transcription model, kept like
+         * the Whisper weights.
          */
-        fun forApp(locations: WipeLocations, keepsTestModels: Boolean = BuildConfig.DEBUG): WipeKeepList = WipeKeepList().apply {
+        fun forApp(locations: WipeLocations): WipeKeepList = WipeKeepList().apply {
             // The server this app talks to.
             keepPrefsKey(PrefsFiles.SERVER, SERVER_CONFIGURATION_KEY)
             keepPrefsKey(PrefsFiles.WIPE, DeviceDataWipe.PENDING_KEY)
@@ -90,9 +90,10 @@ class WipeKeepList {
             keepPrefsKeyPrefix(PrefsFiles.DEVICE, "")
             // Which transcription model is installed and its readiness flags; the public weights.
             keepPrefsKey(PrefsFiles.VOICE, "transcription.model")
+            keepPrefsKey(PrefsFiles.VOICE, QWEN_MODEL_KEY)
             keepPrefsKeyPrefix(PrefsFiles.VOICE, "transcription.", ".ready")
             keepPath(File(locations.noBackupDir, WHISPER_DIR))
-            if (keepsTestModels) keepPath(File(locations.noBackupDir, QwenModelStore.DIRECTORY))
+            keepPath(File(locations.noBackupDir, QwenModelStore.DIRECTORY))
             // Platform and library state that breaks if deleted under a running process: the code
             // cache, androidx.profileinstaller's markers, WorkManager's database and old preferences.
             keepPath(locations.codeCacheDir)

@@ -213,6 +213,31 @@ class QwenModelStoreTest {
         assertFalse(store.isInstalled(model.id))
     }
 
+    /** Settings › Developer's delete: the 1.7B test model goes; the app's 0.6B and the VAD stay. */
+    @Test
+    fun deletingOneModelLeavesTheOtherAndTheVad() = runBlocking {
+        serve()
+        val large = model.copy(id = TranscriptionModelId.Qwen3_1_7B)
+        val store = QwenModelStore(
+            directory = directory,
+            downloader = PinnedFileDownloader(ApiClient.defaultHttpClient(), usableSpace = { Long.MAX_VALUE }),
+            baseUrl = server.url("/").toString(),
+            catalog = listOf(model, large),
+            vad = vad,
+        )
+        store.install(model.id) {}
+        store.install(large.id) {}
+        File(store.directory(large.id), "decoder.int8.onnx.part").writeBytes(byteArrayOf(1))
+        assertTrue(store.isInstalled(large.id))
+
+        store.delete(TranscriptionModelId.Qwen3_1_7B)
+
+        assertFalse(store.directory(TranscriptionModelId.Qwen3_1_7B).exists())
+        assertFalse(store.isInstalled(TranscriptionModelId.Qwen3_1_7B))
+        assertTrue(store.isInstalled(TranscriptionModelId.Qwen3_0_6B))
+        assertTrue(store.vadFile().isFile)
+    }
+
     @Test
     fun deleteAllWaitsForARunningInstall() = runBlocking {
         val atDecoder = CountDownLatch(1)

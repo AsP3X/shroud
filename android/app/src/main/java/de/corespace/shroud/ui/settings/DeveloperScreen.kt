@@ -155,7 +155,8 @@ object DeveloperCopy {
     const val UNOFFICIAL_NOTE = "Unofficial build. May not load on this phone."
     const val DELETE = "Delete downloaded test models"
     const val DELETE_TITLE = "Delete downloaded test models?"
-    const val DELETE_MESSAGE = "Removes the Qwen3-ASR files from this phone and turns the test model off. Whisper models stay."
+    const val DELETE_MESSAGE =
+        "Removes the Qwen3-ASR 1.7B files from this phone and turns the test model off. The app's own model and Whisper models stay."
     const val WHISPER_DOWNLOAD_HINT = "Download in Settings › Transcription"
     const val BUSY_HINT = "Another download is running."
     const val CANCEL = "Cancel"
@@ -294,7 +295,7 @@ fun DeveloperScreen(onBack: () -> Unit) {
                 // ends before the files are removed.
                 test.select(null)
                 // On the holder's scope: leaving this screen must not cut the delete short.
-                downloads.deleteAllModelsInBackground(onStopped = { test.select(null) }, onDone = { diskVersion++ })
+                downloads.deleteTestModelsInBackground(onStopped = { test.select(null) }, onDone = { diskVersion++ })
             },
         ),
         onDismiss = { confirmDelete = false },

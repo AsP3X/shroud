@@ -35,20 +35,23 @@ data class QwenDownloadState(
 /**
  * Debug-only: runs the Developer screen's model download in the process, so it keeps going when the
  * screen is left and cannot be started twice. Owned by `TranscriptionModule`; the screen only reads
- * [state] and calls [start], [cancel] and [deleteAllModelsInBackground].
+ * [state] and calls [start], [cancel] and [deleteTestModelsInBackground].
  *
- * It is handed the store's `install` and `deleteAll` as functions, so it knows nothing of files. A
+ * It is handed the store's `install` and a delete of the test-only files as functions, so it knows
+ * nothing of files. A
  * finished download selects its model (through `onInstalled`) only when the files are still there
  * and the user's choice [selection] is the one it was when the download started. A failed or
  * cancelled download leaves its sentence in [state] until the next [start], which resumes from the
  * `.part`.
  *
+ * @param deleteTestModels removes the downloaded test-only models (the Qwen3-ASR 1.7B), never the
+ *   app's own model or the VAD.
  * @param selection the test model chosen right now, or null for Off.
  * @param isInstalled whether the model's files are on disk right now.
  */
 class QwenDownloads(
     private val install: suspend (TranscriptionModelId, (Double) -> Unit) -> Unit,
-    private val deleteAll: suspend () -> Unit,
+    private val deleteTestModels: suspend () -> Unit,
     private val scope: CoroutineScope,
     private val selection: () -> TranscriptionModelId?,
     private val isInstalled: (TranscriptionModelId) -> Boolean,
@@ -89,15 +92,15 @@ class QwenDownloads(
 
     /**
      * Stops any download, waits for it to end, calls [onStopped] (the caller turns the test model off
-     * there, after any late selection), then deletes every downloaded test model, so the delete never
-     * meets a running install. Leaves [state] clean. Runs on the holder's own scope, so leaving the
-     * screen does not cut it short; returns at once. [onDone] runs after the files are gone.
+     * there, after any late selection), then deletes the test-only models ([deleteTestModels]), so the
+     * delete never meets a running install. Leaves [state] clean. Runs on the holder's own scope, so
+     * leaving the screen does not cut it short; returns at once. [onDone] runs after the files are gone.
      */
-    fun deleteAllModelsInBackground(onStopped: () -> Unit = {}, onDone: () -> Unit = {}) {
+    fun deleteTestModelsInBackground(onStopped: () -> Unit = {}, onDone: () -> Unit = {}) {
         scope.launch {
             synchronized(lock) { job }?.let { it.cancel(); it.join() }
             onStopped()
-            deleteAll()
+            deleteTestModels()
             synchronized(lock) { _state.value = QwenDownloadState() }
             onDone()
         }

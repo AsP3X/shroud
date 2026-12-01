@@ -31,6 +31,12 @@ ASSETS = ANDROID / "app/src/main/assets/licenses"
 OUTPUT = ASSETS / "third_party.json"
 CACHE = Path(os.environ.get("GRADLE_USER_HOME", Path.home() / ".gradle")) / "caches/modules-2/files-2.1"
 
+# Maven groups served from a file repository committed in android/ (settings.gradle.kts). Gradle does
+# not copy a file repository's POMs into its cache, so they are read where they lie.
+VENDORED = {
+    "com.k2fsa.sherpa": ANDROID / "vendor/sherpa-onnx",
+}
+
 # POM license names and URLs -> SPDX ids.
 LICENSE_IDS = [
     (r"apache.*2\.0|apache-2\.0|licenses/LICENSE-2\.0", "Apache-2.0"),
@@ -59,6 +65,9 @@ OVERRIDES = {
     "org.checkerframework:checker-qual": {"license": "MIT", "text": "checker-qual-LICENSE.txt"},
     "dev.chrisbanes.haze": {"text": "Haze-LICENSE.txt"},
     "io.github.webrtc-sdk:android": {"license": "BSD-3-Clause", "text": "WebRTC-LICENSE.txt"},
+    # The vendored AAR's POM is ours and declares no license; sherpa-onnx is Apache-2.0 with its own
+    # copyright notice. Its libonnxruntime.so is ONNX Runtime, listed in EXTRA.
+    "com.k2fsa.sherpa:sherpa-onnx": {"name": "sherpa-onnx", "license": "Apache-2.0", "text": "sherpa-onnx-LICENSE.txt"},
 }
 
 # Display names for libraries listed on their own (group or "group:name" -> name).
@@ -276,17 +285,8 @@ EXTRA = [
         "kind": "Model",
         "artifacts": ["Downloaded on first use from huggingface.co/ggerganov/whisper.cpp; not in the APK"],
     },
-    # Debug builds only (the Qwen3-ASR test engine): a debugImplementation dependency the release
-    # classpath this script reads does not see, and the models it downloads.
-    {
-        "id": "sherpa-onnx",
-        "name": "sherpa-onnx",
-        "version": "2.0.3",
-        "license": "Apache-2.0",
-        "text": "sherpa-onnx-LICENSE.txt",
-        "kind": "Native code",
-        "artifacts": ["libsherpa-onnx-jni.so (com.k2fsa.sherpa:sherpa-onnx:2.0.3, android/vendor/sherpa-onnx); debug builds only"],
-    },
+    # Voice-note transcription with Qwen3-ASR. sherpa-onnx itself is in the release classpath (an
+    # OVERRIDES entry); ONNX Runtime ships inside its AAR, and the models are downloaded on first use.
     {
         "id": "onnxruntime",
         "name": "ONNX Runtime",
@@ -294,7 +294,7 @@ EXTRA = [
         "license": "MIT",
         "text": "ONNXRuntime-LICENSE.txt",
         "kind": "Native code",
-        "artifacts": ["libonnxruntime.so (com.k2fsa.sherpa:sherpa-onnx:2.0.3); debug builds only"],
+        "artifacts": ["libonnxruntime.so (com.k2fsa.sherpa:sherpa-onnx:2.0.3, android/vendor/sherpa-onnx)"],
     },
     {
         "id": "qwen3-asr-models",
@@ -303,7 +303,7 @@ EXTRA = [
         "license": "Apache-2.0",
         "text": "Qwen3-ASR-LICENSE.txt",
         "kind": "Model",
-        "artifacts": ["Debug builds only: downloaded by the test engine from huggingface.co; not in the APK"],
+        "artifacts": ["Downloaded on first use from huggingface.co (0.6B; the 1.7B only as a debug-build test model); not in the APK"],
     },
     {
         "id": "silero-vad",
@@ -312,7 +312,7 @@ EXTRA = [
         "license": "MIT",
         "text": "Silero-VAD-LICENSE.txt",
         "kind": "Model",
-        "artifacts": ["Debug builds only: downloaded by the test engine from huggingface.co/csukuangfj/vad; not in the APK"],
+        "artifacts": ["Downloaded on first use from huggingface.co/csukuangfj/vad; not in the APK"],
     },
 ]
 
@@ -347,6 +347,10 @@ def gradle_modules() -> dict[str, str]:
 
 
 def pom_path(group: str, name: str, version: str) -> Path | None:
+    vendored = VENDORED.get(group)
+    if vendored is not None:
+        pom = vendored.joinpath(*group.split("."), name, version, f"{name}-{version}.pom")
+        return pom if pom.is_file() else None
     base = CACHE / group / name / version
     for pom in sorted(base.glob(f"*/{name}-{version}.pom")):
         return pom

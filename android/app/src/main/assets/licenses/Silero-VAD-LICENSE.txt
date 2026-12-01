@@ -1,6 +1,6 @@
 Silero VAD model (silero_vad.onnx, v4)
 https://github.com/snakers4/silero-vad
-Debug builds only: downloaded by the Qwen3-ASR test engine from huggingface.co/csukuangfj/vad;
+Downloaded on first use with the Qwen3-ASR model from huggingface.co/csukuangfj/vad;
 not part of the APK. Licensed under the MIT License (below).
 
 MIT License

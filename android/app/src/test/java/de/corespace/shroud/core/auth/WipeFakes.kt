@@ -115,11 +115,11 @@ class FakeSystemWipe : SystemWipe {
  * A data directory laid out like the app's after a while of use (settings-lock §18.2), with the
  * app's real keep-list ([WipeKeepList.forApp]).
  */
-class WipeFixture(val root: File, val system: SystemWipe? = null, keepsTestModels: Boolean = true) {
+class WipeFixture(val root: File, val system: SystemWipe? = null) {
     val locations = WipeLocations.under(root)
     val prefs = FakePrefsAccess()
     val aliases = FakeAliases()
-    val keepList = WipeKeepList.forApp(locations, keepsTestModels)
+    val keepList = WipeKeepList.forApp(locations)
     val wipe = DeviceDataWipe(
         locations = locations,
         keyMaterial = KeyMaterialWipe(locations.keysDir, aliases),

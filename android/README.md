@@ -13,9 +13,9 @@ user installs (for example ntfy) plus an opt-in background connection, off by de
 Needs JDK 21 and the Android SDK with platform 37. `gradle/gradle-daemon-jvm.properties` pins
 the Gradle daemon to JDK 21 (the compiler toolchain is 21 too): Gradle picks an installed JDK 21
 and never downloads one, so install it first. Android Studio honours the same criteria.
-On-device transcription builds the vendored whisper.cpp (`app/src/main/cpp`), so the SDK also
-needs the NDK and CMake pinned in `app/build.gradle.kts` (region native):
-`sdkmanager "ndk;30.0.16248370" "cmake;4.1.2"`. The APK ships `arm64-v8a` and `x86_64` only.
+The build compiles the vendored whisper.cpp (`app/src/main/cpp`, used by the debug test models and
+the benchmark), so the SDK also needs the NDK and CMake pinned in `app/build.gradle.kts` (region
+native): `sdkmanager "ndk;30.0.16248370" "cmake;4.1.2"`. The APK ships `arm64-v8a` and `x86_64` only.
 
 ```bash
 cd android
@@ -149,13 +149,25 @@ adb shell am instrument -w -e class de.corespace.shroud.core.transcription.Trans
   [-e models base,small] de.corespace.shroud.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+### Voice-note transcription
+
+Voice notes are transcribed on the phone with Qwen3-ASR 0.6B (int8) through sherpa-onnx with ONNX
+Runtime, vendored under `android/vendor/sherpa-onnx` (see its `VENDORED.md`) and shipped in every
+build (`SherpaQwenEngine`). The model (about 1 GB, with the Silero VAD) is downloaded from
+huggingface.co, pinned by size and SHA-256, the first time a note is transcribed, into the app's
+`no_backup/qwen3-asr/`, which Log Out keeps. Loaded it takes about 1.5 to 1.9 GB of memory; it is
+freed when chats lock and when the app goes to the background. A pinned language is passed to the
+model when Qwen3-ASR knows it; otherwise the model detects the language. R8 keeps sherpa-onnx's
+classes by name (`app/proguard-rules.pro`), because its native code reads them so.
+
 ### Test transcription models (debug builds)
 
-Debug builds can try Qwen3-ASR 0.6B and 1.7B (and a second Whisper) on a voice note. Open
-Settings › Developer, download a model, then long-press a voice note and choose Transcribe with
-test model; the panel shows the text, the time and the memory. Test transcripts stay in memory
-only. The engine is sherpa-onnx, vendored under `android/vendor/sherpa-onnx` (see its
-`VENDORED.md`) and linked into debug builds only; release builds contain none of it.
+Debug builds can try other models on a voice note beside the normal transcript: Qwen3-ASR 0.6B and
+1.7B on a second engine instance (`sherpa-qwen3-test`, which never downloads inside a run), and
+Whisper Base and Small (whisper.cpp) if their files are already on the phone. Open Settings ›
+Developer, download a Qwen model, then long-press a voice note and choose Transcribe with test
+model; the panel shows the text, the time and the memory. Test transcripts stay in memory only.
+"Delete downloaded test models" removes the 1.7B only; the app's 0.6B and the VAD stay.
 
 A debug build cannot install over a release build of Shroud: the two are signed with different
 keys. To put the debug build on a phone beside the release app, give it its own application id:
@@ -171,7 +183,8 @@ expect.
 
 ### Transcription benchmark (P7)
 
-The P7 gate asks for a worst real-time factor (transcription time ÷ audio length) of at most 0.3
+This benchmark measures whisper.cpp, the app's transcription engine before Qwen3-ASR replaced it;
+it still runs for comparison. The P7 gate asks for a worst real-time factor (transcription time ÷ audio length) of at most 0.3
 with `ggml-base-q5_1` on three physical phones. **Only emulator numbers exist so far**, and the
 emulators fail the gate; the phone measurement is still owed. Emulator runs (whisper.cpp 1.9.4,
 4 threads, CPU backend `libggml-cpu-android_armv8.2_2.so`, arm64 AOSP images on an Apple-silicon
@@ -229,7 +242,7 @@ e2e/repro-build.sh
 ```
 
 16 KB: `app/src/main/cpp/check-native.sh` is POSIX sh. It checks ELF LOAD alignment of every `.so`
-in the APK (whisper, ggml, libc++ and WebRTC) and runs `zipalign -P 16`. A split APK must contain
+in the APK (whisper, ggml, libc++, WebRTC, sherpa-onnx and ONNX Runtime) and runs `zipalign -P 16`. A split APK must contain
 its own ABI; any other APK must contain both. It needs `build-tools;36.0.0` for `zipalign` and
 `llvm-readelf` from NDK `30.0.16248370`.
 

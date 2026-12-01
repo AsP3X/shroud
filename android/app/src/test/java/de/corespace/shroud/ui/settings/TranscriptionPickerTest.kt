@@ -51,10 +51,10 @@ class TranscriptionPickerTest {
             TranscriptionInstallState(TranscriptionInstallState.Phase.Downloading, fraction, determinate, languageName = null, messageId = null)
         fun title(state: TranscriptionInstallState) =
             listOfNotNull(TranscriptionPicker.DOWNLOAD_TITLE, TranscriptionPicker.downloadPercent(state)).joinToString(" ")
-        assertEquals("Downloading Whisper… 42%", title(state(0.42, true)))
-        assertEquals("Downloading Whisper… 1%", title(state(0.005, true)))
-        assertEquals("Downloading Whisper…", title(state(0.004, true)))
-        assertEquals("Downloading Whisper…", title(state(0.5, false)))
+        assertEquals("Downloading speech model… 42%", title(state(0.42, true)))
+        assertEquals("Downloading speech model… 1%", title(state(0.005, true)))
+        assertEquals("Downloading speech model…", title(state(0.004, true)))
+        assertEquals("Downloading speech model…", title(state(0.5, false)))
         assertEquals(0.02f, TranscriptionPicker.barFraction(state(0.0, true)), 0f)
         assertEquals(0.5f, TranscriptionPicker.barFraction(state(0.5, true)), 0f)
     }
@@ -62,10 +62,11 @@ class TranscriptionPickerTest {
     @Test
     fun copy() {
         assertEquals(
-            "Voice messages are transcribed on this device with Whisper. Audio never leaves it. The model downloads once, the first " +
-                "time you transcribe, then works for every language.",
+            "Voice messages are transcribed on this device. Audio never leaves it. The model, about 1 GB, downloads once, the first " +
+                "time you transcribe.",
             TranscriptionPicker.HEADER,
         )
-        assertEquals("Detects the spoken language. Remembers it per chat when Whisper is unsure.", TranscriptionPicker.AUTOMATIC_SUBTITLE)
+        assertEquals("Detects the spoken language.", TranscriptionPicker.AUTOMATIC_SUBTITLE)
+        assertEquals("Downloading speech model…", TranscriptionPicker.DOWNLOAD_TITLE)
     }
 }

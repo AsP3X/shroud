@@ -567,7 +567,7 @@
       "text": "ONNXRuntime-LICENSE.txt",
       "kind": "Native code",
       "artifacts": [
-        "libonnxruntime.so (com.k2fsa.sherpa:sherpa-onnx:2.0.3); debug builds only"
+        "libonnxruntime.so (com.k2fsa.sherpa:sherpa-onnx:2.0.3, android/vendor/sherpa-onnx)"
       ]
     },
     {
@@ -622,7 +622,7 @@
       "text": "Qwen3-ASR-LICENSE.txt",
       "kind": "Model",
       "artifacts": [
-        "Debug builds only: downloaded by the test engine from huggingface.co; not in the APK"
+        "Downloaded on first use from huggingface.co (0.6B; the 1.7B only as a debug-build test model); not in the APK"
       ]
     },
     {
@@ -631,9 +631,9 @@
       "version": "2.0.3",
       "license": "Apache-2.0",
       "text": "sherpa-onnx-LICENSE.txt",
-      "kind": "Native code",
+      "kind": "Library",
       "artifacts": [
-        "libsherpa-onnx-jni.so (com.k2fsa.sherpa:sherpa-onnx:2.0.3, android/vendor/sherpa-onnx); debug builds only"
+        "com.k2fsa.sherpa:sherpa-onnx:2.0.3"
       ]
     },
     {
@@ -644,7 +644,7 @@
       "text": "Silero-VAD-LICENSE.txt",
       "kind": "Model",
       "artifacts": [
-        "Debug builds only: downloaded by the test engine from huggingface.co/csukuangfj/vad; not in the APK"
+        "Downloaded on first use from huggingface.co/csukuangfj/vad; not in the APK"
       ]
     },
     {

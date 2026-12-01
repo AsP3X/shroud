@@ -1,9 +1,11 @@
 # Vendored: sherpa-onnx 2.0.3 (Android AAR, repacked)
 
-On-device speech recognition with ONNX Runtime for the **debug-only** Qwen3-ASR test engine
-(`app/src/debug/.../SherpaQwenEngine.kt`; design doc
-`docs/superpowers/specs/2026-11-30-qwen3-asr-test-engine-design.md`). It is a
-`debugImplementation` dependency: release APKs contain none of it.
+On-device speech recognition with ONNX Runtime for the app's voice-note transcription with
+Qwen3-ASR (`app/src/main/.../SherpaQwenEngine.kt`; design doc
+`docs/superpowers/specs/2026-11-30-qwen3-asr-test-engine-design.md`). It is an `implementation`
+dependency: every APK, release included, contains both libraries of its ABI. Its native code finds
+the Kotlin classes of `com.k2fsa.sherpa.onnx` by name and reads their fields by name, and the AAR
+ships no consumer rules, so `app/proguard-rules.pro` keeps the whole package with its members.
 
 | | |
 | --- | --- |

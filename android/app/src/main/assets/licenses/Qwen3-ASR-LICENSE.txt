@@ -1,8 +1,7 @@
 Qwen3-ASR model weights (0.6B and 1.7B, int8 ONNX exports for sherpa-onnx)
 https://github.com/QwenLM/Qwen3-ASR
-Debug builds only: downloaded by the Qwen3-ASR test engine from huggingface.co
-(csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25, thieunv-asilla/sherpa-onnx-qwen3-asr-1.7B-int8);
-not part of the APK.
+Downloaded on first use from huggingface.co (csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25;
+debug builds' test model: thieunv-asilla/sherpa-onnx-qwen3-asr-1.7B-int8); not part of the APK.
 Copyright (c) Alibaba Cloud (the Qwen team).
 Licensed under the Apache License, Version 2.0 (below).
 
