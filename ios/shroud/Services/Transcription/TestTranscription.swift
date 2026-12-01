@@ -10,7 +10,7 @@ import UIKit
 /// history, so a test result cannot reach any of them. It keeps no file and writes no log;
 /// failures reach `states` only as one of a few fixed sentences chosen by `sentence(for:)`. An
 /// engine error's own text is shown only for the cases whose text is fixed (`.unavailable`, and the
-/// Qwen engine's own two `.failed` sentences, among them `couldNotLoad`); any other `.failed(_)`
+/// Qwen engine's own `.failed` sentence; `.modelLoadFailed` shows `couldNotLoad`); any other `.failed(_)`
 /// text (WhisperKit and CoreML descriptions can carry model file paths) and every other error
 /// becomes `genericFailure`.
 ///
@@ -35,11 +35,15 @@ final class TestTranscription {
     static let languageHintKey = "transcription.test.languageHint"
     /// The second WhisperKit instance's id, so its ready marker never marks the real model.
     static let whisperTestEngineID = "whisperkit-test"
+    /// The test path's own Qwen3-ASR instance's id. Not the app's `sherpa-qwen3`: a test run (with the
+    /// 1.7B, say) must never overwrite the ready marker voice notes rely on.
+    nonisolated static let qwenTestEngineID = "sherpa-qwen3-test"
     static let noSpeech = "No speech found"
     static let notDownloaded = "This test model is not downloaded."
     static let genericFailure = "The test model could not transcribe this note."
-    /// The Qwen engine's sentence for installed files it could not load; the same text as Android.
-    static let couldNotLoad = SherpaQwenEngine.loadFailedMessage
+    /// The sentence for `.modelLoadFailed` (installed files the engine could not load); the same
+    /// text as Android. Voice notes show their own sentence for it.
+    static let couldNotLoad = "The test model could not be loaded on this phone."
     /// How often a run samples the memory footprint for its peak.
     nonisolated static let peakSampleInterval: Duration = .milliseconds(100)
 
@@ -485,10 +489,12 @@ final class TestTranscription {
         case .modelUnavailable:
             // The normal sentence says to check the connection; a test model never downloads on demand.
             notDownloaded
+        case .modelLoadFailed:
+            // The normal sentence names "the speech model"; the panel says it is the test model.
+            couldNotLoad
         case let .failed(text):
-            // Only the Qwen engine's own constants are safe; any other text may carry a path or content.
-            text == SherpaQwenEngine.failedMessage || text == SherpaQwenEngine.loadFailedMessage
-                ? text : genericFailure
+            // Only the Qwen engine's own constant is safe; any other text may carry a path or content.
+            text == SherpaQwenEngine.failedMessage ? text : genericFailure
         }
     }
 
@@ -502,11 +508,18 @@ final class TestTranscription {
         }
     }
 
+    /// The test path's Qwen3-ASR engine: its own instance and id (`qwenTestEngineID`) on the app's
+    /// model store, which never downloads inside a run (a missing model is "not downloaded").
+    nonisolated static func makeQwenTestEngine() -> SherpaQwenEngine {
+        SherpaQwenEngine(id: qwenTestEngineID, store: QwenModelStore.shared, downloadsMissingModel: false)
+    }
+
     // Human: The real collaborators. None of them can reach a message store, sharing or the language
     // history: the closures capture only the model store, the decoder and the language pin. App lock
     // is signalled by `RootView` (the app posts no notification for it); memory warnings arrive here.
-    // Agent: CREATES SherpaQwenEngine(QwenModelStore.shared) and WhisperKitEngine("whisperkit-test")
-    // lazily; READS UserDefaults.standard ready markers; OBSERVES didReceiveMemoryWarningNotification.
+    // Agent: CREATES SherpaQwenEngine("sherpa-qwen3-test", QwenModelStore.shared, never downloading)
+    // and WhisperKitEngine("whisperkit-test") lazily; READS UserDefaults.standard ready markers;
+    // OBSERVES didReceiveMemoryWarningNotification.
     private static func makeShared() -> TestTranscription {
         let slot = TranscriptionModelSlot.shared
         let coordinator = TestTranscription(
@@ -515,7 +528,7 @@ final class TestTranscription {
             makeSession: { engine in
                 TranscriptionSession(engine: engine, modelKey: modelKey, slotOwner: .test, slot: slot)
             },
-            qwenEngine: { SherpaQwenEngine(store: QwenModelStore.shared) },
+            qwenEngine: { makeQwenTestEngine() },
             whisperTestEngine: { WhisperKitEngine(id: whisperTestEngineID) },
             qwenInstalled: { await QwenModelStore.shared.isInstalled($0) },
             whisperInstalled: { whisperModelIsDownloaded($0) },

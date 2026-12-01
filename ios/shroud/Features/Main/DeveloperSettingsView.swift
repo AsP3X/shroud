@@ -96,7 +96,7 @@ enum DeveloperCopy {
     static let unofficialNote = "Unofficial build. May not load on this phone."
     static let delete = "Delete downloaded test models"
     static let deleteTitle = "Delete downloaded test models?"
-    static let deleteMessage = "Removes the Qwen3-ASR files from this phone and turns the test model off. Whisper models stay."
+    static let deleteMessage = "Removes the Qwen3-ASR 1.7B files from this phone and turns the test model off. The app's own model and Whisper models stay."
     static let deleteConfirm = "Delete"
     static let whisperDownloadHint = "Download in Settings › Transcription"
     static let busyHint = "Another download is running."
@@ -176,7 +176,7 @@ enum DeveloperCopy {
 /// the screen is left and a second one cannot start. Which models are on disk is read again
 /// whenever a download ends, the selection changes or a delete finished.
 /// Agent: READS/WRITES `TestTranscription.shared.selectedModel` and `.languageHintEnabled`; CALLS `QwenDownloads.shared`
-/// (start, cancel, deleteAllModels); READS `QwenModelStore.shared.isInstalled` and the Whisper ready
+/// (start, cancel, deleteTestModels); READS `QwenModelStore.shared.isInstalled` and the Whisper ready
 /// markers through `TestTranscription.whisperModelIsDownloaded`. Never starts a Whisper download.
 struct DeveloperSettingsView: View {
     @State private var test = TestTranscription.shared
@@ -240,7 +240,7 @@ struct DeveloperSettingsView: View {
         .alert(DeveloperCopy.deleteTitle, isPresented: $confirmingDelete) {
             Button(DeveloperCopy.deleteConfirm, role: .destructive) {
                 // On the holder's own task: leaving this screen does not cut the delete short.
-                downloads.deleteAllModels()
+                downloads.deleteTestModels()
             }
             Button(DeveloperCopy.cancel, role: .cancel) {}
         } message: {

@@ -314,6 +314,41 @@ struct QwenModelStoreTests {
         #expect(left.isEmpty)
     }
 
+    /// The Developer screen's delete: one model's folder goes; the other model and the VAD stay.
+    @Test func deleteModelRemovesOnlyThatModel() async throws {
+        let fixture = Fixture()
+        defer { fixture.cleanup() }
+        let store = fixture.store()
+        let files = FileManager.default
+        let small = await store.directory(for: .qwen3_0_6b).appendingPathComponent("encoder.int8.onnx")
+        let large = await store.directory(for: .qwen3_1_7b).appendingPathComponent("tokenizer/vocab.json")
+        let vad = await store.vadFile()
+        for url in [small, large, vad] {
+            try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data([1, 2, 3]).write(to: url)
+        }
+        await store.deleteModel(.qwen3_1_7b)
+        #expect(!files.fileExists(atPath: await store.directory(for: .qwen3_1_7b).path))
+        #expect(files.fileExists(atPath: small.path))
+        #expect(files.fileExists(atPath: vad.path))
+    }
+
+    /// The app's engine and the Developer screen can install at once; the second waits for the
+    /// first and then finds the files in place, so no file is fetched twice into the same `.part`.
+    @Test(.timeLimit(.minutes(1)))
+    func overlappingInstallsRunOneAfterTheOther() async throws {
+        let fixture = Fixture()
+        defer { fixture.cleanup() }
+        fixture.serve()
+        let store = fixture.store()
+        async let first: Void = store.install(.qwen3_0_6b)
+        async let second: Void = store.install(.qwen3_0_6b)
+        _ = try await (first, second)
+        #expect(await store.isInstalled(.qwen3_0_6b))
+        #expect(StubProtocol.requestCount(host: fixture.host) == 3)
+        #expect(leftovers(in: fixture.directory).isEmpty)
+    }
+
     @Test func theModelDirectoryIsExcludedFromBackup() async throws {
         let fixture = Fixture()
         defer { fixture.cleanup() }

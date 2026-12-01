@@ -1,13 +1,17 @@
 import Foundation
 
-/// Where the debug Qwen3-ASR test engine keeps its downloaded model files, and how they get there.
+/// Where the Qwen3-ASR models live on the phone, and how they get there: the app's voice-note model
+/// (0.6B) and the debug Developer screen's test model (1.7B).
 ///
 /// Human: One folder per model (`<dir>/<model raw value>/<catalogue path>`) plus the shared Silero VAD
 /// (`<dir>/vad/silero_vad.onnx`). Every file is fetched by `PinnedModelDownloader`, so a file in place
 /// has already matched its pinned hash. `isInstalled` only compares sizes (hashing 2 GB on every
-/// check would be slow). The folder is excluded from backup, like WhisperKit's.
+/// check would be slow). The folder is excluded from backup, like WhisperKit's, and survives Log Out.
+/// Installs run one at a time: the app's engine and the Developer screen can both ask for one, and
+/// two fetches of the same file (the VAD is shared) would write the same `.part`.
 /// Agent: READS/WRITES `directory`; HTTP via downloader to `baseURL/<repo>/resolve/<revision>/<path>`;
-/// WRITES isExcludedFromBackup on the directory; deleteAll REMOVES every child of `directory`.
+/// WRITES isExcludedFromBackup on the directory; deleteModel REMOVES one model's folder; deleteAll
+/// REMOVES every child of `directory`.
 actor QwenModelStore {
     static let defaultBaseURL = URL(string: "https://huggingface.co")!
 
@@ -16,6 +20,9 @@ actor QwenModelStore {
     private let baseURL: URL
     private let models: [QwenModelSpec]
     private let vad: QwenModelSpec
+    /// True while an `install` runs; later ones wait in `installWaiters`, first come first served.
+    private var installing = false
+    private var installWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// `Application Support/qwen3-asr`, the store's default home.
     nonisolated static func defaultDirectory() -> URL {
@@ -61,7 +68,8 @@ actor QwenModelStore {
 
     /// Downloads whatever is missing, verified file by file. Safe to call again after a failure or
     /// cancellation: complete files are skipped, a leftover `.part` is deleted and fetched again.
-    /// `progress` is the fraction of all bytes (model plus VAD), 0...1.
+    /// `progress` is the fraction of all bytes (model plus VAD), 0...1. Waits for an install already
+    /// running (a caller cancelled while waiting throws once its turn comes, without fetching).
     func install(
         _ id: TranscriptionModelID,
         progress: (@Sendable (Double) -> Void)? = nil
@@ -69,6 +77,9 @@ actor QwenModelStore {
         guard let spec = models.first(where: { $0.id == id }) else {
             throw TranscriptionEngineError.modelUnavailable
         }
+        await acquireInstall()
+        defer { releaseInstall() }
+        try Task.checkCancellation()
         Self.prepareDirectory(directory)
         let items = try plan(for: spec)
         let total = items.reduce(Int64(0)) { $0 + $1.file.sizeBytes }
@@ -84,11 +95,35 @@ actor QwenModelStore {
         progress?(1)
     }
 
+    /// Removes one model's folder. The VAD and the other model stay.
+    func deleteModel(_ id: TranscriptionModelID) {
+        try? FileManager.default.removeItem(at: directory(for: id))
+    }
+
     /// Removes every downloaded file, models and VAD.
     func deleteAll() {
         let files = FileManager.default
         let children = (try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         for child in children { try? files.removeItem(at: child) }
+    }
+
+    // MARK: - One install at a time
+
+    private func acquireInstall() async {
+        guard installing else {
+            installing = true
+            return
+        }
+        await withCheckedContinuation { installWaiters.append($0) }
+    }
+
+    /// Hands the turn straight to the next waiter, so no newcomer slips in between.
+    private func releaseInstall() {
+        if installWaiters.isEmpty {
+            installing = false
+        } else {
+            installWaiters.removeFirst().resume()
+        }
     }
 
     // MARK: - Paths
@@ -170,8 +205,9 @@ nonisolated private final class ByteCounter: @unchecked Sendable {
 }
 
 extension QwenModelStore {
-    /// The app's one store: the test coordinator's engine, the Developer screen and the load test
-    /// all see the same files through it. Tests build their own stores.
+    /// The app's one store: the voice-note engine, and in debug builds the test coordinator's
+    /// engine, the Developer screen and the load test, all see the same files through it. Tests
+    /// build their own stores.
     static let shared = QwenModelStore(
         downloader: PinnedModelDownloader(session: URLSession(configuration: .default))
     )

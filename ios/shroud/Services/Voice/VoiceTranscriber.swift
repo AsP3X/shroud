@@ -4,7 +4,7 @@ import Observation
 
 /// Live install/transcribe status for the voice-bubble progress UI.
 ///
-/// Human: The Whisper model is a few hundred megabytes. A spinner that says "Transcribing…"
+/// Human: The speech model (Qwen3-ASR 0.6B) is about 1 GB. A spinner that says "Transcribing…"
 /// while the phone is actually downloading looks like a hang. This is the single source of
 /// that progress so the bubble that kicked off the job can show a determinate bar.
 @MainActor
@@ -72,8 +72,8 @@ final class TranscriptionModelInstall {
 }
 
 /// App-facing transcription API. Chat and recording keep calling this; the engine behind it
-/// is `TranscriptionSession` so we can swap Whisper models (or the whole backend) without
-/// rewriting ConversationView.
+/// is `TranscriptionSession` (Qwen3-ASR since it replaced Whisper), so the model or the whole
+/// backend can change without rewriting ConversationView.
 ///
 /// Human: Harmony's helper called WhisperKit from every site and hard-coded decode knobs.
 /// This facade is the same shape the rest of Shroud already uses, and the improvable part
@@ -82,6 +82,8 @@ enum VoiceTranscriber {
     enum TranscribeError: Error, LocalizedError {
         case unavailable
         case modelUnavailable
+        /// The model is on the phone but could not be loaded (usually memory).
+        case modelLoadFailed
         case failed(String)
 
         var errorDescription: String? {
@@ -90,6 +92,8 @@ enum VoiceTranscriber {
                 TranscriptionEngineError.unavailable.errorDescription
             case .modelUnavailable:
                 TranscriptionEngineError.modelUnavailable.errorDescription
+            case .modelLoadFailed:
+                TranscriptionEngineError.modelLoadFailed.errorDescription
             case let .failed(msg): msg
             }
         }
@@ -148,8 +152,8 @@ enum VoiceTranscriber {
 
     /// Shared by both entry points: progress for the bubble, the model, the decode, the cleanup.
     ///
-    /// Agent: CALLS session.prepare (may download Whisper), then `decode` with the voice-note
-    /// request; WRITES TranscriptionLanguageMemory when the note settled its language.
+    /// Agent: CALLS session.prepare (may download the speech model), then `decode` with the
+    /// voice-note request; WRITES TranscriptionLanguageMemory when the note settled its language.
     private static func transcribe(
         contextualStrings: [String],
         conversationID: UUID?,
@@ -164,7 +168,7 @@ enum VoiceTranscriber {
             try await session.prepare { fraction in
                 Task { @MainActor in
                     TranscriptionModelInstall.shared.downloading(
-                        languageName: "Whisper",
+                        languageName: "speech model",
                         fraction: fraction,
                         determinate: fraction > 0
                     )
@@ -192,6 +196,8 @@ enum VoiceTranscriber {
 
         let output = decoded.output
         let text = VoiceTranscript.cleaned(output.text)
+        // Qwen3-ASR returns no language probability, so since it replaced Whisper this never records
+        // and the per-chat history no longer learns.
         if let code = output.language, let heard = output.languageProbability, !text.isEmpty {
             let weight = VoiceTranscript.learningWeight(audioSeconds: decoded.seconds, languageProbability: heard)
             if weight > 0 {
@@ -216,7 +222,7 @@ enum VoiceTranscriber {
             try await TranscriptionSession.shared.prepare { fraction in
                 Task { @MainActor in
                     TranscriptionModelInstall.shared.downloading(
-                        languageName: "Whisper",
+                        languageName: "speech model",
                         fraction: fraction,
                         determinate: fraction > 0
                     )
@@ -233,16 +239,17 @@ enum VoiceTranscriber {
         TranscriptionLanguage.whisperLocales
     }
 
-    /// Whisper has no one-minute ceiling; kept so older call sites still compile.
+    /// The engine has no one-minute ceiling (it cuts a note at pauses); kept so older call sites
+    /// still compile.
     static func supportsLongForm(locale: Locale = .current) async -> Bool { true }
 
     static func modelIsInstalled(locale: Locale = .current) async -> Bool {
         await TranscriptionSession.shared.isPrepared
     }
 
-    /// The pin, else one decode in the language Whisper detects, weighed with the device's
-    /// languages and this chat's history (`SpokenLanguagePick`). A note is never decoded again in
-    /// a language Whisper did not hear: forced, it translates.
+    /// The pin when Qwen3-ASR knows it (`QwenLanguage`), else the model detects the language
+    /// itself. The device's languages and this chat's history still go in the request; Qwen3-ASR
+    /// does not use them (they weighed Whisper's detection, `SpokenLanguagePick`).
     private static func voiceNoteRequest(
         contextualStrings: [String],
         conversationID: UUID?
@@ -259,6 +266,7 @@ enum VoiceTranscriber {
         switch error {
         case .unavailable: .unavailable
         case .modelUnavailable: .modelUnavailable
+        case .modelLoadFailed: .modelLoadFailed
         case let .failed(message): .failed(message)
         }
     }

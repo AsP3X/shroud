@@ -6,10 +6,25 @@ import Foundation
 ///
 /// Human: Actor methods are re-entrant across `await`, so without the bookkeeping below two
 /// callers (the prefetch at record start and the transcription at send) would each start their
-/// own multi-hundred-megabyte download, and two notes could decode at once on one Whisper
-/// instance. `prepare` is single-flight per model; transcriptions run one at a time, in order.
+/// own download of the 1 GB model, and two notes could decode at once on one engine instance.
+/// `prepare` is single-flight per model; transcriptions run one at a time, in order.
 actor TranscriptionSession {
-    static let shared = TranscriptionSession()
+    /// The app's session: Qwen3-ASR (`SherpaQwenEngine`, id `sherpa-qwen3`) on the app's model
+    /// store, downloading the model the first time a note is transcribed.
+    static let shared = TranscriptionSession(engine: makeAppEngine(), modelKey: TranscriptionSession.appModelKey)
+
+    /// The app session's engine: id `sherpa-qwen3`, downloading a missing model on first use.
+    nonisolated static func makeAppEngine() -> SherpaQwenEngine {
+        SherpaQwenEngine(store: QwenModelStore.shared, downloadsMissingModel: true)
+    }
+
+    /// The app session's model key. Nothing writes it yet; with no valid Qwen3 id stored the
+    /// session uses `TranscriptionModelID.default`. A new key on purpose: installs from the Whisper
+    /// era keep `base`/`small`/`medium` under `legacyWhisperModelKey`, which is no longer read (and
+    /// not deleted).
+    nonisolated static let appModelKey = "transcription.qwen.model"
+    /// Where Whisper-era builds kept their model choice. Read by nothing; kept for the record.
+    nonisolated static let legacyWhisperModelKey = "transcription.model"
 
     /// UserDefaults key the selected model is read from. The debug test engine passes its own, so
     /// choosing a model there never changes the one real notes use.
@@ -31,8 +46,8 @@ actor TranscriptionSession {
     private let slot: TranscriptionModelSlot
 
     init(
-        engine: any TranscriptionEngine = WhisperKitEngine(),
-        modelKey: String = "transcription.model",
+        engine: any TranscriptionEngine,
+        modelKey: String = TranscriptionSession.appModelKey,
         defaults: UserDefaults = .standard,
         slotOwner: SlotOwner = .normal,
         slot: TranscriptionModelSlot = .shared
@@ -45,8 +60,8 @@ actor TranscriptionSession {
     }
 #else
     init(
-        engine: any TranscriptionEngine = WhisperKitEngine(),
-        modelKey: String = "transcription.model",
+        engine: any TranscriptionEngine,
+        modelKey: String = TranscriptionSession.appModelKey,
         defaults: UserDefaults = .standard
     ) {
         self.engine = engine
@@ -63,23 +78,23 @@ actor TranscriptionSession {
         loaded = nil
     }
 
-    /// With the standard key only a Whisper model counts: a stored Qwen3 id (or junk) falls back to
-    /// `.default`, so real notes never run on the test engine's model. A custom key returns any
-    /// valid id.
+    /// With the app's key only a Qwen3 id counts: anything else stored there (a Whisper id, junk)
+    /// or nothing falls back to `.default`, so voice notes can only run on a Qwen3-ASR model, the
+    /// one engine the app session has. A custom key (the debug test sessions) returns any valid id,
+    /// Whisper included, else `.default`.
     var selectedModel: TranscriptionModelID {
         if let raw = defaults.string(forKey: modelDefaultsKey),
            let model = TranscriptionModelID(rawValue: raw),
-           modelDefaultsKey != Self.standardModelKey || model.family == .whisper
+           modelDefaultsKey != Self.appModelKey || model.family == .qwen3
         {
             return model
         }
         return .default
     }
 
-    private static let standardModelKey = "transcription.model"
-
     /// Asks the engine to free its model and forgets that it was loaded, so the next transcription
-    /// prepares (and loads) again.
+    /// prepares (and loads) again. Cancels a prepare in flight; the slot's evictor and model
+    /// switches use it. For memory relief use `releaseMemory`, which cancels nothing.
     func unload() async {
         preparing?.task.cancel()
         preparing = nil
@@ -87,12 +102,27 @@ actor TranscriptionSession {
         await engine.unload()
     }
 
+    // Human: The app's answer to a memory warning, the app locking and the app going to the
+    // background (`TranscriptionMemoryRelief`). The loaded model (1.5–1.9 GB for Qwen3-ASR 0.6B) is
+    // freed, but never under a running transcription: the unload is queued behind every
+    // transcription already queued (`oneAtATime`), and the engine's own gate orders it after a load
+    // or decode in flight. Unlike `unload` it cancels no prepare, so a download or a note being
+    // transcribed carries on; the model a prepare in flight loads is freed once it is done, and the
+    // engine loads it again for the next note (`SherpaQwenEngine.transcribe` reloads after `unload`).
+    // Agent: QUEUES engine.unload behind queueTail; SETS loaded = nil afterwards; touches no slot.
+    func releaseMemory() async {
+        let engine = self.engine
+        _ = try? await oneAtATime { await engine.unload() }
+        loaded = nil
+    }
+
     func selectModel(_ model: TranscriptionModelID) {
         defaults.set(model.rawValue, forKey: modelDefaultsKey)
     }
 
-    /// "This model was downloaded before" marker, per engine, so a test double can never mark
-    /// the real Whisper model as installed (that made guarded tests download it mid-run).
+    /// "This model was downloaded before" marker, per engine, so a test double (or the debug test
+    /// engine, `sherpa-qwen3-test`) can never mark the app's model as installed (that made guarded
+    /// tests download it mid-run).
     private var readyKey: String { Self.readyKey(engineID: engine.id) }
 
     /// The ready-marker key of the engine with `engineID`; its value is the model it last prepared.
@@ -194,7 +224,7 @@ actor TranscriptionSession {
 #endif
     }
 
-    /// Runs `work` after every transcription queued before it. Whisper keeps the whole model in
+    /// Runs `work` after every transcription queued before it. An engine keeps the whole model in
     /// memory and one instance must not decode two notes at once.
     private func oneAtATime<T: Sendable>(
         _ work: @escaping @Sendable () async throws -> T

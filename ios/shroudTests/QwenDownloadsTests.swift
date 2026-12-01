@@ -24,6 +24,14 @@ struct QwenDownloadsTests {
         /// The fake `UIApplication.isIdleTimerDisabled`, and every value the holder set on it.
         var idleTimerDisabled = false
         var idleTimerSets: [Bool] = []
+        /// The holder's `ScreenAwake`, over the fake idle timer above.
+        lazy var screenAwake = ScreenAwake(
+            isDisabled: { [unowned self] in self.idleTimerDisabled },
+            setDisabled: { [unowned self] disabled in
+                self.idleTimerDisabled = disabled
+                self.idleTimerSets.append(disabled)
+            }
+        )
 
         func downloads(
             install: ((TranscriptionModelID, @escaping @Sendable (Double) -> Void) async throws -> Void)? = nil
@@ -34,17 +42,13 @@ struct QwenDownloadsTests {
                     try await self.waitForGate()
                 },
                 isInstalled: { [unowned self] _ in self.installedOnDisk },
-                deleteAll: { [unowned self] in self.events.append("deleteAll") },
+                deleteTestFiles: { [unowned self] in self.events.append("deleteTestFiles") },
                 selection: { [unowned self] in self.selection },
                 select: { [unowned self] model in
                     self.selection = model
                     self.events.append("select \(model?.rawValue ?? "off")")
                 },
-                idleTimerIsDisabled: { [unowned self] in self.idleTimerDisabled },
-                setIdleTimerDisabled: { [unowned self] disabled in
-                    self.idleTimerDisabled = disabled
-                    self.idleTimerSets.append(disabled)
-                }
+                screenAwake: screenAwake
             )
         }
 
@@ -380,7 +384,7 @@ struct QwenDownloadsTests {
         deleted.start(.qwen3_0_6b)
         await until { rig.installs == 2 }
         #expect(rig.idleTimerDisabled)
-        await deleted.deleteAllModels().value
+        await deleted.deleteTestModels().value
         #expect(!rig.idleTimerDisabled)
         #expect(rig.idleTimerSets == [true, false, true, false, true, false])
     }
@@ -411,13 +415,19 @@ struct QwenDownloadsTests {
         let diskBefore = d.diskVersion
 
         // Not awaited by any view: the holder owns the task.
-        let deletion = d.deleteAllModels()
+        let deletion = d.deleteTestModels()
         await deletion.value
 
-        #expect(rig.events == ["select off", "install ended", "select off", "deleteAll"])
+        #expect(rig.events == ["select off", "install ended", "select off", "deleteTestFiles"])
         #expect(d.state == QwenDownloadState())
         #expect(rig.selection == nil)
         #expect(d.diskVersion == diskBefore + 1)
+    }
+
+    /// The delete is wired to the 1.7B alone: the 0.6B is the app's own voice-note model.
+    @Test func theTestOnlyModelIsThe1_7B() {
+        #expect(QwenDownloads.testOnlyModel == .qwen3_1_7b)
+        #expect(QwenDownloads.testOnlyModel != TranscriptionModelID.default)
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -430,7 +440,7 @@ struct QwenDownloadsTests {
         d.start(.qwen3_0_6b)
         await until { rig.installs == 1 }
 
-        let deletion = d.deleteAllModels()
+        let deletion = d.deleteTestModels()
         d.start(.qwen3_1_7b)
         await deletion.value
         await d.waitUntilIdle()

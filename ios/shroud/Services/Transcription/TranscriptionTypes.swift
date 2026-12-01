@@ -1,15 +1,16 @@
 import Foundation
 
-/// Which runtime a model id belongs to. Only Whisper is offered to people; Qwen3 is a debug-only
-/// test engine.
+/// Which runtime a model id belongs to. Voice notes run on Qwen3-ASR (`SherpaQwenEngine`); Whisper
+/// is kept only as a model the debug Developer screen can compare against.
 nonisolated enum TranscriptionModelFamily: Sendable {
     case whisper
     case qwen3
 }
 
 /// Named model weights. Adding a case is how we ship a better model later without
-/// touching chat or recording code. The `qwen3_*` cases belong to the debug-only test engine and
-/// are never offered to users: UI that lists models uses `whisperModels`, not `allCases`.
+/// touching chat or recording code. Voice notes use `default` (Qwen3-ASR 0.6B); the Whisper cases
+/// and Qwen3-ASR 1.7B are only test models on the debug Developer screen, and no screen offers
+/// people a choice.
 nonisolated enum TranscriptionModelID: String, CaseIterable, Sendable {
     case base
     case small
@@ -17,10 +18,12 @@ nonisolated enum TranscriptionModelID: String, CaseIterable, Sendable {
     case qwen3_0_6b = "qwen3-0.6b"
     case qwen3_1_7b = "qwen3-1.7b"
 
-    /// Voice notes default to `small`: a real jump over Apple Speech, still a one-time download.
-    static let `default`: TranscriptionModelID = .small
+    /// The model voice notes are transcribed with: Qwen3-ASR 0.6B, the official sherpa-onnx package
+    /// (about 1 GB, downloaded the first time a note is transcribed).
+    static let `default`: TranscriptionModelID = .qwen3_0_6b
 
-    /// The models people may pick from. Never `allCases`: that holds the test-only Qwen3 ids too.
+    /// The Whisper models, for the debug Developer screen's test list. Never `allCases`: that holds
+    /// the Qwen3 ids too.
     static var whisperModels: [TranscriptionModelID] { [.base, .small, .medium] }
 
     var family: TranscriptionModelFamily {
@@ -370,6 +373,9 @@ nonisolated struct TranscriptionOutput: Sendable, Equatable {
 nonisolated enum TranscriptionEngineError: Error, LocalizedError, Equatable {
     case unavailable
     case modelUnavailable
+    /// The model's files are all on the phone, but the engine could not load them (sherpa-onnx
+    /// returned no recogniser or no VAD; on a phone usually not enough memory).
+    case modelLoadFailed
     case failed(String)
 
     var errorDescription: String? {
@@ -378,6 +384,8 @@ nonisolated enum TranscriptionEngineError: Error, LocalizedError, Equatable {
             "On-device transcription is not available on this device."
         case .modelUnavailable:
             "Couldn't download the transcription model. Check your connection and try again."
+        case .modelLoadFailed:
+            "The speech model could not be loaded on this phone."
         case let .failed(message):
             message
         }

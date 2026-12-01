@@ -8,6 +8,12 @@ import Testing
 /// `MessageMenuActionTest` cases, translated. Pure: no view is rendered.
 @MainActor
 struct DeveloperSettingsTests {
+    /// The delete removes only the 1.7B now; the 0.6B is the app's own model.
+    @Test func theDeleteMessageSaysTheAppsModelStays() {
+        #expect(DeveloperCopy.deleteMessage
+            == "Removes the Qwen3-ASR 1.7B files from this phone and turns the test model off. The app's own model and Whisper models stay.")
+    }
+
     // MARK: Rows
 
     @Test func rowsListQwenThenWhisperWithSizesAndStatus() {

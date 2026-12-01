@@ -1539,7 +1539,7 @@ struct ConversationView: View {
                 messaging.setRecording(peerUserID: peerUserID, isRecording: true)
             }
             // With automatic transcription on, recording is a clear signal the user wants a
-            // transcript, so start fetching the language model now — it downloads while they
+            // transcript, so start fetching the speech model now — it downloads while they
             // speak instead of stalling the send. No-op once installed.
             if TranscriptionPreferences.transcribesAutomatically {
                 Task.detached(priority: .utility) { await VoiceTranscriber.prepareModel() }
@@ -1600,8 +1600,8 @@ struct ConversationView: View {
                     transcriptProvider: { messageID in
                         // Only when the user turned it on (Settings › Transcription).
                         guard TranscriptionPreferences.transcribesAutomatically else { return nil }
-                        // Never hold a note back for the one-time Whisper download (hundreds of
-                        // megabytes); it keeps going in the background since recording began.
+                        // Never hold a note back for the one-time speech-model download (about
+                        // 1 GB); it keeps going in the background since recording began.
                         guard await VoiceTranscriber.modelIsInstalled() else { return nil }
                         return try? await VoiceTranscriber.transcribe(
                             audioData: take.data,

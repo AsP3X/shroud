@@ -2,20 +2,23 @@ import Dispatch
 import Foundation
 import SherpaOnnxC
 
-/// Where the engine finds the model's files: the three questions it asks `QwenModelStore`. A seam
-/// so tests can make a load suspend at a point they control, without a model on disk.
+/// Where the engine finds the model's files, and how it fetches a missing model: the questions it
+/// asks `QwenModelStore`. A seam so tests can make a load or a download suspend at a point they
+/// control, or fail, without a model on disk or a network.
 nonisolated protocol QwenModelFiles: Sendable {
     func isInstalled(_ id: TranscriptionModelID) async -> Bool
     func directory(for id: TranscriptionModelID) async -> URL
     func vadFile() async -> URL
+    /// Downloads the model's missing files and the VAD, pinned and verified; `progress` is 0…1.
+    func install(_ id: TranscriptionModelID, progress: (@Sendable (Double) -> Void)?) async throws
 }
 
 extension QwenModelStore: QwenModelFiles {}
 
-/// Qwen3-ASR through sherpa-onnx behind `TranscriptionEngine`: the test engine the owner compares
-/// with Whisper (design doc `2026-11-30-qwen3-asr-test-engine-design.md`, "Engine"). Compiled into
-/// every build, as the library is linked into every build. Behaves like Android's
-/// `SherpaQwenEngine` so results compare across the two phones.
+/// Qwen3-ASR through sherpa-onnx behind `TranscriptionEngine`: the engine voice notes are
+/// transcribed with (`TranscriptionSession.shared`, model `TranscriptionModelID.default`), and in
+/// debug builds also a second instance (`sherpa-qwen3-test`) for the Developer screen's test model.
+/// Behaves like Android's `SherpaQwenEngine` so results compare across the two phones.
 ///
 /// Qwen3-ASR takes a bounded input (`maxTotalLen` 512 tokens for prompt, audio and text). sherpa-onnx's
 /// Silero VAD, fed one `vadWindowSize` window at a time, finds the speech in a note and cuts it at
@@ -27,21 +30,24 @@ extension QwenModelStore: QwenModelFiles {}
 /// prompt header the model can leak (`QwenOutput`) and the texts are joined (`QwenTranscriptJoin`). The
 /// request's language, when Qwen3-ASR knows it, goes in as the per-stream `language` option
 /// (`QwenLanguage`) and comes back as the output's language; otherwise the model detects per
-/// stretch and the output names none. The test coordinator fills it with its caller's hint
-/// (`TestLanguageHint`: the pin, else the chat's usual language, else the phone's). sherpa-onnx
-/// does not report the detected language.
+/// stretch and the output names none. Voice notes pass the pinned language, if any; the debug test
+/// coordinator passes its caller's hint (`TestLanguageHint`). sherpa-onnx does not report the
+/// detected language, nor any probability.
 ///
-/// `prepare` never downloads: the files come from `QwenModelStore.install`. Audio and text stay in
-/// memory and are never logged or written to disk.
+/// With `downloadsMissingModel` (the app's instance) `prepare` fetches a missing model through the
+/// store, keeping the screen awake meanwhile; without it (the test instance) a missing model is
+/// `.modelUnavailable` and the files come from the Developer screen. Audio and text stay in memory
+/// and are never logged or written to disk; a file handed to `transcribe(fileURL:)` is read, not copied.
 // Human: The actor runs on its own serial queue (like Android's `shroud-qwen` thread), so seconds of
 // synchronous model load and decode never sit on Swift's cooperative pool. sherpa-onnx's Swift
 // wrapper calls `fatalError` when a recogniser, stream, VAD or segment comes back nil, so the
 // engine makes those calls on the C API itself (`Native`) and turns a nil into an error: an
-// installed model that cannot be loaded is `.failed(loadFailedMessage)`, not a crash. Every file is
-// still checked first, so a missing one is `.modelUnavailable`.
-// Agent: READS model files via QwenModelStore paths; CALLS the sherpa-onnx C API (and the wrapper's
-// config builders, stream and segment classes) only on `queue`; `Native` is non-Sendable and never
-// leaves the actor; THROWS modelUnavailable/unavailable/failed.
+// installed model that cannot be loaded is `.modelLoadFailed`, not a crash. Every file is still
+// checked first, so a missing one is `.modelUnavailable`.
+// Agent: READS model files via QwenModelStore paths; CALLS store.install only when
+// downloadsMissingModel; CALLS the sherpa-onnx C API (and the wrapper's config builders, stream and
+// segment classes) only on `queue`; `Native` is non-Sendable and never leaves the actor; THROWS
+// modelUnavailable/modelLoadFailed/failed/CancellationError.
 actor SherpaQwenEngine: TranscriptionEngine {
     static let engineID = "sherpa-qwen3"
 
@@ -89,9 +95,6 @@ actor SherpaQwenEngine: TranscriptionEngine {
     /// The generic sentence every unexpected failure becomes (no paths, no content); Android's
     /// `TranscriptionEngineError.FAILED`.
     nonisolated static let failedMessage = "This voice message couldn't be transcribed."
-    /// The sentence for model files that are all there but that sherpa-onnx could not load (it
-    /// returned no recogniser or no VAD). The test panel shows it as it is; the same text as Android.
-    nonisolated static let loadFailedMessage = "The test model could not be loaded on this phone."
 
     nonisolated private static let sampleRate = TranscriptionPCM.sampleRate
     /// Windows fed between cancellation checks: about one second of audio, as on Android.
@@ -102,11 +105,16 @@ actor SherpaQwenEngine: TranscriptionEngine {
     /// and the pieces are cut from the engine's own PCM, so this only sizes the VAD's working buffer.
     nonisolated private static let vadBufferSeconds: Float = 60
 
-    nonisolated let id = SherpaQwenEngine.engineID
+    /// `engineID` for the app's instance; the debug test instance has its own, so its runs never
+    /// touch the app's ready marker (`TranscriptionSession.readyKey`).
+    nonisolated let id: String
     /// The recogniser's thread count (default `threads`).
     nonisolated let threadCount: Int
+    /// Whether `prepare` downloads a model that is not on the phone (the app's instance only).
+    nonisolated let downloadsMissingModel: Bool
 
     private let store: any QwenModelFiles
+    private let screenAwake: ScreenAwake
     /// Serial queue every actor job runs on; see the type's Human note.
     private nonisolated let queue = DispatchSerialQueue(label: "shroud-qwen", qos: .userInitiated)
 
@@ -132,22 +140,43 @@ actor SherpaQwenEngine: TranscriptionEngine {
     /// Calls waiting for the engine, resumed in arrival order.
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
-    init(store: any QwenModelFiles, threads: Int = SherpaQwenEngine.threads) {
+    /// - Parameters:
+    ///   - id: The ready-marker id; `engineID` for the app, `sherpa-qwen3-test` for the test path.
+    ///   - store: Where the model files are (the app passes `QwenModelStore.shared`).
+    ///   - threads: The recogniser's thread count; the load test varies it.
+    ///   - downloadsMissingModel: True for the app's instance: `prepare` installs a missing model.
+    ///   - screenAwake: Kept awake while such a download runs; tests pass one over a fake.
+    init(
+        id: String = SherpaQwenEngine.engineID,
+        store: any QwenModelFiles,
+        threads: Int = SherpaQwenEngine.threads,
+        downloadsMissingModel: Bool = false,
+        screenAwake: ScreenAwake = .shared
+    ) {
+        self.id = id
         self.store = store
         threadCount = max(1, threads)
+        self.downloadsMissingModel = downloadsMissingModel
+        self.screenAwake = screenAwake
     }
 
     // MARK: - TranscriptionEngine
 
     /// Loads `model`, first freeing a different one that is loaded. `.modelUnavailable` for a
-    /// Whisper model or when any of the model's files or the VAD is missing — checked before any
-    /// sherpa object is built. `progress` gets 1.0 once the model is loaded.
+    /// Whisper model; for a missing model or VAD, the app's instance downloads it first (reporting
+    /// 0…1 to `progress`, like `WhisperKitEngine`) and the test instance answers `.modelUnavailable`
+    /// — checked before any sherpa object is built. A failed download is `.modelUnavailable`, a
+    /// cancelled one `CancellationError`; files that are there but do not load are `.modelLoadFailed`.
+    /// `progress` is called only while downloading.
     func prepare(model: TranscriptionModelID, progress: (@Sendable (Double) -> Void)?) async throws {
         guard model.family == .qwen3 else { throw TranscriptionEngineError.modelUnavailable }
         await acquire()
         defer { release() }
         // Inside the gate, so an `unload` or `transcribe` queued earlier has run before this call looks.
-        guard await store.isInstalled(model) else { throw TranscriptionEngineError.modelUnavailable }
+        if await !store.isInstalled(model) {
+            guard downloadsMissingModel else { throw TranscriptionEngineError.modelUnavailable }
+            try await download(model, progress: progress)
+        }
         do {
             // Recorded first: after a failed load, transcribe retries this model, not the one before.
             prepared = model
@@ -163,12 +192,43 @@ actor SherpaQwenEngine: TranscriptionEngine {
         } catch {
             throw TranscriptionEngineError.failed(Self.failedMessage)
         }
-        progress?(1)
     }
 
-    /// The test path only passes samples.
-    func transcribe(fileURL _: URL, request _: TranscriptionRequest) async throws -> TranscriptionOutput {
-        throw TranscriptionEngineError.unavailable
+    // Human: Mirrors `WhisperKitEngine.prepare`: the download's progress goes to the caller (here
+    // thinned by `ProgressGate`, since the store reports every network chunk) and any failure becomes
+    // `.modelUnavailable`, whose sentence asks to check the connection. A cancelled caller gets
+    // `CancellationError`: URLSession reports its own cancel as `URLError(.cancelled)`, so the task's
+    // flag decides. The screen stays awake for the whole download (`ScreenAwake`), and the files are
+    // checked again afterwards. Runs inside the gate, so nothing loads or decodes meanwhile.
+    // Agent: CALLS screenAwake.whileRunning { store.install }; CALLS progress from the downloader's
+    // thread; THROWS CancellationError or .modelUnavailable.
+    private func download(_ model: TranscriptionModelID, progress: (@Sendable (Double) -> Void)?) async throws {
+        let gate = ProgressGate()
+        let store = self.store
+        do {
+            try await screenAwake.whileRunning {
+                try await store.install(model) { fraction in
+                    if let shown = gate.pass(fraction) { progress?(shown) }
+                }
+            }
+        } catch {
+            if Task.isCancelled || error is CancellationError { throw CancellationError() }
+            throw TranscriptionEngineError.modelUnavailable
+        }
+        try Task.checkCancellation()
+        guard await store.isInstalled(model) else { throw TranscriptionEngineError.modelUnavailable }
+    }
+
+    /// A voice note in a file: its bytes are read and decoded in memory (`InMemoryAudioDecoder`,
+    /// never a temporary copy), then transcribed like samples. An unreadable file is `.failed`.
+    func transcribe(fileURL: URL, request: TranscriptionRequest) async throws -> TranscriptionOutput {
+        let pcm: InMemoryAudioDecoder.PCM
+        do {
+            pcm = try InMemoryAudioDecoder.decode(Data(contentsOf: fileURL))
+        } catch {
+            throw TranscriptionEngineError.failed(Self.failedMessage)
+        }
+        return try await transcribe(samples: pcm.samples, sampleRate: pcm.sampleRate, request: request)
     }
 
     /// Resamples to 16 kHz, finds the speech with the VAD and decodes it in packed stretches. No
@@ -312,8 +372,8 @@ actor SherpaQwenEngine: TranscriptionEngine {
     // "cjkchar" vs ""). The wrapper stores C string pointers from Swift strings, so configs are built
     // and consumed in one synchronous scope with the path strings kept alive.
     // Agent: CALLS SherpaOnnxCreateOfflineRecognizer and SherpaOnnxCreateVoiceActivityDetector directly
-    // (the wrapper's initialisers fatalError on nil); a nil THROWS .failed(loadFailedMessage) and
-    // frees whatever was already created.
+    // (the wrapper's initialisers fatalError on nil); a nil THROWS .modelLoadFailed and frees
+    // whatever was already created.
     nonisolated private static func build(_ model: TranscriptionModelID, files: ModelFiles, threads: Int) throws -> Loaded {
         let paths = (
             conv: files.convFrontend.path, encoder: files.encoder.path, decoder: files.decoder.path,
@@ -349,7 +409,7 @@ actor SherpaQwenEngine: TranscriptionEngine {
                     maxActivePaths: 4
                 )
                 guard let recognizer = SherpaOnnxCreateOfflineRecognizer(&recognizerConfig) else {
-                    throw TranscriptionEngineError.failed(loadFailedMessage)
+                    throw TranscriptionEngineError.modelLoadFailed
                 }
 
                 let silero = sherpaOnnxSileroVadModelConfig(
@@ -369,7 +429,7 @@ actor SherpaQwenEngine: TranscriptionEngine {
                 )
                 guard let vad = SherpaOnnxCreateVoiceActivityDetector(&vadConfig, vadBufferSeconds) else {
                     SherpaOnnxDestroyOfflineRecognizer(recognizer)
-                    throw TranscriptionEngineError.failed(loadFailedMessage)
+                    throw TranscriptionEngineError.modelLoadFailed
                 }
                 return Loaded(model: model, native: Native(recognizer: recognizer, vad: vad))
             }
@@ -385,7 +445,8 @@ actor SherpaQwenEngine: TranscriptionEngine {
     // throws afterwards (its `Task.checkCancellation` runs inside the gate). Acceptable: the work in
     // front of it is bounded (one load or a decode that itself stops at the next segment), and
     // leaving the queue early would need a way to remove a continuation without ever resuming it
-    // twice or never, for no gain in a debug-only engine.
+    // twice or never. The one long holder is the app instance's first `prepare`, which downloads
+    // inside the gate; a call queued behind it needs that model anyway.
     private func acquire() async {
         guard busy else {
             busy = true

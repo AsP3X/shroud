@@ -1,7 +1,5 @@
 #if DEBUG
 import Foundation
-import Synchronization
-import UIKit
 
 /// Where Settings › Developer's Qwen download stands. At most one model downloads at a time.
 ///
@@ -21,9 +19,10 @@ struct QwenDownloadState: Equatable {
 
 /// Debug-only: runs the Developer screen's Qwen3-ASR download in the app, so it keeps going when
 /// the screen is left and cannot be started twice. The screen only reads `state` and calls
-/// `start`, `cancel` and `deleteAllModels`.
+/// `start`, `cancel` and `deleteTestModels`.
 ///
-/// It is handed the store's `install`, `isInstalled` and `deleteAll` and the test coordinator's
+/// It is handed the store's `install`, `isInstalled` and a delete of the test-only model's files
+/// (`QwenModelStore.deleteModel(.qwen3_1_7b)`) and the test coordinator's
 /// selection as closures, so it knows nothing of files. A finished download selects its model only
 /// when the files are there and the selection is still the one it was when the download started. A
 /// failed or cancelled download leaves its sentence in `state` until the next `start`.
@@ -33,12 +32,12 @@ struct QwenDownloadState: Equatable {
 // running install: it cancels the download and waits for its task to end first, and `start` does
 // nothing while a delete runs.
 // A download is a plain URLSession data task that does not survive the phone locking, so while one
-// runs the screen is kept awake (`isIdleTimerDisabled`); the value from before is put back however
-// the download ends (success, failure, cancel or delete), from the download task itself. No
-// background session: the owner keeps Shroud open, as the Developer screen asks.
-// Agent: CALLS install/isInstalled/deleteAll (the Qwen store only, never WhisperKit files) and
-// select (the test coordinator); WRITES `state` and `diskVersion`; SETS and RESTORES the idle timer
-// through the injected pair; no logging, no files of its own.
+// runs the screen is kept awake (`ScreenAwake`, shared with the app's own model download); the hold
+// ends however the download ends (success, failure, cancel or delete), from the download task
+// itself. No background session: the owner keeps Shroud open, as the Developer screen asks.
+// Agent: CALLS install/isInstalled/deleteTestFiles (the Qwen store only, never WhisperKit files, never
+// the app's 0.6B or the VAD) and select (the test coordinator); WRITES `state` and `diskVersion`;
+// CALLS screenAwake.begin/end once per download; no logging, no files of its own.
 @MainActor
 @Observable
 final class QwenDownloads {
@@ -52,7 +51,7 @@ final class QwenDownloads {
     static let shared = QwenDownloads(
         install: { model, progress in try await QwenModelStore.shared.install(model, progress: progress) },
         isInstalled: { await QwenModelStore.shared.isInstalled($0) },
-        deleteAll: { await QwenModelStore.shared.deleteAll() },
+        deleteTestFiles: { await QwenModelStore.shared.deleteModel(QwenDownloads.testOnlyModel) },
         selection: { TestTranscription.shared.selectedModel },
         select: { TestTranscription.shared.select($0) }
     )
@@ -64,11 +63,10 @@ final class QwenDownloads {
 
     @ObservationIgnored private let install: (TranscriptionModelID, @escaping @Sendable (Double) -> Void) async throws -> Void
     @ObservationIgnored private let isInstalled: (TranscriptionModelID) async -> Bool
-    @ObservationIgnored private let deleteAll: () async -> Void
+    @ObservationIgnored private let deleteTestFiles: () async -> Void
     @ObservationIgnored private let selection: () -> TranscriptionModelID?
     @ObservationIgnored private let select: (TranscriptionModelID?) -> Void
-    @ObservationIgnored private let idleTimerIsDisabled: @MainActor () -> Bool
-    @ObservationIgnored private let setIdleTimerDisabled: @MainActor (Bool) -> Void
+    @ObservationIgnored private let screenAwake: ScreenAwake
 
     /// The running download and the token its writes are checked against.
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -79,28 +77,29 @@ final class QwenDownloads {
     /// - Parameters:
     ///   - install: Downloads and verifies the model; reports 0…1 from any thread.
     ///   - isInstalled: Whether the model's files are on disk right now.
-    ///   - deleteAll: Removes every downloaded test model file.
+    ///   - deleteTestFiles: Removes the test-only model's files (the 1.7B), nothing else.
     ///   - selection: The test model chosen right now, or nil for Off.
     ///   - select: Chooses the test model (nil is Off).
-    ///   - idleTimerIsDisabled: Reads `UIApplication.isIdleTimerDisabled`; tests pass a fake.
-    ///   - setIdleTimerDisabled: Sets it; tests pass a fake.
+    ///   - screenAwake: Keeps the screen awake while a download runs; tests pass one over a fake.
     init(
         install: @escaping (TranscriptionModelID, @escaping @Sendable (Double) -> Void) async throws -> Void,
         isInstalled: @escaping (TranscriptionModelID) async -> Bool,
-        deleteAll: @escaping () async -> Void,
+        deleteTestFiles: @escaping () async -> Void,
         selection: @escaping () -> TranscriptionModelID?,
         select: @escaping (TranscriptionModelID?) -> Void,
-        idleTimerIsDisabled: @escaping @MainActor () -> Bool = { UIApplication.shared.isIdleTimerDisabled },
-        setIdleTimerDisabled: @escaping @MainActor (Bool) -> Void = { UIApplication.shared.isIdleTimerDisabled = $0 }
+        screenAwake: ScreenAwake = .shared
     ) {
         self.install = install
         self.isInstalled = isInstalled
-        self.deleteAll = deleteAll
+        self.deleteTestFiles = deleteTestFiles
         self.selection = selection
         self.select = select
-        self.idleTimerIsDisabled = idleTimerIsDisabled
-        self.setIdleTimerDisabled = setIdleTimerDisabled
+        self.screenAwake = screenAwake
     }
+
+    /// The one Qwen3-ASR model that exists only for testing. "Delete downloaded test models"
+    /// removes its files; the 0.6B is the app's own voice-note model and stays.
+    static let testOnlyModel: TranscriptionModelID = .qwen3_1_7b
 
     // MARK: Entry points
 
@@ -117,14 +116,13 @@ final class QwenDownloads {
         let token = UUID()
         runToken = token
         state = QwenDownloadState(downloading: model)
-        let screenWasKeptAwake = idleTimerIsDisabled()
-        setIdleTimerDisabled(true)
-        let restoreIdleTimer = setIdleTimerDisabled
+        let screenAwake = screenAwake
+        screenAwake.begin()
         task = Task { [weak self] in
             await self?.run(model, chosenAtStart: chosenAtStart, token: token)
             // Every way the run ends comes here, with or without the holder (the body always runs,
             // even for a task cancelled before it started).
-            restoreIdleTimer(screenWasKeptAwake)
+            screenAwake.end()
         }
     }
 
@@ -135,11 +133,11 @@ final class QwenDownloads {
     }
 
     /// Selects Off, stops any download and waits for it to end, selects Off again (after any late
-    /// selection), then deletes every downloaded Qwen3-ASR file. Leaves `state` clean and bumps
-    /// `diskVersion`. Runs on its own task, so leaving the screen does not cut it short; a second
-    /// call while one runs returns the running one.
+    /// selection), then deletes the test-only model's files (`testOnlyModel`); the app's 0.6B, the
+    /// VAD and Whisper stay. Leaves `state` clean and bumps `diskVersion`. Runs on its own task, so
+    /// leaving the screen does not cut it short; a second call while one runs returns the running one.
     @discardableResult
-    func deleteAllModels() -> Task<Void, Never> {
+    func deleteTestModels() -> Task<Void, Never> {
         if let deletion { return deletion }
         // Off first, so no test run starts on files that are about to go.
         select(nil)
@@ -148,7 +146,7 @@ final class QwenDownloads {
         let deleting = Task { [self] in
             await running?.value
             select(nil)
-            await deleteAll()
+            await deleteTestFiles()
             state = QwenDownloadState()
             diskVersion &+= 1
             deletion = nil
@@ -236,21 +234,4 @@ final class QwenDownloads {
     }
 }
 
-/// Lets a download's progress through only when it moved by at least a tenth of a percent (and
-/// always at 100 %). Called from the downloader's thread, hence `nonisolated`; the last value sits behind a `Mutex`,
-/// which is what makes it `Sendable`.
-nonisolated private final class ProgressGate: Sendable {
-    private let last = Mutex<Int>(-1)
-
-    /// `fraction` clamped to 0…1 when it should be shown, else nil.
-    func pass(_ fraction: Double) -> Double? {
-        let clamped = fraction.isFinite ? min(1, max(0, fraction)) : 0
-        let step = Int(clamped * 1000)
-        return last.withLock { previous in
-            guard step != previous else { return nil }
-            previous = step
-            return clamped
-        }
-    }
-}
 #endif
