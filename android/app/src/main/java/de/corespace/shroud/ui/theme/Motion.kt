@@ -59,6 +59,15 @@ object Motion {
     /** A reaction flying from the bar (or a double tap) into its chip — spring(0.46, 0.82) (`Motion.swift:28-29`). */
     fun <T> reactionFlight(): FiniteAnimationSpec<T> = swiftSpring(0.46f, 0.82f)
 
+    /**
+     * The sent draft's field turning into its bubble (`SendMorph`): one spring for the frame, the
+     * corners, the colour, the thread's shift and the field's shrink — spring(0.44, 0.84), tuned in
+     * `docs/design/motion/send-morph-mock.html` (520 ms, damping 0.84: the mock's spring settles
+     * within its duration with ω = 6.2 / damping, so response = 2π / ω ≈ 0.44 s; `Motion.swift:30-36`).
+     * Settled by [SEND_MORPH_MS].
+     */
+    fun <T> sendMorph(): FiniteAnimationSpec<T> = swiftSpring(0.44f, 0.84f)
+
     /** Opacity cross-dissolves, `.easeOut(duration: 0.18)` (`Motion.swift:31`). */
     fun <T> fade(): FiniteAnimationSpec<T> = easeOut(180)
 
@@ -99,6 +108,13 @@ object Motion {
 
     /** `Motion.menuDropDuration` (`Motion.swift:38`). */
     const val MENU_DROP_MS = 200L
+
+    /**
+     * `Motion.sendMorphDuration` (`Motion.swift:37-39`): when the flying copy hands over to the real
+     * bubble — in one frame, never a cross-fade: two half-transparent layers dip against the thread
+     * and read as a blink.
+     */
+    const val SEND_MORPH_MS = 520L
 
     /** `Motion.reducedDuration` (`Motion.swift:42`). */
     const val REDUCED_MS = 150L
