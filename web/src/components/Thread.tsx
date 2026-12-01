@@ -58,6 +58,7 @@ import {
 } from "../voice/audioFilePlayback";
 import { rowBubble } from "../rowBubble";
 import { ReactionPicker, ReactionStrip } from "./Reactions";
+import { useSendMorph, type SendMorphRowState } from "./useSendMorph";
 
 /** A message that reached the server and still exists can carry reactions. */
 function canReact(message: ChatMessage): boolean {
@@ -226,10 +227,13 @@ function MessageRow({
   onLoadImage,
   onLoadVideo,
   onLoadVoice,
+  morph,
 }: {
   row: Extract<Row, { kind: "message" }>;
   query: string;
   inTail: boolean;
+  /** A sent draft flying in as this row (`useSendMorph`): laid out hidden, then shown in one frame. */
+  morph: SendMorphRowState;
   peerName: string;
   myId: string;
   myName: string;
@@ -442,7 +446,9 @@ function MessageRow({
   return (
     <div
       ref={swipe.rowRef}
-      className={`msg-row${message.isMine ? " mine" : ""}${flashing ? " is-flashing" : ""}`}
+      className={`msg-row${message.isMine ? " mine" : ""}${flashing ? " is-flashing" : ""}${
+        morph ? ` morph-${morph}` : ""
+      }`}
       data-message-id={message.id.toLowerCase()}
       {...swipe.handlers}
       tabIndex={canReply ? undefined : 0}
@@ -723,8 +729,10 @@ export function Thread({
   /** A call already rings or runs, or this browser cannot seal one. */
   callsDisabled?: boolean;
 }) {
+  const threadRoot = useRef<HTMLElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const foot = useRef<HTMLDivElement>(null);
+  const composeGrow = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const [pinned, setPinned] = useState(true);
   /** Mirrors `pinned` for the resize observer, which outlives renders. */
@@ -877,9 +885,14 @@ export function Thread({
     seenFirst.current = messages[0]?.id ?? null;
     if (added <= 0) return;
     const last = messages[messages.length - 1];
-    if (pinned || last?.isMine) toBottom(messages.length === added ? "auto" : "smooth");
+    // A send that flies in (`morph`) needs the row at rest right away: the copy aims at it.
+    if (pinned || last?.isMine) toBottom(messages.length === added ? "auto" : (morph.sendScroll() ?? "smooth"));
     else setUnseen((count) => count + added);
   }, [messages, pinned, toBottom]);
+
+  /* The sent draft's flight from the field to its bubble. Declared after the scroll above so its
+     own layout effect measures the new row where it rests. */
+  const morph = useSendMorph({ scroller, root: threadRoot, grow: composeGrow, field, messages, peerId: peer.id });
 
   useLayoutEffect(() => {
     if (searchOpen) searchField.current?.focus();
@@ -1004,6 +1017,8 @@ export function Thread({
   /* Clicking Send moves focus to the button, so hand it back to the field —
      otherwise the composer goes cold after every message. */
   function send() {
+    // A plain text draft lifts off as its bubble; a reply keeps the ordinary entrance.
+    if (!replyTo) morph.arm(draft);
     onSend();
     field.current?.focus();
   }
@@ -1590,6 +1605,7 @@ export function Thread({
 
   return (
     <section
+      ref={threadRoot}
       className="thread"
       onDragEnter={onDragEnter}
       onDragOver={onDragOver}
@@ -1759,6 +1775,7 @@ export function Thread({
                     onLoadImage={onLoadImage}
                     onLoadVideo={onLoadVideo}
                     onLoadVoice={onLoadVoice}
+                    morph={morph.rowState(row.message)}
                   />
                 );
               })}
@@ -1880,7 +1897,7 @@ export function Thread({
             >
               <Image size={18} />
             </button>
-            <div className="compose-grow" data-value={`${draft} `}>
+            <div className="compose-grow" ref={composeGrow} data-value={`${draft} `}>
               <textarea
                 ref={field}
                 className="compose-field"
