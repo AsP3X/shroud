@@ -26,15 +26,26 @@ reports a missing app group, add it to that App ID in the developer portal.
 2. Open `shroud.xcodeproj` in Xcode
 3. Run on an iOS Simulator — Debug uses `http://127.0.0.1:8080/api/v1`
 
+## Voice-message transcription
+
+Voice messages are transcribed on the phone with Qwen3-ASR 0.6B through sherpa-onnx
+(`shroud/Services/Transcription/SherpaQwenEngine.swift`). The library and its ONNX Runtime are
+vendored under `ios/Vendor/SherpaOnnx` and linked into every build configuration by build settings
+(see its `VENDORED.md`). The model (about 1 GB, hash-pinned files from huggingface.co) downloads the
+first time a note is transcribed, into `Application Support/qwen3-asr`, which survives Log Out.
+Loaded, it takes about 1.5–1.9 GB, so it is freed on a memory warning, in the background and when
+the chats lock, and loaded again for the next note. WhisperKit stays in the app only as a test
+model on the debug Developer screen.
+
 ## Test transcription models (debug builds)
 
 Debug builds can try Qwen3-ASR 0.6B and 1.7B (and a second Whisper) on a voice note. Open
 Settings › Developer, download a model, then long-press a voice note and choose Transcribe with
-test model. Test transcripts stay in memory only. The engine is sherpa-onnx, vendored under
-`ios/Vendor/SherpaOnnx` and linked through Debug-only build settings; Release builds contain none
-of it. To measure load time and memory on a device, run the Debug scheme with the launch argument
-`-qwenLoadTest` (optionally `-qwenLoadTestThreads 2`) and filter the Xcode console for
-`QWEN-LOAD-TEST`; it prints numbers only.
+test model. Test transcripts stay in memory only. The test path has its own engine instance
+(`sherpa-qwen3-test`), which never downloads inside a run; "Delete downloaded test models" removes
+only the 1.7B, never the app's 0.6B. To measure load time and memory on a device, run the Debug
+scheme with the launch argument `-qwenLoadTest` (optionally `-qwenLoadTestThreads 2`) and filter
+the Xcode console for `QWEN-LOAD-TEST`; it prints numbers only.
 
 ## Onboarding flow (implemented)
 

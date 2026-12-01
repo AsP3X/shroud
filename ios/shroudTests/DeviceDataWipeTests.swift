@@ -16,7 +16,7 @@ struct DeviceDataWipeTests {
         let suite: String
         let defaults: UserDefaults
 
-        init(keepsTestModels: Bool = true) throws {
+        init() throws {
             root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("wipe-\(UUID().uuidString)", isDirectory: true)
             service = "com.shroud.tests.wipe." + UUID().uuidString
@@ -31,8 +31,7 @@ struct DeviceDataWipeTests {
                 keychain: .services([service]),
                 defaults: defaults,
                 defaultsDomain: suite,
-                touchesSystemState: false,
-                keepsTestModels: keepsTestModels
+                touchesSystemState: false
             )
         }
 
@@ -97,6 +96,7 @@ struct DeviceDataWipeTests {
             defaults.set(Data("{}".utf8), forKey: "shroud.server.configuration")
             defaults.set("base", forKey: "transcription.model")
             defaults.set("base", forKey: "transcription.whisperkit.ready")
+            defaults.set("qwen3-0.6b", forKey: "transcription.sherpa-qwen3.ready")
             defaults.set(false, forKey: "security.lockChatsOnBackground")
             defaults.set(["*": ["de": 2.0]], forKey: "transcription.languageStats")
             defaults.set("de-DE", forKey: "transcription.locale")
@@ -159,41 +159,33 @@ struct DeviceDataWipeTests {
             #expect(fixture.exists(kept), "\(kept) should have been kept")
         }
         let remaining = Set(fixture.defaults.persistentDomain(forName: fixture.suite)?.keys.map { $0 } ?? [])
-        #expect(remaining == ["shroud.server.configuration", "transcription.model", "transcription.whisperkit.ready"])
+        #expect(remaining == [
+            "shroud.server.configuration", "transcription.model", "transcription.whisperkit.ready",
+            "transcription.sherpa-qwen3.ready",
+        ])
     }
 
-    /// The debug-only Qwen3-ASR test models are kept like the Whisper weights in a debug build, and
-    /// deleted like any unknown data in a release build, which has no screen to delete them.
+    /// The Qwen3-ASR models (the app's voice-note model, the VAD and the debug test model) are
+    /// public weights like Whisper's and survive the wipe. `keptPaths` has no build condition, so
+    /// this holds in Debug and Release alike (it used to be Debug only).
     @Test
-    func theTestModelsAreKeptInDebugBuildsOnly() async throws {
+    func theSpeechModelsAreKeptInEveryBuild() async throws {
         let model = "Library/Application Support/qwen3-asr/qwen3-0.6b/encoder.int8.onnx"
+        let testModel = "Library/Application Support/qwen3-asr/qwen3-1.7b/encoder.int8.onnx"
         let vad = "Library/Application Support/qwen3-asr/vad/silero_vad.onnx"
 
-        let debug = try Fixture(keepsTestModels: true)
-        defer { debug.tearDown() }
-        try debug.seedAccount()
-        try debug.write(model)
-        try debug.write(vad)
-        await debug.wipe.wipeEverything()
-        #expect(debug.exists(model))
-        #expect(debug.exists(vad))
-        #expect(await debug.wipe.leftovers().isEmpty)
-
-        let release = try Fixture(keepsTestModels: false)
-        defer { release.tearDown() }
-        try release.seedAccount()
-        try release.write(model)
-        try release.write(vad)
-        await release.wipe.wipeEverything()
-        #expect(!release.exists("Library/Application Support/qwen3-asr"))
-        #expect(release.exists("Library/Application Support/huggingface/models/whisper/weights.bin"))
-        #expect(await release.wipe.leftovers().isEmpty)
-    }
-
-    /// This build's default: Debug keeps the test models.
-    @Test
-    func theAppWipeOfADebugBuildKeepsTheTestModels() {
-        #expect(DeviceDataWipe.app.keepsTestModels)
+        let fixture = try Fixture()
+        defer { fixture.tearDown() }
+        try fixture.seedAccount()
+        try fixture.write(model)
+        try fixture.write(testModel)
+        try fixture.write(vad)
+        await fixture.wipe.wipeEverything()
+        #expect(fixture.exists(model))
+        #expect(fixture.exists(testModel))
+        #expect(fixture.exists(vad))
+        #expect(fixture.exists("Library/Application Support/huggingface/models/whisper/weights.bin"))
+        #expect(await fixture.wipe.leftovers().isEmpty)
     }
 
     @Test
@@ -233,6 +225,8 @@ struct DeviceDataWipeTests {
         #expect(DeviceDataWipe.keepsDefaultsKey("shroud.server.configuration"))
         #expect(DeviceDataWipe.keepsDefaultsKey("transcription.model"))
         #expect(DeviceDataWipe.keepsDefaultsKey("transcription.whisperkit.ready"))
+        #expect(DeviceDataWipe.keepsDefaultsKey("transcription.sherpa-qwen3.ready"))
+        #expect(DeviceDataWipe.keepsDefaultsKey(TranscriptionSession.appModelKey))
         #expect(DeviceDataWipe.keepsDefaultsKey(DeviceDataWipe.pendingKey))
         #expect(DeviceDataWipe.keepsDefaultsKey("AppleLanguages"))
         #expect(DeviceDataWipe.keepsDefaultsKey("AppleLocale"))

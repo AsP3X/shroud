@@ -1,8 +1,8 @@
 sherpa-onnx 2.0.3 (commit 38016c6e0622e90bf417c35e8b47e0eb805af417)
 https://github.com/k2-fsa/sherpa-onnx
-Debug builds only: the Qwen3-ASR test engine. Vendored in ios/Vendor/SherpaOnnx (see its
-VENDORED.md: the static SherpaOnnxC library and the Swift API file) and linked into debug builds
-only; release builds do not contain it.
+The speech recognition library voice messages are transcribed with (Qwen3-ASR). Vendored in
+ios/Vendor/SherpaOnnx (see its VENDORED.md: the static SherpaOnnxC library and the Swift API file)
+and linked into the app.
 Copyright (c) the k2-fsa/sherpa-onnx authors (Xiaomi Corporation and contributors).
 Licensed under the Apache License, Version 2.0 (below).
 
