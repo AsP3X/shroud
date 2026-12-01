@@ -42,13 +42,18 @@ import java.util.concurrent.Executors
  * in debug builds the Developer screen's ([forTestPath], id [TEST_ENGINE_ID]), which never
  * downloads and keeps its own ready marker. Every sherpa object holds native memory and is freed
  * explicitly; all sherpa calls run on one thread per instance (`shroud-qwen`), one decode at a
- * time. Audio and text stay in memory and are never logged.
+ * time. Audio and text stay in memory and are never logged. Both instances stop on the chat lock
+ * ([abortForLock]) within one piece of at most [MAX_SEGMENT_SECONDS] and load nothing until a
+ * request made after the unlock ([EngineLockState]).
  *
  * @param id the engine id, also the suffix of its ready marker `transcription.<id>.ready`.
  * @param downloadsMissingModel whether [prepare] fetches a missing model (the app's instance) or
  *   answers [TranscriptionEngineError.ModelUnavailable] (the test instance).
  * @param loadFailure the sentence shown when the files are there but sherpa-onnx cannot build the
  *   model from them: the app's generic failure, or the test panel's [TestTranscription.COULD_NOT_LOAD].
+ * @param lockState what the chat lock allows ([abortForLock], [allowAfterUnlock]); the app's
+ *   session reads the same instance to refuse requests made before a lock.
+ * @param loader builds the loaded model; null is sherpa-onnx. Unit tests pass a fake [QwenRuntime].
  */
 class SherpaQwenEngine internal constructor(
     private val store: QwenModelFiles,
@@ -56,13 +61,15 @@ class SherpaQwenEngine internal constructor(
     override val id: String = ENGINE_ID,
     internal val downloadsMissingModel: Boolean = false,
     private val loadFailure: String = TestTranscription.COULD_NOT_LOAD,
+    val lockState: EngineLockState = EngineLockState(),
+    private val loader: ((TranscriptionModelId) -> QwenRuntime)? = null,
 ) : TranscriptionEngine {
 
     /** An engine on its own `shroud-qwen` thread that never downloads (the device tests' engine). */
     constructor(store: QwenModelFiles) : this(store, qwenDispatcher())
 
     /** The recogniser and VAD in memory; touched only on [dispatcher]'s one thread. */
-    private var loaded: Loaded? = null
+    private var loaded: QwenRuntime? = null
 
     /** The model the last [prepare] asked for; [transcribe] loads it again after [release]. Same thread. */
     private var prepared: TranscriptionModelId? = null
@@ -73,15 +80,24 @@ class SherpaQwenEngine internal constructor(
      * Answers [TranscriptionEngineError.ModelUnavailable] for a Whisper model, for a failed
      * download, and on an instance that does not download when any of [model]'s files or the VAD
      * is missing — all checked before any native object is built, because a native constructor
-     * can abort the process on a missing file —, [TranscriptionEngineError.Failed] with
-     * [loadFailure] when the files are there but sherpa-onnx cannot build the model from them, and [TranscriptionEngineError.Unavailable] when the native library cannot
-     * load. A cancelled caller cancels the download. [progress] gets 1.0 once the model is loaded.
+     * can abort the process on a missing file —, [TranscriptionEngineError.NoSpace] when the phone
+     * has too little free space for the download, [TranscriptionEngineError.Failed] with
+     * [loadFailure] when the files are there but sherpa-onnx cannot build the model from them, and
+     * [TranscriptionEngineError.Unavailable] when the native library cannot load. A cancelled
+     * caller cancels the download. [progress] hears only the download: an installed model loads
+     * without a word, so the bubble and Settings do not flash "100%" on a cold load.
+     *
+     * While the chats are locked ([abortForLock]) it refuses with [lockedOut] and loads nothing; a
+     * lock that lands during the load frees the model again before this returns.
      */
     override suspend fun prepare(model: TranscriptionModelId, progress: ((Double) -> Unit)?) {
         if (model.family != TranscriptionModelFamily.Qwen3) throw TranscriptionEngineError.ModelUnavailable()
+        val ticket = lockState.ticket()
+        if (!lockState.admits(ticket)) throw lockedOut()
         ensureInstalled(model, store, downloadsMissingModel, progress)
         withContext(dispatcher) {
             try {
+                if (!lockState.admits(ticket)) throw lockedOut()
                 // Recorded first: after a failed load, transcribe retries this model, not the one before.
                 prepared = model
                 if (loaded?.model != model) {
@@ -94,9 +110,10 @@ class SherpaQwenEngine internal constructor(
                 throw e
             } catch (_: Exception) {
                 throw TranscriptionEngineError.Failed(TranscriptionEngineError.FAILED)
+            } finally {
+                if (!lockState.admits(ticket)) freeLoaded()
             }
         }
-        progress?.invoke(1.0)
     }
 
     /**
@@ -105,15 +122,25 @@ class SherpaQwenEngine internal constructor(
      * [TranscriptionEngineError.ModelUnavailable] when nothing was ever prepared. A cancelled
      * caller stops after the piece being decoded; the native stream and VAD state are freed
      * either way.
+     *
+     * A chat lock ([abortForLock]) stops it the same way, at the next check: about once a second of
+     * audio while the VAD is fed, and before each piece of at most [MAX_SEGMENT_SECONDS]. The piece
+     * in the native call when the chats lock finishes first (a native decode cannot be
+     * interrupted), its stream is freed, the VAD is reset, then the model is freed here on the
+     * engine's thread and the run fails with [lockedOut]. So a lock takes effect within one piece —
+     * at most about 20 s of audio's worth of decoding, a few seconds — not instantly. A call that
+     * starts while locked refuses before it loads anything. The note's samples and the partial
+     * texts live only in this call's locals; nothing of them is kept in the engine's fields.
      */
     override suspend fun transcribe(pcm16k: FloatArray, request: TranscriptionRequest): TranscriptionOutput =
         withContext(dispatcher) {
+            val ticket = lockState.ticket()
             try {
-                currentCoroutineContext().ensureActive()
+                checkGoing(ticket)
                 val live = loaded ?: (prepared ?: throw TranscriptionEngineError.ModelUnavailable())
                     .let(::load).also { loaded = it }
                 val language = QwenLanguage.name(request.language)
-                val text = QwenTranscriptJoin.join(segmentAndDecode(live, pcm16k, language))
+                val text = QwenTranscriptJoin.join(segmentAndDecode(live, pcm16k, language, ticket))
                 TranscriptionOutput(
                     text = text,
                     language = request.language.takeIf { language != null },
@@ -126,14 +153,39 @@ class SherpaQwenEngine internal constructor(
                 throw e
             } catch (_: Exception) {
                 throw TranscriptionEngineError.Failed(TranscriptionEngineError.FAILED)
+            } finally {
+                // Locked during this run: the model goes now, not after whatever is queued behind it.
+                if (!lockState.admits(ticket)) freeLoaded()
             }
         }
 
     /**
      * Frees the recogniser and the VAD. The files stay; the next [transcribe] loads the last
-     * prepared model again. Waits for a decode in progress to finish (sherpa-onnx has no abort).
+     * prepared model again (unless the chats are locked). Waits for a decode in progress to finish
+     * (sherpa-onnx has no abort); [abortForLock] is what makes that decode stop early.
      */
     override suspend fun release() = withContext(dispatcher) { freeLoaded() }
+
+    /**
+     * The chats locked. Non-suspending and thread-safe, for the lock listener on the main thread:
+     * sets [lockState]'s flag, so a decode in progress stops at its next check (see [transcribe])
+     * and frees the model, and neither [prepare] nor [transcribe] loads or decodes again for a
+     * request made before [allowAfterUnlock]. Under Whisper the lock closed the context and the
+     * decode aborted at once; sherpa-onnx cannot abort a decode, hence the checks.
+     */
+    fun abortForLock() = lockState.lock()
+
+    /**
+     * The chats unlocked (the lock listener's `onUnlock`): requests made from now on may load and
+     * decode again. Requests made before or during the lock stay refused ([EngineLockState]).
+     */
+    fun allowAfterUnlock() = lockState.unlock()
+
+    /** Runs on [dispatcher]. Throws on a cancelled caller, and [lockedOut] once the chats locked after [ticket]. */
+    private suspend fun checkGoing(ticket: Long) {
+        currentCoroutineContext().ensureActive()
+        if (!lockState.admits(ticket)) throw lockedOut()
+    }
 
     /**
      * Runs on [dispatcher]. Finds the speech in [pcm16k], packs neighbouring speech into stretches of
@@ -141,16 +193,16 @@ class SherpaQwenEngine internal constructor(
      * [pcm16k] with its pauses, as one piece, so the model hears sentences in context. A stretch
      * still over the cap (one long VAD segment) is cut into equal pieces ([QwenSegments.split]).
      * Each piece's text is cleaned of a leaked prompt header ([QwenOutput.text]). Checks for
-     * cancellation before each piece.
+     * cancellation and the chat lock ([checkGoing]) before each piece.
      */
-    private suspend fun segmentAndDecode(live: Loaded, pcm16k: FloatArray, language: String?): List<String> {
+    private suspend fun segmentAndDecode(live: QwenRuntime, pcm16k: FloatArray, language: String?, ticket: Long): List<String> {
         val parts = ArrayList<String>()
-        for (stretch in QwenSegments.pack(findSpeech(live.vad, pcm16k), MAX_SEGMENT_SAMPLES)) {
+        for (stretch in QwenSegments.pack(findSpeech(live, pcm16k, ticket), MAX_SEGMENT_SAMPLES)) {
             val length = stretch.last + 1 - stretch.first
             for (piece in QwenSegments.split(length, MAX_SEGMENT_SAMPLES)) {
-                currentCoroutineContext().ensureActive()
+                checkGoing(ticket)
                 val samples = pcm16k.copyOfRange(stretch.first + piece.first, stretch.first + piece.last + 1)
-                parts += QwenOutput.text(decode(live.recognizer, samples, language))
+                parts += QwenOutput.text(live.decode(samples, language))
             }
         }
         return parts
@@ -163,27 +215,28 @@ class SherpaQwenEngine internal constructor(
      * inside it are missed. A last partial window is fed as it is: `flush` emits the samples still
      * waiting for a full window (sherpa-onnx 2.0.2 "Fix VAD Flush dropping samples that wait for a
      * full window"; checked on 2.0.3, the last segment ends at the last sample). Checks for
-     * cancellation about once a second of audio ([CANCEL_CHECK_WINDOWS]), not every window. The VAD
-     * only finds speech here; what is decoded together is [QwenSegments.pack]'s choice.
+     * cancellation and the chat lock ([checkGoing]) about once a second of audio
+     * ([CANCEL_CHECK_WINDOWS]), not every window. The VAD only finds speech here; what is decoded
+     * together is [QwenSegments.pack]'s choice.
      */
-    private suspend fun findSpeech(vad: Vad, pcm16k: FloatArray): List<IntRange> {
+    private suspend fun findSpeech(vad: QwenRuntime, pcm16k: FloatArray, ticket: Long): List<IntRange> {
         val speech = ArrayList<IntRange>()
-        vad.reset()
+        vad.resetVad()
         try {
             var offset = 0
             var windows = 0
             while (offset < pcm16k.size) {
-                if (windows++ % CANCEL_CHECK_WINDOWS == 0) currentCoroutineContext().ensureActive()
+                if (windows++ % CANCEL_CHECK_WINDOWS == 0) checkGoing(ticket)
                 val end = minOf(offset + VAD_WINDOW_SIZE, pcm16k.size)
-                vad.acceptWaveform(pcm16k.copyOfRange(offset, end))
+                vad.acceptWindow(pcm16k.copyOfRange(offset, end))
                 offset = end
                 collect(vad, pcm16k.size, speech)
             }
-            vad.flush()
+            vad.flushVad()
             collect(vad, pcm16k.size, speech)
         } finally {
             // Drops buffered audio and queued segments, so nothing of this note outlives the call.
-            vad.reset()
+            vad.resetVad()
         }
         return speech
     }
@@ -194,33 +247,27 @@ class SherpaQwenEngine internal constructor(
      * last `reset()` (checked against sherpa-onnx 2.0.3: the segment's samples equal the fed audio
      * at that index). Clamped to `0..size` anyway; an empty range is dropped.
      */
-    private fun collect(vad: Vad, size: Int, speech: MutableList<IntRange>) {
-        while (!vad.empty()) {
-            val segment = vad.front()
-            vad.pop()
-            val start = segment.start.coerceIn(0L, size.toLong())
-            val end = (segment.start + segment.samples.size).coerceIn(start, size.toLong())
+    private fun collect(vad: QwenRuntime, size: Int, speech: MutableList<IntRange>) {
+        while (true) {
+            val (first, samples) = vad.popSegment() ?: return
+            val start = first.coerceIn(0L, size.toLong())
+            val end = (first + samples).coerceIn(start, size.toLong())
             if (end > start) speech += start.toInt() until end.toInt()
         }
     }
 
-    /** One piece of audio on its own stream; the stream is freed before this returns. */
-    private fun decode(recognizer: OfflineRecognizer, samples: FloatArray, language: String?): String {
-        val stream = recognizer.createStream()
-        try {
-            if (language != null) stream.setOption(LANGUAGE_OPTION, language)
-            stream.acceptWaveform(samples, SAMPLE_RATE)
-            recognizer.decode(stream)
-            return recognizer.getResult(stream).text
-        } finally {
-            stream.release()
-        }
+    /**
+     * Runs on [dispatcher]. Checks the files, then builds the model with [loader] (tests) or
+     * sherpa-onnx ([loadNative]).
+     */
+    private fun load(model: TranscriptionModelId): QwenRuntime {
+        // Checked again here: the files may have been deleted since prepare.
+        if (!store.isInstalled(model)) throw TranscriptionEngineError.ModelUnavailable()
+        return loader?.invoke(model) ?: loadNative(model)
     }
 
     /** Runs on [dispatcher]. Builds the recogniser, then the VAD; frees the recogniser if the VAD fails. */
-    private fun load(model: TranscriptionModelId): Loaded {
-        // Checked again here: the files may have been deleted since prepare.
-        if (!store.isInstalled(model)) throw TranscriptionEngineError.ModelUnavailable()
+    private fun loadNative(model: TranscriptionModelId): QwenRuntime {
         val folder = store.directory(model)
         val recognizer = try {
             OfflineRecognizer(assetManager = null, config = recognizerConfig(folder))
@@ -240,7 +287,7 @@ class SherpaQwenEngine internal constructor(
                 else -> e
             }
         }
-        return Loaded(model, recognizer, vad)
+        return NativeQwenRuntime(model, recognizer, vad)
     }
 
     /**
@@ -249,16 +296,58 @@ class SherpaQwenEngine internal constructor(
      */
     private fun couldNotLoad() = TranscriptionEngineError.Failed(loadFailure)
 
+    /**
+     * What a run stopped or refused by the chat lock ends with: the generic failure, as a lock-abort
+     * ended under Whisper. The bubble shows it as a passing toast and folds back to a plain "→A",
+     * so after the unlock the note can simply be transcribed again; the debug test panel was
+     * already cleared by the lock. No audio, path or text in it.
+     */
+    private fun lockedOut() = TranscriptionEngineError.Failed(TranscriptionEngineError.FAILED)
+
     /** Runs on [dispatcher]. */
     private fun freeLoaded() {
         val old = loaded ?: return
         loaded = null
-        old.vad.release()
-        old.recognizer.release()
+        old.release()
     }
 
-    /** A loaded model: the recogniser and the VAD that segments its input. */
-    private class Loaded(val model: TranscriptionModelId, val recognizer: OfflineRecognizer, val vad: Vad)
+    /** sherpa-onnx's recogniser and the VAD that segments its input. Every call on the engine's one thread. */
+    private class NativeQwenRuntime(
+        override val model: TranscriptionModelId,
+        private val recognizer: OfflineRecognizer,
+        private val vad: Vad,
+    ) : QwenRuntime {
+        override fun resetVad() = vad.reset()
+
+        override fun acceptWindow(samples: FloatArray) = vad.acceptWaveform(samples)
+
+        override fun flushVad() = vad.flush()
+
+        override fun popSegment(): Pair<Long, Int>? {
+            if (vad.empty()) return null
+            val segment = vad.front()
+            vad.pop()
+            return segment.start to segment.samples.size
+        }
+
+        /** One piece of audio on its own stream; the stream is freed before this returns. */
+        override fun decode(samples: FloatArray, language: String?): String {
+            val stream = recognizer.createStream()
+            try {
+                if (language != null) stream.setOption(LANGUAGE_OPTION, language)
+                stream.acceptWaveform(samples, SAMPLE_RATE)
+                recognizer.decode(stream)
+                return recognizer.getResult(stream).text
+            } finally {
+                stream.release()
+            }
+        }
+
+        override fun release() {
+            vad.release()
+            recognizer.release()
+        }
+    }
 
     companion object {
         /** The app's instance; its ready marker is `transcription.sherpa-qwen3.ready`. */
@@ -280,9 +369,10 @@ class SherpaQwenEngine internal constructor(
         /**
          * Makes sure [model]'s files and the VAD are on disk before anything native is built: nothing
          * to do when they are; otherwise [QwenModelFiles.install] when [downloads], forwarding its
-         * 0…1 to [progress]. Like `WhisperCppEngine.prepare`, any download failure becomes
-         * [TranscriptionEngineError.ModelUnavailable] (its sentence asks to check the connection)
-         * and a cancellation passes through. Without [downloads], a missing model is
+         * 0…1 to [progress]. Too little free space ([ModelFailureKind.NoSpace]) is
+         * [TranscriptionEngineError.NoSpace], whose sentence says so; any other download failure
+         * becomes [TranscriptionEngineError.ModelUnavailable] (its sentence asks to check the
+         * connection), and a cancellation passes through. Without [downloads], a missing model is
          * [TranscriptionEngineError.ModelUnavailable] at once and nothing is fetched.
          */
         internal suspend fun ensureInstalled(
@@ -297,6 +387,8 @@ class SherpaQwenEngine internal constructor(
                 store.install(model) { fraction -> progress?.invoke(fraction) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (e: WhisperModelException) {
+                throw if (e.kind == ModelFailureKind.NoSpace) TranscriptionEngineError.NoSpace() else TranscriptionEngineError.ModelUnavailable()
             } catch (_: Exception) {
                 throw TranscriptionEngineError.ModelUnavailable()
             }

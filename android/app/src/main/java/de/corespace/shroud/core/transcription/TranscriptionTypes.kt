@@ -218,10 +218,12 @@ sealed class TranscriptionEngineError(message: String) : Exception(message) {
     class Unavailable : TranscriptionEngineError(UNAVAILABLE)
     class ModelUnavailable : TranscriptionEngineError(MODEL_UNAVAILABLE)
     class Failed(message: String) : TranscriptionEngineError(message.ifBlank { FAILED })
+    class NoSpace : TranscriptionEngineError(NO_SPACE)
 
     companion object {
         const val UNAVAILABLE = "On-device transcription is not available on this device."
         const val MODEL_UNAVAILABLE = "Couldn't download the transcription model. Check your connection and try again."
         const val FAILED = "This voice message couldn't be transcribed."
+        const val NO_SPACE = "Not enough free space for the speech model. It needs about 1 GB."
     }
 }

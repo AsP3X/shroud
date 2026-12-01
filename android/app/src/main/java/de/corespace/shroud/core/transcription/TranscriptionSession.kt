@@ -4,9 +4,11 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 import de.corespace.shroud.core.storage.StorageSeal
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -25,6 +27,12 @@ import kotlin.coroutines.coroutineContext
  * With a [slot] (debug builds only), [prepare] and [transcribe] each run inside
  * `slot.run(slotOwner)`, so this session never loads or decodes while the other owner does. Without
  * one the calls run directly, as before.
+ *
+ * With a [lock] (the app's session shares its engine's [EngineLockState]), each request takes a
+ * ticket when it is made ([admission]) and is refused once the chats locked after that: before it
+ * prepares, and again when its turn in the queue comes. So a note queued behind a run the lock
+ * stopped never loads the model, even if its turn comes after the unlock. A refusal is the
+ * generic [TranscriptionEngineError.FAILED], as the engine's own lock-abort.
  */
 class TranscriptionSession(
     engine: TranscriptionEngine,
@@ -35,6 +43,8 @@ class TranscriptionSession(
     private val slotOwner: SlotOwner = SlotOwner.Normal,
     /** The models [selectedModel] may name; a stored model outside them reads as [TranscriptionModelId.DEFAULT]. Null allows any. */
     private val models: List<TranscriptionModelId>? = null,
+    /** The chat lock's state for this session's engine, or null when nothing refuses requests. */
+    private val lock: EngineLockState? = null,
 ) {
     private val gate = Mutex()
     private val queue = Mutex()
@@ -44,6 +54,15 @@ class TranscriptionSession(
 
     @Volatile
     private var loaded: TranscriptionModelId? = null
+
+    /** Guards [inFlight] and [releaseOnDrain]. Nothing suspends while it is held. */
+    private val drain = Any()
+
+    /** [transcribe] calls between their start and their end, waiting ones included. */
+    private var inFlight = 0
+
+    /** Set by [releaseWhenDrained] while work was in flight; the last call to end frees the model. */
+    private var releaseOnDrain = false
 
     private var generation = 0
     private var preparing: InFlight? = null
@@ -102,14 +121,39 @@ class TranscriptionSession(
     }
 
     /**
-     * Loads [model] (or [selectedModel]). Callers for the model already in flight wait for it.
-     * Failure clears the flight. Success records the ready marker unless the engine was swapped.
+     * A ticket for a request made now: pass it to [prepare] and [transcribe] when the request has
+     * more than one step (`VoiceTranscriber` decodes the audio in between), so a lock in between
+     * still refuses it. Without a [lock] every ticket is admitted.
      */
-    suspend fun prepare(model: TranscriptionModelId? = null, progress: ((Double) -> Unit)? = null) {
-        if (slot == null) prepareBody(model, progress) else slot.run(slotOwner) { prepareBody(model, progress) }
+    fun admission(): Long = lock?.ticket() ?: 0L
+
+    /**
+     * Memory trim: when transcriptions are in flight (running or queued), the last of them to end
+     * frees the engine's model, so the notes queued at the trim are still transcribed (the user
+     * asked for them) but the model they reload is not left resident in the background. With
+     * nothing in flight it does nothing: the trim hook's own release has already freed the idle
+     * model. Non-suspending, for the trim callback on the main thread.
+     */
+    fun releaseWhenDrained() {
+        synchronized(drain) { if (inFlight > 0) releaseOnDrain = true }
     }
 
-    private suspend fun prepareBody(model: TranscriptionModelId?, progress: ((Double) -> Unit)?) {
+    /** Refuses a request whose [ticket] the chat lock has invalidated. */
+    private fun admit(ticket: Long) {
+        if (lock != null && !lock.admits(ticket)) throw TranscriptionEngineError.Failed(TranscriptionEngineError.FAILED)
+    }
+
+    /**
+     * Loads [model] (or [selectedModel]). Callers for the model already in flight wait for it.
+     * Failure clears the flight. Success records the ready marker unless the engine was swapped.
+     * A [ticket] the chat lock invalidated is refused before anything starts.
+     */
+    suspend fun prepare(model: TranscriptionModelId? = null, ticket: Long = admission(), progress: ((Double) -> Unit)? = null) {
+        if (slot == null) prepareBody(model, ticket, progress) else slot.run(slotOwner) { prepareBody(model, ticket, progress) }
+    }
+
+    private suspend fun prepareBody(model: TranscriptionModelId?, ticket: Long, progress: ((Double) -> Unit)?) {
+        admit(ticket)
         val target = model ?: selectedModel
         val flight: InFlight
         val mine: TranscriptionEngine?
@@ -151,17 +195,48 @@ class TranscriptionSession(
         }
     }
 
-    /** [prepare], then one decode at a time. Cancelling the caller cancels only its wait. */
-    suspend fun transcribe(pcm16k: FloatArray, request: TranscriptionRequest): TranscriptionOutput =
-        if (slot == null) transcribeBody(pcm16k, request) else slot.run(slotOwner) { transcribeBody(pcm16k, request) }
+    /**
+     * [prepare], then one decode at a time. Cancelling the caller cancels only its wait. [ticket]
+     * is checked before the prepare and again when this call's turn in the queue comes.
+     */
+    suspend fun transcribe(pcm16k: FloatArray, request: TranscriptionRequest, ticket: Long = admission()): TranscriptionOutput {
+        synchronized(drain) { inFlight += 1 }
+        try {
+            return if (slot == null) {
+                transcribeBody(pcm16k, request, ticket)
+            } else {
+                slot.run(slotOwner) { transcribeBody(pcm16k, request, ticket) }
+            }
+        } finally {
+            val last = synchronized(drain) {
+                inFlight -= 1
+                (inFlight == 0 && releaseOnDrain).also { if (it) releaseOnDrain = false }
+            }
+            if (last) releaseDrained()
+        }
+    }
 
     /** Calls [prepareBody], not [prepare]: the slot's lock is already held here and is not re-entrant. */
-    private suspend fun transcribeBody(pcm16k: FloatArray, request: TranscriptionRequest): TranscriptionOutput {
-        prepareBody(null, null)
+    private suspend fun transcribeBody(pcm16k: FloatArray, request: TranscriptionRequest, ticket: Long): TranscriptionOutput {
+        prepareBody(null, ticket, null)
         val current = gate.withLock { engine }
         return queue.withLock {
             coroutineContext.ensureActive()
+            admit(ticket)
             current.transcribe(pcm16k, request)
+        }
+    }
+
+    /**
+     * The trim's deferred release ([releaseWhenDrained]): the engine frees its model; this session's
+     * [loaded] stays, as after the hooks' own release, and the next transcribe reloads inside the
+     * engine. Runs even for a cancelled caller, and a failure to free does not replace the
+     * caller's own result or error.
+     */
+    private suspend fun releaseDrained() {
+        try {
+            withContext(NonCancellable) { gate.withLock { engine }.release() }
+        } catch (_: Exception) {
         }
     }
 
@@ -181,12 +256,15 @@ class TranscriptionSession(
             prefs: SharedPreferences,
             seal: StorageSeal,
             slot: TranscriptionModelSlot? = null,
+            /** The app engine's [SherpaQwenEngine.lockState]. */
+            lock: EngineLockState? = null,
         ) = TranscriptionSession(
             engine, prefs, seal,
             modelKey = QWEN_MODEL_KEY,
             slot = slot,
             slotOwner = SlotOwner.Normal,
             models = TranscriptionModelId.appModels,
+            lock = lock,
         )
 
         fun readyKey(engineId: String) = "transcription.$engineId.ready"

@@ -91,6 +91,9 @@ class VoiceTranscriber(
      * Decodes [audio], biases the language with the pin or the sealed per-chat stats, and returns
      * the cleaned transcript ("" when there was no speech). Failures throw [TranscribeException]
      * whose message is a sentence for the user — never a path, and never the audio.
+     *
+     * The request takes its chat-lock ticket ([TranscriptionSession.admission]) as it starts, so a
+     * lock while the audio is decoded or the note waits its turn refuses it even after the unlock.
      */
     override suspend fun transcribe(
         audio: ByteArray,
@@ -99,11 +102,12 @@ class VoiceTranscriber(
         conversationId: UUID?,
         tracking: UUID?,
     ): String {
+        val ticket = session.admission()
         if (!libraryLoads()) throw TranscribeException(TranscriptionEngineError.UNAVAILABLE)
         installs.begin(tracking)
         try {
             try {
-                session.prepare { fraction -> installs.downloading(MODEL_NAME, fraction, fraction > 0.0) }
+                session.prepare(ticket = ticket) { fraction -> installs.downloading(MODEL_NAME, fraction, fraction > 0.0) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: TranscriptionEngineError) {
@@ -121,7 +125,7 @@ class VoiceTranscriber(
             }
             val duration = pcm.size.toDouble() / SAMPLE_RATE
             val output = try {
-                decodeVoiceNote(pcm, hints, conversationId)
+                decodeVoiceNote(pcm, hints, conversationId, ticket)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: TranscriptionEngineError) {
@@ -165,14 +169,14 @@ class VoiceTranscriber(
      * for an engine that weighs its detection with them (Whisper); Qwen3-ASR detects on its own.
      * A note is never decoded again in a language the engine did not hear: forced, it translates.
      */
-    private suspend fun decodeVoiceNote(pcm: FloatArray, contextual: List<String>, conversationId: UUID?): TranscriptionOutput {
+    private suspend fun decodeVoiceNote(pcm: FloatArray, contextual: List<String>, conversationId: UUID?, ticket: Long): TranscriptionOutput {
         val request = TranscriptionRequest.voiceNote(
             language = language.pinnedLanguage(),
             hints = contextual,
             candidateLanguages = TranscriptionLanguage.detectionCandidates(language.deviceLanguages()),
             languageHistory = memory.history(conversationId),
         )
-        return session.transcribe(pcm, request)
+        return session.transcribe(pcm, request, ticket)
     }
 
     private fun sentence(error: TranscriptionEngineError): String =

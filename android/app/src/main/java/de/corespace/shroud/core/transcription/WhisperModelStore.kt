@@ -44,6 +44,13 @@ enum class WhisperModelFile(
         val DEFAULT = BaseQ5_1
 
         fun forId(id: String?): WhisperModelFile? = entries.firstOrNull { it.id == id }
+
+        /**
+         * The file the debug Whisper test path checks and loads for [model]: its own file for
+         * `base` and `small`, [DEFAULT] for anything else (a Qwen id never names a Whisper file).
+         * `TranscriptionModule` hands it to the test coordinator as `whisperInstalled`.
+         */
+        fun forTestModel(model: TranscriptionModelId): WhisperModelFile = forId(model.raw) ?: DEFAULT
     }
 }
 

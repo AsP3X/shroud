@@ -143,7 +143,8 @@ class TranscriptionEngineTests {
     /** The Whisper test path and the Whisper store still resolve Whisper files, never a Qwen id. */
     @Test
     fun theWhisperTestPathStillResolvesWhisperFiles() {
-        fun whisperFile(id: TranscriptionModelId) = WhisperModelFile.forId(id.raw) ?: WhisperModelFile.DEFAULT
+        // The function TranscriptionModule hands the test coordinator, not a copy of it.
+        val whisperFile = WhisperModelFile::forTestModel
         assertEquals(WhisperModelFile.BaseQ5_1, whisperFile(TranscriptionModelId.Base))
         assertEquals(WhisperModelFile.SmallQ5_1, whisperFile(TranscriptionModelId.Small))
         // Even the app's (Qwen) default falls back to a Whisper file there.

@@ -91,6 +91,54 @@ class SherpaQwenEngineTest {
     }
 
     @Test
+    fun aDownloadOutOfSpaceSaysSoInsteadOfBlamingTheConnection() = runTest {
+        val files = FakeFiles().apply { failure = WhisperModelException("no room", kind = ModelFailureKind.NoSpace) }
+        try {
+            engine(files, downloads = true).prepare(TranscriptionModelId.Qwen3_0_6B) {}
+            fail("expected NoSpace")
+        } catch (e: TranscriptionEngineError.NoSpace) {
+            assertEquals("Not enough free space for the speech model. It needs about 1 GB.", e.message)
+        }
+        assertFalse(files.installed)
+    }
+
+    @Test
+    fun aColdLoadOfAnInstalledModelReportsNoDownloadProgress() = runTest {
+        val files = FakeFiles(installed = true)
+        val progress = mutableListOf<Double>()
+        var loads = 0
+        val engine = SherpaQwenEngine(
+            files, Dispatchers.Unconfined, SherpaQwenEngine.ENGINE_ID, downloadsMissingModel = true,
+            loader = { model -> loads += 1; IdleRuntime(model) },
+        )
+        engine.prepare(TranscriptionModelId.Qwen3_0_6B) { progress += it }
+        assertEquals(1, loads)
+        assertTrue("no 100 % flash without a download: $progress", progress.isEmpty())
+    }
+
+    @Test
+    fun aDownloadReportsOnlyTheInstallsOwnProgress() = runTest {
+        val files = FakeFiles()
+        val progress = mutableListOf<Double>()
+        val engine = SherpaQwenEngine(
+            files, Dispatchers.Unconfined, SherpaQwenEngine.ENGINE_ID, downloadsMissingModel = true,
+            loader = { model -> IdleRuntime(model) },
+        )
+        engine.prepare(TranscriptionModelId.Qwen3_0_6B) { progress += it }
+        assertEquals(listOf(0.25, 1.0), progress)
+    }
+
+    /** A loaded model that is never asked to decode. */
+    private class IdleRuntime(override val model: TranscriptionModelId) : QwenRuntime {
+        override fun resetVad() = Unit
+        override fun acceptWindow(samples: FloatArray) = Unit
+        override fun flushVad() = Unit
+        override fun popSegment(): Pair<Long, Int>? = null
+        override fun decode(samples: FloatArray, language: String?) = ""
+        override fun release() = Unit
+    }
+
+    @Test
     fun anyOtherInstallFailureIsModelUnavailableToo() = runTest {
         val files = FakeFiles().apply { failure = IOException("disk") }
         try {

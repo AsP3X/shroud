@@ -136,6 +136,39 @@ class VoiceTranscriberTests {
         assertEquals(TranscriptionInstallState.Idle, rig.voice.install.value)
     }
 
+    /** A download that ran out of space reaches the bubble's toast with its own sentence; a network failure keeps the old one. */
+    @Test
+    fun aDownloadOutOfSpaceAndANetworkFailureTellTheUserDifferentSentences() = runTest {
+        for ((kind, sentence) in listOf(
+            ModelFailureKind.NoSpace to "Not enough free space for the speech model. It needs about 1 GB.",
+            ModelFailureKind.Network to "Couldn't download the transcription model. Check your connection and try again.",
+        )) {
+            val files = object : QwenModelFiles {
+                override fun isInstalled(id: TranscriptionModelId) = false
+                override fun directory(id: TranscriptionModelId) = File("unused")
+                override fun vadFile() = File("unused")
+                override suspend fun install(id: TranscriptionModelId, progress: (Double) -> Unit) =
+                    throw WhisperModelException("download failed", kind = kind)
+            }
+            val engine = SherpaQwenEngine(files, kotlinx.coroutines.Dispatchers.Unconfined, SherpaQwenEngine.ENGINE_ID, downloadsMissingModel = true)
+            val prefs = FakeSharedPreferences()
+            val state = SealedLocalState()
+            val voice = VoiceTranscriber(
+                session = TranscriptionSession.forApp(engine, prefs, StorageSeal()),
+                language = TranscriptionLanguage(prefs, StorageSeal()),
+                memory = TranscriptionLanguageMemory(temp.file("space-${kind.name}/stats.sealed"), state, StorageSeal()),
+                nativeLoaded = { true },
+                decode = { _, _ -> FloatArray(16_000) },
+            )
+            try {
+                voice.transcribe(byteArrayOf(1), "audio/mp4")
+                error("expected TranscribeException")
+            } catch (e: TranscribeException) {
+                assertEquals(sentence, e.message)
+            }
+        }
+    }
+
     @Test
     fun aDecoderFailureDoesNotNameTheAudio() = runTest {
         val rig = rig(decode = { _, _ -> throw IOException("boom /tmp/secret.m4a") })

@@ -15,9 +15,16 @@ class ModelReleaseHooksTest {
         val state = SealedLocalState()
         val trimListeners = mutableListOf<(Int) -> Unit>()
         var releases = 0
+        var unlocks = 0
 
         init {
-            ModelReleaseHooks.install(state, addTrimListener = { trimListeners += it }) { releases += 1 }
+            ModelReleaseHooks.install(
+                state,
+                addTrimListener = { trimListeners += it },
+                onLock = { releases += 1 },
+                onUnlock = { unlocks += 1 },
+                onTrim = { releases += 1 },
+            )
         }
 
         fun trim(level: Int) = trimListeners.forEach { it(level) }
@@ -28,6 +35,7 @@ class ModelReleaseHooksTest {
         val rig = Rig()
         rig.state.unlock(SealedTestKey.bytes())
         assertEquals(0, rig.releases)
+        assertEquals(1, rig.unlocks)
         rig.state.lock()
         assertEquals(1, rig.releases)
     }

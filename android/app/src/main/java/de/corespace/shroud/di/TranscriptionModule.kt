@@ -36,7 +36,6 @@ import de.corespace.shroud.core.voice.AudioPcmDecoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -125,19 +124,10 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
     private val releaseScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
 
     /**
-     * The app's Qwen3-ASR engine (id `sherpa-qwen3`): downloads the 0.6B on first use. Its model
-     * is freed when chats lock and when the process is backgrounded ([ModelReleaseHooks]), so the
-     * 1.5 to 1.9 GB are not held for a phone that is only waiting. sherpa-onnx cannot abort a
-     * decode, so a release waits for one in progress on the engine's own thread.
+     * The app's Qwen3-ASR engine (id `sherpa-qwen3`): downloads the 0.6B on first use. Its lock and
+     * trim hooks are installed with [session], which shares its [SherpaQwenEngine.lockState].
      */
-    private val qwenEngine: SherpaQwenEngine by lazy {
-        val engine = SherpaQwenEngine.forApp(qwenModels)
-        ModelReleaseHooks.install(
-            state = container.keys.sealedLocalState,
-            addTrimListener = { listener -> (container.appContext as? ShroudApplication)?.addOnTrimMemoryListener(listener) },
-        ) { releaseScope.launch { engine.release() } }
-        engine
-    }
+    private val qwenEngine: SherpaQwenEngine by lazy { SherpaQwenEngine.forApp(qwenModels) }
 
     /**
      * Keeps the app's model and the debug-only test model from being loaded together. Null in
@@ -148,11 +138,27 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
         if (BuildConfig.DEBUG) TranscriptionModelSlot() else null
     }
 
-    /** The app's session: always Qwen3-ASR 0.6B ([TranscriptionSession.forApp]), whatever `transcription.model` holds. */
+    /**
+     * The app's session: always Qwen3-ASR 0.6B ([TranscriptionSession.forApp]), whatever
+     * `transcription.model` holds. The model is freed when chats lock and when the process is
+     * backgrounded ([ModelReleaseHooks.forAppEngine]), so the 1.5 to 1.9 GB are not held for a phone
+     * that is only waiting. sherpa-onnx cannot abort a decode: a lock stops it at the next piece
+     * (within about 20 s of audio) and refuses every request made before the unlock; a trim lets
+     * it and the queued notes finish and frees the model when the queue drains.
+     */
     private val session: TranscriptionSession by lazy {
         val slot = modelSlot
-        slot?.register(SlotOwner.Normal) { qwenEngine.release() }
-        TranscriptionSession.forApp(qwenEngine, voicePrefs, container.storageSeal, slot)
+        val engine = qwenEngine
+        slot?.register(SlotOwner.Normal) { engine.release() }
+        TranscriptionSession.forApp(engine, voicePrefs, container.storageSeal, slot, lock = engine.lockState).also { session ->
+            ModelReleaseHooks.forAppEngine(
+                state = container.keys.sealedLocalState,
+                addTrimListener = { listener -> (container.appContext as? ShroudApplication)?.addOnTrimMemoryListener(listener) },
+                engine = engine,
+                session = session,
+                scope = releaseScope,
+            )
+        }
     }
 
     private val transcriber: VoiceTranscriber by lazy {
@@ -187,10 +193,11 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
                     modelKey = TestTranscription.MODEL_KEY, slot = slot, slotOwner = SlotOwner.Test,
                 )
             },
-            qwenEngine = { SherpaQwenEngine.forTestPath(qwenModels) },
+            // Stops on the chat lock as the app's engine does; the coordinator frees it and clears its results.
+            qwenEngine = { SherpaQwenEngine.forTestPath(qwenModels).also { ModelReleaseHooks.forTestEngine(state, it) } },
             whisperTestEngine = { WhisperCppEngine(models = whisperModels, state = state, id = TEST_WHISPER_ENGINE_ID) },
             qwenInstalled = qwenModels::isInstalled,
-            whisperInstalled = { id -> whisperModels.isInstalled(WhisperModelFile.forId(id.raw) ?: WhisperModelFile.DEFAULT) },
+            whisperInstalled = { id -> whisperModels.isInstalled(WhisperModelFile.forTestModel(id)) },
             decode = { bytes -> withContext(Dispatchers.Default) { AudioPcmDecoder.decodeMono16k(bytes) } },
             clean = VoiceTranscript::cleaned,
             pinnedLanguage = language::pinnedLanguage,
