@@ -136,6 +136,13 @@ actor SherpaQwenEngine: TranscriptionEngine {
     /// Whether a recogniser is in memory. Read-only, for tests that must see a model was freed.
     var isLoaded: Bool { loaded != nil }
 
+    /// True from `allowLoadRetry` until the next load, or until the run the person asked for ends:
+    /// that one load skips the memory check. An automatic run never sets it.
+    private var userAskedForNextLoad = false
+
+    /// Tests only; see `init`.
+    private let beforeNativeBuild: (@Sendable () throws -> Void)?
+
     /// Whether this instance refuses to load after a load ended the app (the app's instance). For tests.
     var guardsAgainstAKilledLoad: Bool { loadGuard != nil }
 
@@ -156,6 +163,8 @@ actor SherpaQwenEngine: TranscriptionEngine {
     ///   - screenAwake: Kept awake while such a download runs; tests pass one over a fake.
     ///   - loadGuard: Refuses to load after a load ended the app (the app's instance only).
     ///   - availableMemory: Read before every load (`QwenMemoryCheck`); tests pass a fixed figure.
+    ///   - beforeNativeBuild: Tests only: runs right before sherpa-onnx builds the model, inside the
+    ///     load guard's flag, and may throw so no native object is built from a test's empty files.
     init(
         id: String = SherpaQwenEngine.engineID,
         store: any QwenModelFiles,
@@ -163,7 +172,8 @@ actor SherpaQwenEngine: TranscriptionEngine {
         downloadsMissingModel: Bool = false,
         screenAwake: ScreenAwake = .shared,
         loadGuard: QwenLoadGuard? = nil,
-        availableMemory: @escaping @Sendable () -> UInt64 = QwenMemoryCheck.systemAvailable
+        availableMemory: @escaping @Sendable () -> UInt64 = QwenMemoryCheck.systemAvailable,
+        beforeNativeBuild: (@Sendable () throws -> Void)? = nil
     ) {
         self.id = id
         self.store = store
@@ -172,6 +182,7 @@ actor SherpaQwenEngine: TranscriptionEngine {
         self.screenAwake = screenAwake
         self.loadGuard = loadGuard
         self.availableMemory = availableMemory
+        self.beforeNativeBuild = beforeNativeBuild
     }
 
     // MARK: - TranscriptionEngine
@@ -252,9 +263,13 @@ actor SherpaQwenEngine: TranscriptionEngine {
         try await fetchMissing(model, progress: progress)
     }
 
-    /// The person tapped Transcribe: forget a load that ended an earlier process (`QwenLoadGuard`).
+    /// The person tapped Transcribe: forget a load that ended an earlier process (`QwenLoadGuard`)
+    /// and let the next load skip the memory check (`userAskedForNextLoad`). The check's numbers
+    /// are estimates, and a tap must not be refused on a phone that could hold the model. If that
+    /// load ends the app, the guard's flag stays and automatic runs are refused until the next tap.
     func allowLoadRetry() async {
         loadGuard?.allowRetry()
+        userAskedForNextLoad = true
     }
 
     /// True for the ways a download reports a full disk: the downloader's own check before a file,
@@ -289,6 +304,8 @@ actor SherpaQwenEngine: TranscriptionEngine {
     ) async throws -> TranscriptionOutput {
         await acquire()
         defer { release() }
+        // The person's go-ahead covers their own run only, whether or not it needed a load.
+        defer { if request.userAsked { userAskedForNextLoad = false } }
         do {
             try Task.checkCancellation()
             let live: Loaded
@@ -412,8 +429,9 @@ actor SherpaQwenEngine: TranscriptionEngine {
     // would kill for memory ends the process with no callback, so the engine answers
     // `.modelLoadFailed` instead when an earlier process died in a load nobody retried
     // (`QwenLoadGuard`, the app's instance only) or when less memory is left than the model needs
-    // (`QwenMemoryCheck`; a reading of 0 is unknown and allowed). The guard's flag is set only
-    // around the native build.
+    // (`QwenMemoryCheck`; a reading of 0 is unknown and allowed). A run the person asked for skips
+    // the memory check once (`userAskedForNextLoad`). The guard's flag is set only around the
+    // native build.
     // Agent: READS store paths, availableMemory(); CALLS loadGuard refuse/whileLoading; THROWS
     // modelUnavailable/modelLoadFailed; logs nothing.
     private func load(_ model: TranscriptionModelID) async throws -> Loaded {
@@ -421,12 +439,19 @@ actor SherpaQwenEngine: TranscriptionEngine {
         let files = ModelFiles(folder: await store.directory(for: model), vad: await store.vadFile())
         guard files.allReadable else { throw TranscriptionEngineError.modelUnavailable }
         try loadGuard?.refuseIfAnEarlierLoadEndedTheApp()
-        guard QwenMemoryCheck.allowsLoad(available: availableMemory(), model: model) else {
+        let userAsked = userAskedForNextLoad
+        userAskedForNextLoad = false
+        guard userAsked || QwenMemoryCheck.allowsLoad(available: availableMemory(), model: model) else {
             throw TranscriptionEngineError.modelLoadFailed
         }
         let threads = threadCount
-        guard let loadGuard else { return try Self.build(model, files: files, threads: threads) }
-        return try loadGuard.whileLoading { try Self.build(model, files: files, threads: threads) }
+        let hook = beforeNativeBuild
+        let build: () throws -> Loaded = {
+            try hook?()
+            return try Self.build(model, files: files, threads: threads)
+        }
+        guard let loadGuard else { return try build() }
+        return try loadGuard.whileLoading(build)
     }
 
     // Human: Every config field Android relies on is set explicitly rather than trusting the Swift

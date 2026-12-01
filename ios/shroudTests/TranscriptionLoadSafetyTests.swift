@@ -135,27 +135,63 @@ struct TranscriptionLoadSafetyTests {
         #expect(defaults.bool(forKey: QwenLoadGuard.appKey))
     }
 
-    /// A run the person asked for clears the flag and goes on to load (here it reaches the memory
-    /// check, which refuses, so no native object is built in the test).
+    /// A run the person asked for clears the flag and goes on to load, without reading the memory
+    /// figure, even though it is far too low. The hook stops the test before the native build and
+    /// sees the guard's flag set around it.
     @Test(.timeLimit(.minutes(1)))
-    func aRunTheUserAskedForClearsTheFlagAndLoads() async throws {
+    func aRunTheUserAskedForClearsTheFlagAndLoadsWithoutTheMemoryCheck() async throws {
         let (defaults, name) = Self.suite()
         defer { defaults.removePersistentDomain(forName: name) }
         defaults.set(true, forKey: QwenLoadGuard.appKey)
         let files = try ReadyFiles()
         defer { files.remove() }
         let reads = CallCounter()
+        let builds = CallCounter()
+        let flagSeen = CallCounter()
         let engine = SherpaQwenEngine(
             store: files,
             loadGuard: QwenLoadGuard(defaults: defaults),
-            availableMemory: { reads.add(); return 1 }
+            availableMemory: { reads.add(); return 1 },
+            beforeNativeBuild: {
+                builds.add()
+                if defaults.bool(forKey: QwenLoadGuard.appKey) { flagSeen.add() }
+                throw TranscriptionEngineError.failed("stopped before the native build")
+            }
         )
         let session = TranscriptionSession(engine: engine, modelKey: "transcription.test-\(UUID().uuidString)", defaults: defaults)
-        await #expect(throws: TranscriptionEngineError.modelLoadFailed) {
+        await #expect(throws: TranscriptionEngineError.failed("stopped before the native build")) {
             _ = try await session.transcribe(samples: [0], sampleRate: 16_000, request: .voiceNote(userAsked: true))
         }
-        #expect(reads.value == 1, "the load went ahead")
+        #expect(builds.value == 1, "the load went ahead")
+        #expect(reads.value == 0, "the memory check was skipped")
+        #expect(flagSeen.value == 1, "the flag was set around the build")
         #expect(defaults.object(forKey: QwenLoadGuard.appKey) == nil)
+    }
+
+    /// The go-ahead covers the person's own run only: the automatic run after it is checked again.
+    @Test(.timeLimit(.minutes(1)))
+    func theUsersGoAheadCoversOneRunOnly() async throws {
+        let files = try ReadyFiles()
+        defer { files.remove() }
+        let (defaults, name) = Self.suite()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let reads = CallCounter()
+        let builds = CallCounter()
+        let engine = SherpaQwenEngine(
+            store: files,
+            availableMemory: { reads.add(); return 1 },
+            beforeNativeBuild: {
+                builds.add()
+                throw TranscriptionEngineError.failed("stopped before the native build")
+            }
+        )
+        let session = TranscriptionSession(engine: engine, modelKey: "transcription.test-\(UUID().uuidString)", defaults: defaults)
+        _ = try? await session.transcribe(samples: [0], sampleRate: 16_000, request: .voiceNote(userAsked: true))
+        await #expect(throws: TranscriptionEngineError.modelLoadFailed) {
+            _ = try await session.transcribe(samples: [0], sampleRate: 16_000, request: .voiceNote())
+        }
+        #expect(builds.value == 1, "only the run the person asked for reached the build")
+        #expect(reads.value == 1, "the automatic run read the memory figure and was refused")
     }
 
     /// The app's engine carries the guard on the fixed key; the test instance has none.
