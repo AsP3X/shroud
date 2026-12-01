@@ -168,7 +168,7 @@ class QwenLoadSafetyTest {
     }
 
     @Test
-    fun theBubbleShowsTheLoadSentenceWhenTheAppEngineRefusesForMemory() = runBlocking {
+    fun theBubbleShowsTheLoadSentenceWhenAnAutomaticRunIsRefusedForMemory() = runBlocking {
         val prefs = FakeSharedPreferences()
         val files = FakeFiles(installed = true)
         // The app's own instance: refused before sherpa-onnx is touched, so no native code runs here.
@@ -177,9 +177,30 @@ class QwenLoadSafetyTest {
             QwenLoadInFlight(prefs, StorageSeal(), QwenLoadInFlight.APP_KEY),
             memory = { reading(availMb = 1_500, thresholdMb = 200) },
         )
-        val e = failure { voice(engine, prefs).transcribe(byteArrayOf(1), "audio/mp4", userAsked = true) }
+        val e = failure { voice(engine, prefs).transcribe(byteArrayOf(1), "audio/mp4") }
         assertTrue("got $e", e is TranscribeException)
         assertEquals("The speech model could not be loaded on this phone.", e.message)
+    }
+
+    @Test
+    fun aRunTheUserAskedForLoadsEvenWhenTheMemoryRuleWouldRefuse() = runBlocking {
+        val rig = Rig(installed = true, memory = reading(availMb = 1_500, thresholdMb = 200))
+        val voice = voice(rig.engine, rig.prefs)
+        failure { voice.transcribe(byteArrayOf(1), "audio/mp4") }
+        assertEquals("the automatic run is refused", 0, rig.loads)
+        assertEquals("", voice.transcribe(byteArrayOf(1), "audio/mp4", userAsked = true))
+        assertEquals("the tap loads", 1, rig.loads)
+        assertEquals("with the in-flight flag set during the load", true, rig.loadFlagSeenByLoad)
+    }
+
+    @Test
+    fun theUsersGoAheadCoversOneRunOnly() = runBlocking {
+        val rig = Rig(installed = true, memory = reading(availMb = 1_500, thresholdMb = 200))
+        val voice = voice(rig.engine, rig.prefs)
+        voice.transcribe(byteArrayOf(1), "audio/mp4", userAsked = true)
+        rig.engine.release()
+        failure { voice.transcribe(byteArrayOf(1), "audio/mp4") }
+        assertEquals("the automatic run after it is checked again", 1, rig.loads)
     }
 
     // P3 — a load that ended the process is remembered.
@@ -239,12 +260,12 @@ class QwenLoadSafetyTest {
     }
 
     @Test
-    fun aUserRetryThatMemoryRefusesLeavesNoFlag() = runBlocking {
+    fun aUserRetryOnAPhoneShortOfMemoryLoadsAndLeavesNoFlag() = runBlocking {
         val prefs = FakeSharedPreferences(mapOf(QwenLoadInFlight.APP_KEY to true))
         val rig = Rig(installed = true, prefs = prefs, memory = reading(availMb = 100, thresholdMb = 50))
-        failure { voice(rig.engine, prefs).transcribe(byteArrayOf(1), "audio/mp4", userAsked = true) }
-        assertEquals(0, rig.loads)
-        assertFalse("the user's retry cleared it; the memory check then refused before setting it", rig.flag)
+        voice(rig.engine, prefs).transcribe(byteArrayOf(1), "audio/mp4", userAsked = true)
+        assertEquals("the tap skips the memory check", 1, rig.loads)
+        assertFalse("the load returned, so its flag is cleared", rig.flag)
     }
 
     @Test

@@ -97,6 +97,13 @@ class SherpaQwenEngine internal constructor(
     private var earlierLoadEndedProcess: Boolean? = null
 
     /**
+     * True from [retryFailedLoad] until the next load or the end of the next [transcribe]: the run
+     * the user asked for loads without the memory check ([QwenLoadSafety.allowsLoad]), so a phone
+     * the rule misjudges can still transcribe on a tap. An automatic run never sets it. Same thread.
+     */
+    private var userAskedForNextLoad = false
+
+    /**
      * Downloads [model] when it is missing and this instance [downloadsMissingModel] (reporting the
      * download's 0…1 to [progress]), then loads it, first freeing a different one that is loaded.
      * Answers [TranscriptionEngineError.ModelUnavailable] for a Whisper model, for a failed
@@ -156,13 +163,16 @@ class SherpaQwenEngine internal constructor(
 
     /**
      * The user asked for this run (a tap on Transcribe, a test run from the menu): forgets that an
-     * earlier load ended the process, clearing [loadInFlight], so the next load is tried once more.
-     * If that load ends the process too, the flag it set stays and the run after it is refused
-     * again. Runs on the engine's thread.
+     * earlier load ended the process, clearing [loadInFlight], so the next load is tried once more,
+     * and lets that one load skip the memory check ([userAskedForNextLoad]): the rule's numbers are
+     * estimates, and a tap must not be refused on a phone that could hold the model. If that load
+     * ends the process, the flag it set stays and automatic runs are refused until the next tap.
+     * Runs on the engine's thread.
      */
     override suspend fun retryFailedLoad() = withContext(dispatcher) {
         loadInFlight?.clear()
         earlierLoadEndedProcess = false
+        userAskedForNextLoad = true
     }
 
     /**
@@ -203,6 +213,8 @@ class SherpaQwenEngine internal constructor(
             } catch (_: Exception) {
                 throw TranscriptionEngineError.Failed(TranscriptionEngineError.FAILED)
             } finally {
+                // The user's request ends with this run, whether or not it needed a load.
+                userAskedForNextLoad = false
                 // Locked during this run: the model goes now, not after whatever is queued behind it.
                 if (!lockState.admits(ticket)) freeLoaded()
             }
@@ -308,7 +320,8 @@ class SherpaQwenEngine internal constructor(
     /**
      * Runs on [dispatcher]. Checks the files; refuses with [couldNotLoad], building nothing, when an
      * earlier process ended during a load ([earlierLoadEndedProcess], decided at the first load) or
-     * the phone has too little memory ([QwenLoadSafety.allowsLoad]); then sets [loadInFlight], builds
+     * the phone has too little memory ([QwenLoadSafety.allowsLoad]; skipped once for a run the user
+     * asked for, [userAskedForNextLoad]); then sets [loadInFlight], builds
      * the model with [loader] (tests) or sherpa-onnx ([loadNative]) and clears the flag when the build
      * returns or throws. A refusal leaves the flag as it was.
      */
@@ -320,7 +333,9 @@ class SherpaQwenEngine internal constructor(
             val ended = earlierLoadEndedProcess ?: flag.isSet().also { earlierLoadEndedProcess = it }
             if (ended) throw couldNotLoad()
         }
-        if (!QwenLoadSafety.allowsLoad(readMemory(), model)) throw couldNotLoad()
+        val userAsked = userAskedForNextLoad
+        userAskedForNextLoad = false
+        if (!userAsked && !QwenLoadSafety.allowsLoad(readMemory(), model)) throw couldNotLoad()
         flag?.mark()
         try {
             return loader?.invoke(model) ?: loadNative(model)
