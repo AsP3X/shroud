@@ -327,7 +327,7 @@ class SettingsScreensRenderTest {
     @Test
     fun transcriptionDownloadingDeterminate() {
         val ui = host { TranscriptionContent(downloading(0.42, true), whisperLanguages, selection = Locale.forLanguageTag("de-DE"), onChoose = {}, onBack = {}) }
-        assertTrue(ui.nodesWithText("Downloading Whisper… 42%").isNotEmpty())
+        assertTrue(ui.nodesWithText("Downloading speech model… 42%").isNotEmpty())
         render(ui, "13-transcription-downloading-42")
     }
 
@@ -335,7 +335,7 @@ class SettingsScreensRenderTest {
     fun transcriptionDownloadingStarting() {
         // Determinate at 0 %: no percentage yet, and the bar shows a 2 % sliver.
         val ui = host { TranscriptionContent(downloading(0.0, true), whisperLanguages, selection = null, onChoose = {}, onBack = {}) }
-        assertTrue(ui.nodesWithText("Downloading Whisper…").isNotEmpty())
+        assertTrue(ui.nodesWithText("Downloading speech model…").isNotEmpty())
         render(ui, "14-transcription-downloading-0")
     }
 
