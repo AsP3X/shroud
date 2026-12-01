@@ -182,7 +182,7 @@ class SettingsScreensUiTest {
                 onBack = {},
             )
         }
-        assertTrue(ui.nodesWithText("Downloading Whisper… 42%").isNotEmpty())
+        assertTrue(ui.nodesWithText("Downloading speech model… 42%").isNotEmpty())
         val german = Locale.forLanguageTag("de").getDisplayName(Locale.getDefault())
         assertTrue("a region-tagged override selects its language", ui.row(german).isSelected())
         val density = ui.activity.resources.displayMetrics.density
@@ -221,7 +221,7 @@ class SettingsScreensUiTest {
     @Test
     fun transcriptionWithoutADownloadShowsNoCard() {
         val ui = ComposeHarness { TranscriptionContent(TranscriptionInstallState.Idle, emptyList(), selection = null, onChoose = {}, onBack = {}) }
-        assertTrue(ui.nodesWithText("Downloading Whisper…").isEmpty())
+        assertTrue(ui.nodesWithText("Downloading speech model…").isEmpty())
         assertTrue(ui.row("Automatic").isSelected())
     }
 

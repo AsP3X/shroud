@@ -316,7 +316,7 @@ private fun MessageMenuLayer(vm: ConversationViewModel, rowWidth: Dp) {
         val messages = vm.messages
         val live = vm.live(message)
         val receipt = MessageActions.menuReceipt(live, vm.isNotes)
-        val actions = MessageActions.menuActions(live, hasLink = MessageActions.copyableLink(message) != null)
+        val actions = MessageActions.menuActions(live, hasLink = MessageActions.copyableLink(message) != null, testModel = vm.testModel)
         val hero = remember(message, messages, vm.transfers) {
             MessageRows.hero(
                 MessageRows.model(

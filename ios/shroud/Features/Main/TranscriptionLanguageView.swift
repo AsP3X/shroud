@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// Picks the language hint Whisper should use for voice messages.
+/// Picks the language hint the speech model (Qwen3-ASR) should use for voice messages.
 ///
-/// Human: Whisper is one multilingual model. This screen does not download extra packs —
-/// it only pins a language when auto-detection is wrong. The model itself downloads the
-/// first time a voice note is transcribed.
+/// Human: Qwen3-ASR is one multilingual model. This screen does not download extra packs —
+/// it only pins a language when auto-detection is wrong. The model itself (about 1 GB)
+/// downloads the first time a voice note is transcribed.
 /// Agent: READS/WRITES `TranscriptionLanguage.override` and
 /// `TranscriptionPreferences.transcribesAutomatically`. Does not start a model download.
 struct TranscriptionLanguageView: View {
@@ -66,7 +66,7 @@ struct TranscriptionLanguageView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Voice messages are transcribed on this device with Whisper. Audio never leaves it. The model downloads once, the first time you transcribe, then works for every language.")
+            Text("Voice messages are transcribed on this device. Audio never leaves it. The model, about 1 GB, downloads once, the first time you transcribe.")
                 .font(.system(size: 14))
                 .foregroundStyle(Theme.textSecondary)
         }
@@ -123,16 +123,16 @@ struct TranscriptionLanguageView: View {
     private var downloadProgressTitle: String {
         let percent = Int((install.fractionCompleted * 100).rounded())
         if install.isDeterminate, percent > 0 {
-            return "Downloading Whisper… \(percent)%"
+            return "Downloading speech model… \(percent)%"
         }
-        return "Downloading Whisper…"
+        return "Downloading speech model…"
     }
 
     private var automaticCard: some View {
         VStack(spacing: 0) {
             row(
                 title: "Automatic",
-                subtitle: "Detects the spoken language. Remembers it per chat when Whisper is unsure.",
+                subtitle: "Detects the spoken language.",
                 isSelected: selection == nil
             ) {
                 choose(nil)

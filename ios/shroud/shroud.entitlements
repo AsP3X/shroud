@@ -6,7 +6,7 @@
 	<string>development</string>
 	<key>com.apple.security.application-groups</key>
 	<array>
-		<string>group.de.corespace.shroud</string>
+		<string>group.de.corespace.shroud$(SHROUD_ID_SUFFIX)</string>
 	</array>
 </dict>
 </plist>

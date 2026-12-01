@@ -116,6 +116,41 @@ class DeviceDataWipeTest {
         assertEquals(emptySet<String>(), fixture.prefs.storedKeys())
     }
 
+    /**
+     * `qwen3-asr` holds the app's own model (Qwen3-ASR 0.6B) in every build, so it is kept like the
+     * Whisper weights. The keep list takes no build type any more: what a debug build keeps, a
+     * release build keeps.
+     */
+    @Test
+    fun theQwenModelDirectoryIsKeptInEveryBuild() {
+        val fixture = WipeFixture(temp.root)
+        val keep = fixture.keepList
+        val noBackup = fixture.locations.noBackupDir
+        assertTrue(keep.keepsPath(File(noBackup, "qwen3-asr/qwen3-0.6b/encoder.int8.onnx")))
+        assertTrue(keep.keepsPath(File(noBackup, "qwen3-asr/vad/silero_vad.onnx")))
+        assertTrue(keep.keepsPath(File(noBackup, "whisper/ggml-base-q5_1.bin")))
+        assertTrue(keep.keepsPrefsKey(PrefsFiles.VOICE, "transcription.qwen.model"))
+        assertTrue(keep.keepsPrefsKey(PrefsFiles.VOICE, "transcription.sherpa-qwen3.ready"))
+    }
+
+    @Test
+    fun aWipeKeepsTheQwenModelsAndTheVad() = runTest {
+        val model = "no_backup/qwen3-asr/qwen3-0.6b/encoder.int8.onnx"
+        val large = "no_backup/qwen3-asr/qwen3-1.7b/encoder.int8.onnx"
+        val vad = "no_backup/qwen3-asr/vad/silero_vad.onnx"
+        val fixture = WipeFixture(temp.root)
+        fixture.seedAccount()
+        fixture.write(model)
+        fixture.write(large)
+        fixture.write(vad)
+        fixture.wipe.wipeEverything()
+        assertTrue(fixture.exists(model))
+        assertTrue(fixture.exists(large))
+        assertTrue(fixture.exists(vad))
+        assertTrue(fixture.exists("no_backup/whisper/ggml-base-q5_1.bin"))
+        assertTrue(fixture.wipe.leftovers().isEmpty())
+    }
+
     @Test
     fun keepListIsNarrow() {
         val keep = WipeFixture(temp.root).keepList

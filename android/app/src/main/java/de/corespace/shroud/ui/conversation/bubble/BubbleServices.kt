@@ -12,6 +12,7 @@ import de.corespace.shroud.core.media.pdf.PdfCardRender
 import de.corespace.shroud.core.messaging.MessageArtifactSinks
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.transcription.VoiceTranscription
+import de.corespace.shroud.core.transcription.test.TestTranscription
 import de.corespace.shroud.core.voice.AudioFilePlaybackCoordinator
 import de.corespace.shroud.core.voice.VoicePlaybackCoordinator
 import de.corespace.shroud.ui.LocalAppContainer
@@ -76,6 +77,12 @@ interface BubbleServices {
     val transcription: VoiceTranscription
 
     /**
+     * Debug builds: the test-model coordinator whose in-memory results the voice bubble's test panel
+     * shows. Null in a release build, in tests and in previews: no panel is drawn then.
+     */
+    val testTranscription: TestTranscription? get() = null
+
+    /**
      * Names to bias the recogniser toward: the peer and every contact, de-duplicated, sorted, the
      * first 50 (`ConversationView.swift:1446-1453`).
      */
@@ -91,7 +98,8 @@ interface BubbleServices {
      * it (blank: no speech). Runs in the process scope, so a bubble scrolled away mid-way does not
      * cancel the share. Throws [de.corespace.shroud.core.transcription.TranscribeException] with a
      * user-facing message, or [TranscriptAudioMissing] when the audio is not on this phone (iOS returns
-     * nil without a word then, and the bubble folds back).
+     * nil without a word then, and the bubble folds back). Called only for the user's tap, so the run
+     * counts as the user asking (`userAsked`): a model whose earlier load ended the app is tried again.
      */
     suspend fun transcribe(message: ChatMessage, peerName: String): String
 
@@ -169,6 +177,7 @@ private class ContainerBubbleServices(private val container: AppContainer) : Bub
     override val playback: VoicePlaybackCoordinator get() = container.voice.playback
     override val audioFiles: AudioFilePlaybackCoordinator get() = container.voice.audioFiles
     override val transcription: VoiceTranscription get() = container.transcription.voice
+    override val testTranscription: TestTranscription? get() = container.transcription.testTranscription
 
     override fun transcriptionHints(peerName: String): List<String> =
         BubbleServices.hints(peerName, container.contacts.controller.contacts.value.map { it.username })
@@ -187,6 +196,8 @@ private class ContainerBubbleServices(private val container: AppContainer) : Bub
                 hints = transcriptionHints(peerName),
                 conversationId = message.peerUserId,
                 tracking = message.id,
+                // Only a tap on Transcribe reaches here: the user's retry of a load that ended the app.
+                userAsked = true,
             ).trim()
             if (text.isNotEmpty()) shareTranscript(text, message.id, message.peerUserId)
             text

@@ -49,13 +49,13 @@ import kotlin.math.roundToInt
 
 /**
  * Settings › Transcription (iOS `TranscriptionLanguageView`, `ios/shroud/Features/Main/TranscriptionLanguageView.swift:9-187`;
- * settings-lock §9; design `Transcription` `uG2Sv`): pins the language Whisper transcribes voice
- * messages in, or leaves it on Automatic. It never starts a model download; while the first
- * download runs (started by a transcription) it shows its progress.
+ * settings-lock §9; design `Transcription` `uG2Sv`): pins the language the speech model (Qwen3-ASR
+ * 0.6B) transcribes voice messages in, or leaves it on Automatic. It never starts a model download;
+ * while the first download runs (started by a transcription) it shows its progress.
  *
  * Reads and writes the `VoiceTranscription` seam (`TranscriptionModule.voice`, W3-TRANSCRIPTION):
  * [VoiceTranscription.availableLocales][de.corespace.shroud.core.transcription.VoiceTranscription.availableLocales]
- * (Whisper's languages, the device's own first), `languageOverride` (prefs `transcription.locale`,
+ * (the app's transcription languages, the device's own first), `languageOverride` (prefs `transcription.locale`,
  * wiped at Log Out) and `install`.
  */
 @Composable
@@ -95,10 +95,10 @@ internal fun TranscriptionScreen(
 object TranscriptionPicker {
     const val TITLE = "Transcription"
     const val HEADER =
-        "Voice messages are transcribed on this device with Whisper. Audio never leaves it. The model downloads once, " +
-            "the first time you transcribe, then works for every language."
+        "Voice messages are transcribed on this device. Audio never leaves it. The model, about 1 GB, downloads once, " +
+            "the first time you transcribe."
     const val AUTOMATIC = "Automatic"
-    const val AUTOMATIC_SUBTITLE = "Detects the spoken language. Remembers it per chat when Whisper is unsure."
+    const val AUTOMATIC_SUBTITLE = "Detects the spoken language."
     const val AUTO_TRANSCRIBE = "Transcribe automatically"
     const val AUTO_TRANSCRIBE_SUBTITLE =
         "Transcribes the voice messages you send, right after sending. When off, tap the transcript button next to " +
@@ -135,9 +135,9 @@ object TranscriptionPicker {
 
     /**
      * The download card's title (`:94-100`): [DOWNLOAD_TITLE], then [downloadPercent] while there is
-     * one ("Downloading Whisper… 42%").
+     * one ("Downloading speech model… 42%").
      */
-    const val DOWNLOAD_TITLE = "Downloading Whisper…"
+    const val DOWNLOAD_TITLE = "Downloading speech model…"
 
     /** The title's percent (n rounded), only while determinate and past 0 %. */
     fun downloadPercent(state: TranscriptionInstallState): String? {

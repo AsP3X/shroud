@@ -1,9 +1,10 @@
 package de.corespace.shroud.core.transcription
 
 /**
- * Whisper model ids, decode profiles and the language-token rules
- * (iOS `TranscriptionTypes.swift`; media-voice-links §9.2). Android offers `base` and `small`
- * only, default **base** (D9) — not iOS's `medium` / default `small`.
+ * Transcription model ids, decode profiles and Whisper's language-token rules
+ * (iOS `TranscriptionTypes.swift`; media-voice-links §9.2). The app transcribes with Qwen3-ASR 0.6B
+ * ([DEFAULT], the only entry of [appModels]). Whisper `base` and `small` (once the default, D9) are
+ * now only the debug Developer screen's test models, with the Qwen3-ASR 1.7B.
  *
  * `VoiceNoteSeek` is not ported: whisper.cpp resumes after an early stop when timestamps are on
  * (§9.2). Contextual [TranscriptionRequest.hints] are carried for the caller; whisper.cpp is not
@@ -12,14 +13,40 @@ package de.corespace.shroud.core.transcription
 enum class TranscriptionModelId(val raw: String, val displayName: String) {
     Base("base", "Base"),
     Small("small", "Small"),
+
+    /** Qwen3-ASR 0.6B: the app's transcription model ([DEFAULT]); also a test model in debug builds. */
+    Qwen3_0_6B("qwen3-0.6b", "Qwen3-ASR 0.6B"),
+
+    /** Qwen3-ASR 1.7B: a debug-build test model only. Never the app's model. */
+    Qwen3_1_7B("qwen3-1.7b", "Qwen3-ASR 1.7B"),
     ;
 
     companion object {
-        val DEFAULT = Base
+        /** The model the app transcribes voice notes with. Never a Whisper model. */
+        val DEFAULT = Qwen3_0_6B
+
+        /**
+         * The models the app's own transcription may run; the app's session falls back to [DEFAULT]
+         * for anything stored that is not here (`TranscriptionSession.forApp`).
+         */
+        val appModels: List<TranscriptionModelId> = listOf(Qwen3_0_6B)
+
+        /** Whisper's models: debug-build test models in Settings › Developer, not the app's. */
+        val whisperModels: List<TranscriptionModelId> = listOf(Base, Small)
 
         fun fromRaw(raw: String?): TranscriptionModelId? = entries.firstOrNull { it.raw == raw }
     }
 }
+
+/** Which backend family a [TranscriptionModelId] belongs to. */
+enum class TranscriptionModelFamily { Whisper, Qwen3 }
+
+/** The backend family of this model; a Whisper engine refuses [TranscriptionModelFamily.Qwen3]. */
+val TranscriptionModelId.family: TranscriptionModelFamily
+    get() = when (this) {
+        TranscriptionModelId.Base, TranscriptionModelId.Small -> TranscriptionModelFamily.Whisper
+        TranscriptionModelId.Qwen3_0_6B, TranscriptionModelId.Qwen3_1_7B -> TranscriptionModelFamily.Qwen3
+    }
 
 /** Decode knobs that differ between a finished voice note and a live-call chunk (`TranscriptionTypes.swift:27-51`). */
 data class TranscriptionProfile(
@@ -191,10 +218,18 @@ sealed class TranscriptionEngineError(message: String) : Exception(message) {
     class Unavailable : TranscriptionEngineError(UNAVAILABLE)
     class ModelUnavailable : TranscriptionEngineError(MODEL_UNAVAILABLE)
     class Failed(message: String) : TranscriptionEngineError(message.ifBlank { FAILED })
+    class NoSpace : TranscriptionEngineError(NO_SPACE)
 
     companion object {
         const val UNAVAILABLE = "On-device transcription is not available on this device."
         const val MODEL_UNAVAILABLE = "Couldn't download the transcription model. Check your connection and try again."
         const val FAILED = "This voice message couldn't be transcribed."
+        const val NO_SPACE = "Not enough free space for the speech model. It needs about 1 GB."
+
+        /**
+         * The app's model is installed but cannot be loaded here: too little memory, sherpa-onnx
+         * refused the files, or an earlier load ended the app. Carried by [Failed].
+         */
+        const val COULD_NOT_LOAD = "The speech model could not be loaded on this phone."
     }
 }

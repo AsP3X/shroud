@@ -19,7 +19,7 @@ import QuartzCore
 /// process on the Mac could reach it: debug simulator builds only.
 nonisolated enum ScreenShareWire {
     /// The broadcast extension's bundle id, which the system picker offers.
-    static let extensionBundleID = "de.corespace.shroud.ScreenShare"
+    static let extensionBundleID = "de.corespace.shroud" + NotificationPayload.idSuffix + ".ScreenShare"
 
     /// The socket, in the app group's container: about 95 bytes on a phone, under the 104 a Unix
     /// socket path may have. Nil when it would not fit, so sharing is off rather than broken.

@@ -266,6 +266,13 @@ struct ConversationView: View {
                 Text("Removes every note from this device and your account.")
             }
             .toast($toast, bottomInset: toastBottomInset)
+            #if DEBUG
+            // The test panel's Copy confirms as the menu's Copy does.
+            .environment(\.testTranscriptCopied, TestTranscriptCopiedAction {
+                toast = Toast(TestPanelCopy.copied)
+                Haptics.notification(.success)
+            })
+            #endif
             .animation(Motion.scrim, value: viewingMedia != nil)
             .animation(Motion.scrim, value: viewingVideo != nil)
             .animation(Motion.scrim, value: composeDraft != nil)
@@ -448,6 +455,10 @@ struct ConversationView: View {
                 if profileDestination == nil { linkComposer.reset() }
                 voiceRecorder.cancel()
                 VoicePlaybackCoordinator.shared.stop()
+                #if DEBUG
+                // Test transcripts live only while the chat is open.
+                TestTranscription.shared.clear()
+                #endif
                 // A shared audio file stops with the conversation (file-sharing §11.5).
                 AudioFilePlayer.shared.stop()
                 AudioFilePlayer.shared.onFinished = nil
@@ -1037,6 +1048,10 @@ struct ConversationView: View {
                                         }
                                         : nil
                                 ) { rowGlobalFrame in
+                                    #if DEBUG
+                                    // A hold on the test transcript panel is not a hold on the message.
+                                    if TestTranscriptPanelPress.isClaimed() { return }
+                                    #endif
                                     openMessageMenu(
                                         for: message,
                                         sourceGlobalFrame: Self.menuSourceFrame(
@@ -1529,8 +1544,9 @@ struct ConversationView: View {
                 messaging.setRecording(peerUserID: peerUserID, isRecording: true)
             }
             // With automatic transcription on, recording is a clear signal the user wants a
-            // transcript, so start fetching the language model now — it downloads while they
-            // speak instead of stalling the send. No-op once installed.
+            // transcript, so start fetching the speech model now — it downloads while they
+            // speak instead of stalling the send. Downloads only, never loads: a load beside the
+            // recording could get the app killed with the take. No-op once installed.
             if TranscriptionPreferences.transcribesAutomatically {
                 Task.detached(priority: .utility) { await VoiceTranscriber.prepareModel() }
             }
@@ -1598,8 +1614,8 @@ struct ConversationView: View {
                     transcriptProvider: { note, messageID in
                         // Only when the user turned it on (Settings › Transcription).
                         guard TranscriptionPreferences.transcribesAutomatically else { return nil }
-                        // Never hold a note back for the one-time Whisper download (hundreds of
-                        // megabytes); it keeps going in the background since recording began.
+                        // Never hold a note back for the one-time speech-model download (about
+                        // 1 GB); it keeps going in the background since recording began.
                         guard await VoiceTranscriber.modelIsInstalled() else { return nil }
                         return try? await VoiceTranscriber.transcribe(
                             audioData: note.data,
@@ -1723,11 +1739,13 @@ struct ConversationView: View {
                 onRequestTranscript: {
                     guard let data = message.voiceData else { return nil }
                     do {
+                        // A tap: the person asked, so a model that once ended the app loading is tried again.
                         let transcript = try await VoiceTranscriber.transcribe(
                             audioData: data,
                             contextualStrings: transcriptionHints,
                             conversationID: peerUserID,
-                            tracking: message.id
+                            tracking: message.id,
+                            userAsked: true
                         )
                         if !transcript.isEmpty {
                             // Keep it, and share it so the other side sees it too (web included).
@@ -1741,8 +1759,11 @@ struct ConversationView: View {
                         }
                         return transcript
                     } catch {
-                        toast = .failure(error.localizedDescription)
-                        Haptics.notification(.error)
+                        // Cancelled by the lock or the background: no toast; nil folds the bubble back.
+                        if let message = VoiceTranscriber.userMessage(for: error) {
+                            toast = .failure(message)
+                            Haptics.notification(.error)
+                        }
                         return nil
                     }
                 },
@@ -2213,12 +2234,21 @@ struct ConversationView: View {
         // Your own message's ticks, spelled out; a note has no reader, a tombstone no receipt.
         let receipt: MessageReceiptStatus? = live.isMine && !isNotes && !live.deleted ? live.receipt : nil
         // Only what this message can do: no Reply before it is sent, no Copy of a stand-in.
-        let actions = MessageMenuAction.primary(
+        let primaryActions = MessageMenuAction.primary(
             canReply: live.canBeQuoted,
             canCopy: copyableText(live) != nil,
             hasLink: copyableLink(in: message) != nil,
             canShare: canShareFile(live)
         )
+        #if DEBUG
+        // Debug builds: "Transcribe with test model" on a voice note while a test model is chosen.
+        let actions = TestTranscriptionMenu.actions(
+            primaryActions,
+            offering: TestTranscriptionMenu.offers(live, testModel: TestTranscription.shared.selectedModel)
+        )
+        #else
+        let actions = primaryActions
+        #endif
         return MessageMenuOverlay(
             sourceGlobalFrame: session.sourceGlobalFrame,
             isMine: message.isMine,
@@ -2403,6 +2433,12 @@ struct ConversationView: View {
             }
         case .edit, .pin, .forward, .select, .moreReactions:
             showComingSoon(action.title)
+        #if DEBUG
+        case .transcribeWithTestModel:
+            // Reads the live note's decrypted bytes and hands them to the test coordinator only,
+            // with the language this chat's hint gives (the history is only read).
+            TestTranscriptionMenu.transcribe(liveMessage(message), languageHint: TestLanguageHint.forConversation(peerUserID))
+        #endif
         case .delete:
             pendingDelete = PendingDelete(message: message)
         }
@@ -2441,6 +2477,11 @@ struct ConversationView: View {
         if canShareFile(message) {
             Button("Share") { fileAction(.share, for: message) }
         }
+        #if DEBUG
+        if TestTranscriptionMenu.offers(message, testModel: TestTranscription.shared.selectedModel) {
+            Button(MessageMenuAction.transcribeWithTestModel.title) { handleMenu(.transcribeWithTestModel, message: message) }
+        }
+        #endif
         Button("Delete") { handleMenu(.delete, message: message) }
     }
 

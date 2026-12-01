@@ -15,9 +15,15 @@ import UserNotifications
 /// Agent: compiled into the app and ShroudNotificationService. The wire format must stay in step
 /// with `server/crates/shroud-server/src/push/payload.rs` (shared test vectors in shroudTests).
 nonisolated enum NotificationPayload {
-    /// App group of the app and its notification extension; also the Keychain access group
-    /// the payload key lives in.
-    static let appGroup = "group.de.corespace.shroud"
+    /// What a second, side-by-side build adds to the bundle id and the app group (`.debug`); empty
+    /// in the normal build. Each target's Info.plist carries the `SHROUD_ID_SUFFIX` build setting
+    /// under `ShroudIDSuffix`, so the app and its extensions agree without a second constant.
+    static let idSuffix = Bundle.main.object(forInfoDictionaryKey: "ShroudIDSuffix") as? String ?? ""
+
+    /// App group of the app and its extensions; also the Keychain access group the payload key
+    /// lives in. A side-by-side build has a group of its own, so it never reads or replaces the
+    /// real app's payload key or container.
+    static let appGroup = "group.de.corespace.shroud" + idSuffix
     static let keychainService = "de.corespace.shroud.notifications"
     static let keychainAccount = "payload-key"
 

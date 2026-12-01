@@ -11,8 +11,8 @@ app target picks up through its file-system synchronized group.
 Every pin in Package.resolved is listed with its LICENSE (and NOTICE, when the package has one),
 unless EXCLUDED says it never reaches the app. A new dependency is therefore listed by default; a
 license the detector can't name stops the script so someone reads it. Components that aren't Swift
-packages (the vendored WebRTC binary and the libraries inside it, the BIP39 wordlist, the downloaded
-Whisper model) come from NON_SPM below, with their texts in ios/scripts/licenses/. Re-run after
+packages (the vendored WebRTC and sherpa-onnx binaries and the libraries inside them, the BIP39
+wordlist, the downloaded speech models) come from NON_SPM below, with their texts in ios/scripts/licenses/. Re-run after
 changing dependencies, and update NON_SPM when WebRTC.xcframework.zip is replaced.
 """
 import json, pathlib, sys
@@ -111,9 +111,22 @@ NON_SPM = [
      "url": "https://github.com/protocolbuffers/protobuf", "file": "protobuf.txt"},
     {"id": "bip39-wordlist", "name": "BIP39 English Wordlist", "version": "BIP-0039", "license": "MIT",
      "url": "https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki", "text": BIP39_LICENSE},
-    # TranscriptionModelID.default; downloaded the first time a voice note is transcribed.
+    # Whisper Small: the speech model of earlier builds, which may still be on a phone, and a test
+    # model on the debug Developer screen.
     {"id": "whisper-model", "name": "Whisper Speech Model", "version": "small", "license": "MIT",
      "url": "https://github.com/openai/whisper", "text": WHISPER_LICENSE},
+    # The voice-note transcription engine (Qwen3-ASR): sherpa-onnx and its static ONNX Runtime,
+    # vendored in ios/Vendor/SherpaOnnx and linked into every build, and the models it downloads
+    # (TranscriptionModelID.default, the 0.6B, is the app's model, with the Silero VAD; the 1.7B is
+    # offered only in the debug Developer screen).
+    {"id": "sherpa-onnx", "name": "sherpa-onnx", "version": "2.0.3", "license": "Apache-2.0",
+     "url": "https://github.com/k2-fsa/sherpa-onnx", "file": "sherpa-onnx.txt"},
+    {"id": "onnxruntime", "name": "ONNX Runtime", "version": "1.28.2", "license": "MIT",
+     "url": "https://github.com/microsoft/onnxruntime", "file": "onnxruntime.txt"},
+    {"id": "qwen3-asr-models", "name": "Qwen3-ASR models", "version": "0.6B / 1.7B, int8",
+     "license": "Apache-2.0", "url": "https://github.com/QwenLM/Qwen3-ASR", "file": "qwen3-asr.txt"},
+    {"id": "silero-vad", "name": "Silero VAD", "version": "v4", "license": "MIT",
+     "url": "https://github.com/snakers4/silero-vad", "file": "silero-vad.txt"},
 ]
 
 

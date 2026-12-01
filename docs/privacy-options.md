@@ -19,6 +19,13 @@ kept in the browser's cache storage, so later notes do not contact Hugging Face 
 cache is cleared or a file fails its check. There is no switch to turn transcription off yet
 (transcription plan T5.1).
 
+The iOS and Android apps download their speech model the same way: Qwen3-ASR 0.6B and a small
+voice-activity model, about 1 GB together, from huggingface.co (files from Hugging Face's CDN),
+the first time a voice note is transcribed, or when a recording starts with "Transcribe
+automatically" on. Hugging Face learns the phone's IP address and the time. No audio, transcript
+or account data goes with it. The files are pinned to one commit and checked by size and SHA-256
+before use, then kept on the device across Log Out. The download is not limited to Wi-Fi.
+
 Ground rules for every phase:
 
 - **Account-level switches live on the server** (`users` columns, `GET/PUT /privacy/settings`),

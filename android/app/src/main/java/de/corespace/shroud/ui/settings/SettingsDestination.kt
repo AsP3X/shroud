@@ -25,6 +25,7 @@ import de.corespace.shroud.ui.shell.SettingsRoute
  * - Transcription → [TranscriptionScreen]; Appearance → [AppearanceScreen].
  * - Notifications → W3-SETTINGS-B's screen, which pushes the Sound picker; Privacy and Security,
  *   Devices → W3-SETTINGS-B's screens; Delivery → W3-PUSH's screen (Android only).
+ * - Developer → [DeveloperScreen] (debug builds only; the row that opens it is not drawn in a release build).
  * - Saved Messages → the Notes conversation, "Notes to me" (`:213-217`).
  * - About → [AboutScreen], which pushes Licenses → [LicensesScreen], which pushes one License →
  *   [LicenseDetailScreen].
@@ -46,6 +47,7 @@ fun SettingsDestination(route: SettingsRoute, onBack: () -> Unit) {
         SettingsRoute.PrivacySecurity -> PrivacySecurityScreen(onBack)
         SettingsRoute.DeleteAccount -> DeleteAccountScreen(onBack)
         SettingsRoute.PushDelivery -> PushDeliveryScreen(onBack)
+        SettingsRoute.Developer -> DeveloperScreen(onBack)
         SettingsRoute.About -> AboutScreen(onBack, onOpenLicenses = { navigation.push(SettingsRoute.Licenses) })
         SettingsRoute.Licenses -> LicensesScreen(onBack, onOpen = { navigation.push(SettingsRoute.License(it)) })
         is SettingsRoute.License -> LicenseDetailScreen(route.id, onBack)

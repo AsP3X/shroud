@@ -43,8 +43,8 @@ class WhisperCppEngine internal constructor(
     private val load: (File) -> WhisperRunner = { file -> LoadedContext(WhisperContext.load(file)) },
     private val dispatcher: CoroutineDispatcher = whisperDispatcher(),
     state: SealedLocalState? = null,
+    override val id: String = ENGINE_ID,
 ) : TranscriptionEngine {
-    override val id: String = ENGINE_ID
 
     private val gate = Any()
     private var runner: WhisperRunner? = null
@@ -53,7 +53,7 @@ class WhisperCppEngine internal constructor(
     init {
         state?.addListener(object : SealedLocalState.Listener {
             override fun onUnlock(historyKey: ByteArray) = Unit
-            override fun onLock() = release()
+            override fun onLock() = releaseWeights()
         })
     }
 
@@ -63,6 +63,8 @@ class WhisperCppEngine internal constructor(
      * [TranscriptionEngineError.ModelUnavailable].
      */
     override suspend fun prepare(model: TranscriptionModelId, progress: ((Double) -> Unit)?) {
+        // Refuse before the store or the native library is touched.
+        if (model.family != TranscriptionModelFamily.Whisper) throw TranscriptionEngineError.ModelUnavailable()
         val file = try {
             models.ensure(specFor(model), progress)
         } catch (cancelled: CancellationException) {
@@ -124,9 +126,13 @@ class WhisperCppEngine internal constructor(
     /**
      * Drops the loaded weights. The verified file stays, so the next [transcribe] loads it again
      * without a download. Safe while a run is in progress: [WhisperContext.close] aborts it first.
-     * Called on trim (`TRIM_MEMORY_BACKGROUND`) and when chats lock.
+     * Called on trim (`TRIM_MEMORY_BACKGROUND`) and when chats lock, which are not suspending
+     * callers: they use [releaseWeights]; this is the [TranscriptionEngine] hook.
      */
-    fun release() {
+    override suspend fun release() = releaseWeights()
+
+    /** [release] for callers that cannot suspend. */
+    fun releaseWeights() {
         val old = synchronized(gate) { runner.also { runner = null } }
         old?.close()
     }

@@ -28,6 +28,8 @@ import kotlin.math.min
  * (androidTest) drives it with public-domain fixtures. Nothing is logged here — the caller decides
  * what to print, and [Report.lines] leaves transcripts out unless asked (they are user content when
  * the clips are).
+ *
+ * It loads Whisper on its own, outside the debug model slot that keeps the normal and the test model apart.
  */
 class TranscriptionBenchmark(
     private val context: Context,
@@ -219,6 +221,9 @@ object ProcessMemory {
     fun rssMb(): Double? = statusKb("VmRSS")?.let { it / 1024.0 }
 
     fun peakRssMb(): Double? = statusKb("VmHWM")?.let { it / 1024.0 }
+
+    /** [peakRssMb] in bytes, 0 when the kernel does not say; a process-lifetime peak unless [resetPeak] ran. */
+    fun peakRssBytes(): Long = (statusKb("VmHWM") ?: 0L) * 1024
 
     /** Resets `VmHWM` to the current RSS (Linux 4.0+: `5` → `/proc/self/clear_refs`); false when refused. */
     fun resetPeak(): Boolean = try {
