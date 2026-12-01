@@ -1,0 +1,692 @@
+<meta charset="utf-8">
+<title>Shroud Send Morph</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+  /* Layout: a stage on the left holding the device at real size, a sticky control rail on the right;
+     stacked at phone width. Page chrome is quiet so the device and its motion carry the page. */
+  :root {
+    --bg: #f4f4f8; --fg: #0b0b12; --muted: #6e6e78; --panel: #ffffff; --line: #e2e2ea;
+    --accent: #5e5ce6; --accent-soft: #ececfc; --track: #ececf2; --mark: #0b0b12;
+    --font: "Inter", system-ui, -apple-system, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    /* Shroud device tokens, light */
+    --s-chat: #f5f4fa; --s-bubble-in: #ffffff; --s-bubble-in-shadow: 0 1px 2px rgba(11,11,18,.06);
+    --s-bubble-out: #5e5ce6; --s-bubble-out-text: #ffffff; --s-bubble-out-meta: rgba(255,255,255,.72);
+    --s-text: #0b0b12; --s-text-2: #8e8e93; --s-text-3: #aeaeb2; --s-online: #34c759;
+    --s-glass: rgba(255,255,255,.62); --s-glass-stroke: rgba(255,255,255,.8); --s-glass-shadow: 0 8px 24px rgba(11,11,18,.14);
+    --s-glass-tint: rgba(94,92,230,.12); --s-field-text: #0b0b12;
+    /* web client tokens, light */
+    --w-canvas: #f1f1f6; --w-surface: #ffffff; --w-border: #e5e5ec; --w-bubble-out: #ededfc; --w-bubble-out-text: #0b0b12;
+    --w-meta: #4b49d6; --w-text-3: #a0a0a8; --w-hover: rgba(11,11,18,.06); --w-surface-3: #e9e9ef;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0e0e14; --fg: #ececf4; --muted: #9a9aa6; --panel: #17171d; --line: #262630;
+      --accent: #6464f2; --accent-soft: #23234a; --track: #22222a; --mark: #ececf4; color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0e0e14; --fg: #ececf4; --muted: #9a9aa6; --panel: #17171d; --line: #262630;
+    --accent: #6464f2; --accent-soft: #23234a; --track: #22222a; --mark: #ececf4; color-scheme: dark;
+  }
+  /* The device has its own theme switch so both looks can be checked from either page theme. */
+  .device[data-dev-theme="dark"] {
+    --s-chat: #0e0e14; --s-bubble-in: #22222a; --s-bubble-in-shadow: none;
+    --s-bubble-out: #5e5ce6; --s-bubble-out-text: #ffffff; --s-bubble-out-meta: rgba(255,255,255,.72);
+    --s-text: #ececf4; --s-text-2: #9a9aa6; --s-text-3: #6e6e78;
+    --s-glass: rgba(34,34,44,.66); --s-glass-stroke: rgba(255,255,255,.12); --s-glass-shadow: 0 8px 24px rgba(0,0,0,.4);
+    --s-glass-tint: rgba(100,100,242,.18); --s-field-text: #ececf4;
+    --w-canvas: #0e0e14; --w-surface: #17171d; --w-border: #2a2a33; --w-bubble-out: #22224a; --w-bubble-out-text: #ececf4;
+    --w-meta: #a7a7fa; --w-text-3: #6e6e78; --w-hover: rgba(255,255,255,.08); --w-surface-3: #262630;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 var(--font);
+    padding-block: 20px 40px;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+  .lede { color: var(--muted); margin: 4px 0 0; max-width: 62ch; }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 24px; align-items: flex-end; margin-bottom: 18px; }
+  .seg { display: inline-flex; background: var(--track); border-radius: 10px; padding: 3px; gap: 2px; }
+  .seg button { border: 0; background: transparent; padding: 6px 12px; border-radius: 8px; cursor: pointer; color: var(--muted); font-weight: 500; }
+  .seg button[aria-pressed="true"] { background: var(--panel); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .seg button:focus-visible, .btn:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 28px; align-items: start; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } .rail { position: static; } }
+  .stage { display: flex; flex-direction: column; align-items: center; gap: 18px; min-width: 0; }
+  .stage-wrap { width: 100%; display: flex; justify-content: center; overflow-x: auto; padding: 4px 0; }
+
+  .rail { position: sticky; top: 16px; display: grid; gap: 14px; min-width: 0; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+  .panel h2 { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; align-items: center; padding: 6px 0; }
+  .row label { font-weight: 500; }
+  .row output { font-family: var(--mono); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .row input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); margin: 0; }
+  .hint { grid-column: 1 / -1; color: var(--muted); font-size: 12px; margin-top: -2px; }
+  textarea#draft { width: 100%; min-height: 56px; resize: vertical; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--bg); }
+  .btns { display: flex; flex-wrap: wrap; gap: 8px; }
+  .btn { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 8px 14px; cursor: pointer; font-weight: 500; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .check { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+  .check input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
+
+  /* Timeline: one bar per track, a playhead synced to the scrubber. */
+  .timeline { width: 100%; max-width: 560px; display: grid; gap: 6px; font-size: 12px; }
+  .tl-head { display: flex; justify-content: space-between; color: var(--muted); font-family: var(--mono); font-size: 11px; padding-left: 112px; }
+  .tl-row { display: grid; grid-template-columns: 104px 1fr; gap: 8px; align-items: center; }
+  .tl-row span { color: var(--muted); text-align: right; }
+  .tl-track { position: relative; height: 16px; background: var(--track); border-radius: 4px; overflow: hidden; }
+  .tl-bar { position: absolute; top: 3px; bottom: 3px; border-radius: 3px; background: var(--accent); opacity: .85; }
+  .tl-bar.soft { background: var(--accent); opacity: .35; }
+  .tl-bars { position: relative; }
+  .tl-play { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--mark); left: 0; pointer-events: none; }
+  .scrub { width: 100%; max-width: 560px; accent-color: var(--accent); margin: 0; }
+  .scrub-wrap { width: 100%; max-width: 560px; display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; }
+  .scrub-wrap output { font-family: var(--mono); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 9ch; text-align: right; }
+
+  /* ----------------------------------------------------------------- device */
+  .device { position: relative; flex: none; font-family: var(--font); color: var(--s-text); user-select: none; }
+  .device[data-platform="ios"], .device[data-platform="android"] {
+    width: 390px; height: 780px; border-radius: 54px; background: var(--s-chat);
+    box-shadow: 0 0 0 1px rgba(11,11,18,.10), 0 0 0 10px #111115, 0 0 0 11px #3a3a42, 0 30px 60px rgba(11,11,18,.25);
+    overflow: hidden;
+  }
+  .device[data-platform="web"] {
+    width: min(100%, 720px); height: 560px; border-radius: 14px; background: var(--w-canvas);
+    border: 1px solid var(--w-border); box-shadow: 0 20px 50px rgba(11,11,18,.14); overflow: hidden;
+  }
+  .device[data-platform="web"] .only-mobile { display: none !important; }
+  .device:not([data-platform="web"]) .only-web { display: none !important; }
+
+  .status { position: absolute; top: 0; left: 0; right: 0; height: 54px; display: flex; justify-content: space-between; align-items: center; padding: 14px 32px 0; font-size: 15px; font-weight: 600; z-index: 4; }
+  .status .r { display: flex; gap: 6px; align-items: center; }
+  .status .r i { display: inline-block; width: 18px; height: 11px; border: 1.5px solid currentColor; border-radius: 3px; position: relative; opacity: .9; }
+  .status .r i::after { content: ""; position: absolute; inset: 2px; right: 4px; background: currentColor; border-radius: 1px; }
+  .island { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); width: 120px; height: 34px; border-radius: 20px; background: #0b0b12; z-index: 5; }
+  .device[data-platform="android"] .island { width: 14px; height: 14px; border-radius: 50%; top: 16px; }
+  .home { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); width: 134px; height: 5px; border-radius: 3px; background: var(--s-text); opacity: .9; z-index: 6; }
+
+  .topbar { position: absolute; top: 58px; left: 0; right: 0; height: 44px; padding: 0 16px; display: flex; align-items: center; justify-content: space-between; z-index: 4; }
+  .glass { background: var(--s-glass); -webkit-backdrop-filter: blur(20px) saturate(1.4); backdrop-filter: blur(20px) saturate(1.4); box-shadow: inset 0 0 0 1px var(--s-glass-stroke), var(--s-glass-shadow); }
+  .gcircle { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: var(--accent); }
+  .gcap { height: 44px; border-radius: 22px; display: flex; align-items: center; gap: 18px; padding: 0 16px; color: var(--accent); }
+  .contact { position: absolute; left: 50%; top: 0; height: 44px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; }
+  .avatar { width: 34px; height: 34px; border-radius: 50%; background: linear-gradient(180deg, #7c7aff, #5e5ce6); color: #fff; font-weight: 600; font-size: 12px; display: grid; place-items: center; }
+  .contact b { font-size: 16px; font-weight: 600; display: block; line-height: 1.1; }
+  .contact small { font-size: 12px; color: var(--s-text-2); display: flex; align-items: center; gap: 4px; }
+  .contact small::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--s-online); }
+  .fade-top { position: absolute; top: 0; left: 0; right: 0; height: 120px; background: linear-gradient(var(--s-chat), transparent); z-index: 3; pointer-events: none; }
+
+  /* The thread clips at the composer's resting top; the composer floats over it as glass. */
+  .thread { position: absolute; left: 0; right: 0; top: 0; bottom: 0; overflow: hidden; }
+  .thread-list { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: 3px; padding: 0 12px; will-change: transform; }
+  .device[data-platform="ios"] .thread-list, .device[data-platform="android"] .thread-list { padding-bottom: 72px; }
+  .device[data-platform="web"] .thread-list { padding: 0 20px 62px; gap: 3px; }
+  .day { align-self: center; font-size: 11px; font-weight: 600; color: var(--s-text-2); background: var(--s-bubble-in); padding: 4px 10px; border-radius: 999px; margin: 8px 0 12px; box-shadow: var(--s-bubble-in-shadow); }
+  .bubble { position: relative; max-width: 74%; display: flex; align-items: flex-end; gap: 8px; font-size: 15px; line-height: 1.33; padding: 8px 12px; }
+  .bubble.first { margin-top: 10px; }
+  .bubble p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+  .meta { flex: none; display: inline-flex; align-items: center; gap: 3px; font-size: 11px; line-height: 1; padding-bottom: 1px; font-variant-numeric: tabular-nums; }
+  .meta svg { width: 14px; height: 14px; }
+  .bubble.in { align-self: flex-start; background: var(--s-bubble-in); box-shadow: var(--s-bubble-in-shadow); border-radius: 18px 18px 18px 4px; }
+  .bubble.in:not(.first) { border-top-left-radius: 4px; }
+  .bubble.in .meta { color: var(--s-text-2); }
+  .bubble.out { align-self: flex-end; background: var(--s-bubble-out); color: var(--s-bubble-out-text); border-radius: 18px 18px 4px 18px; }
+  .bubble.out:not(.first) { border-top-right-radius: 4px; }
+  .bubble.out .meta { color: var(--s-bubble-out-meta); }
+  .mono { font-family: var(--mono); font-size: 12px; letter-spacing: .02em; }
+  .device[data-platform="web"] .bubble { padding: 7px 13px; border-radius: 16px; gap: 9px; max-width: min(560px, 74%); line-height: 1.35; }
+  .device[data-platform="web"] .bubble.in { border: 1px solid var(--w-border); box-shadow: none; border-radius: 16px 16px 16px 8px; }
+  .device[data-platform="web"] .bubble.in:not(.first) { border-top-left-radius: 8px; }
+  .device[data-platform="web"] .bubble.out { background: var(--w-bubble-out); color: var(--w-bubble-out-text); border-radius: 16px 16px 8px 16px; }
+  .device[data-platform="web"] .bubble.out:not(.first) { border-top-right-radius: 8px; }
+  .device[data-platform="web"] .bubble.out .meta { color: var(--w-meta); }
+  .bubble.landing { visibility: hidden; }
+  .bubble.landing.show { visibility: visible; }
+
+  /* Composer, iOS / Android: three glass pieces pinned to the bottom. */
+  .composer { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: flex-end; gap: 8px; padding: 0 12px 24px; z-index: 5; }
+  .composer .gbtn { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: var(--accent); flex: none; position: relative; }
+  .field { flex: 1; min-width: 0; min-height: 40px; border-radius: 20px; display: flex; align-items: flex-end; gap: 8px; padding: 8px 14px; position: relative; overflow: hidden; }
+  .field.live { background: color-mix(in srgb, var(--s-glass-tint), var(--s-glass)); }
+  .field .text { flex: 1; min-width: 0; font-size: 15px; line-height: 1.33; color: var(--s-field-text); white-space: pre-wrap; overflow-wrap: anywhere; min-height: 20px; align-self: center; }
+  .field .text.placeholder { color: var(--s-text-2); }
+  .field .smile { flex: none; width: 18px; height: 18px; color: var(--accent); margin-bottom: 1px; }
+  .field .caret { display: inline-block; width: 2px; height: 18px; background: var(--accent); vertical-align: -3px; margin-left: 1px; animation: caret 1s steps(1) infinite; }
+  @keyframes caret { 50% { opacity: 0; } }
+  .trailing { position: relative; width: 40px; height: 40px; flex: none; }
+  .trailing .gbtn { position: absolute; inset: 0; }
+  .trailing .send { background: var(--accent); color: #fff; box-shadow: inset 0 0 0 1px rgba(255,255,255,.25), 0 8px 24px rgba(94,92,230,.35); }
+  .trailing .mic { opacity: 0; transform: scale(.45); }
+  .composer-shadow { position: absolute; left: 0; right: 0; bottom: 0; height: 110px; background: linear-gradient(transparent, var(--s-chat) 70%); z-index: 4; pointer-events: none; opacity: .9; }
+
+  /* Composer, web: a bordered 12px field between icon buttons, a 38px send circle. */
+  .wcompose { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: flex-end; gap: 6px; padding: 8px 14px; z-index: 5; background: var(--w-canvas); }
+  .wicon { width: 34px; height: 34px; margin-bottom: 2px; border-radius: 10px; display: grid; place-items: center; color: var(--s-text-2); flex: none; }
+  .wicon.mic { color: var(--w-meta); }
+  .wfield { flex: 1; min-width: 0; border-radius: 12px; background: var(--w-surface); border: 1px solid var(--accent); display: flex; align-items: center; padding: 8px 14px; min-height: 38px; position: relative; overflow: hidden; }
+  .wfield .text { flex: 1; min-width: 0; font-size: 15px; line-height: 1.35; color: var(--s-text); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .wfield .text.placeholder { color: var(--w-text-3); }
+  .wtrailing { position: relative; width: 38px; height: 38px; flex: none; }
+  .wtrailing .wsend, .wtrailing .wicon { position: absolute; inset: 0; margin: 0; }
+  .wsend { width: 38px; height: 38px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; }
+  .wtrailing .wicon { opacity: 0; transform: scale(.45); width: 38px; height: 38px; }
+  .wtop { position: absolute; top: 0; left: 0; right: 0; height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 20px; background: var(--w-surface); border-bottom: 1px solid var(--w-border); z-index: 4; }
+  .wtop b { font-size: 15px; font-weight: 600; display: block; line-height: 1.1; }
+  .wtop small { font-size: 12px; color: var(--s-text-2); }
+  .device[data-platform="web"] .thread { top: 57px; }
+
+  /* The flying clone: a message-shaped box whose frame, corners and colours are set per frame. */
+  .clone { position: absolute; left: 0; top: 0; z-index: 7; display: flex; align-items: flex-end; gap: 8px; overflow: hidden; pointer-events: none; will-change: transform, width, height; visibility: hidden; }
+  /* Same flex row as .bubble (text, then meta at the bottom) so the text wraps identically at hand-off;
+     the meta's width grows from 0 so that at the start the text wraps exactly as it did in the field. */
+  .clone { gap: 0; }
+  .clone .text { flex: 1; min-width: 0; font-size: 15px; line-height: 1.33; white-space: pre-wrap; overflow-wrap: anywhere; align-self: center; }
+  .clone .meta { flex: none; align-self: flex-end; overflow: hidden; white-space: nowrap; justify-content: flex-end; }
+  .clone .smile { position: absolute; right: 14px; bottom: 11px; width: 18px; height: 18px; color: var(--accent); }
+  .device[data-platform="web"] .clone .text { line-height: 1.35; }
+  .device[data-platform="web"] .clone .smile { display: none; }
+
+  .spec { font-family: var(--mono); font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; margin: 0; color: var(--fg); max-height: 320px; overflow: auto; background: var(--bg); border-radius: 10px; padding: 10px 12px; border: 1px solid var(--line); }
+  .notes { color: var(--muted); font-size: 13px; margin: 0; padding-left: 18px; }
+  .notes li { margin: 4px 0; }
+  .notes b { color: var(--fg); font-weight: 600; }
+  svg { display: block; }
+  @media (prefers-reduced-motion: reduce) { .field .caret { animation: none; } }
+</style>
+
+<header>
+  <div>
+    <h1>Shroud Send Morph</h1>
+    <p class="lede">The draft does not disappear and reappear: the field itself becomes the bubble. Type a draft, hit Send, then scrub or slow it down and tune the numbers on the right.</p>
+  </div>
+  <div style="display:flex; gap:10px; flex-wrap:wrap">
+    <div class="seg" role="group" aria-label="Platform">
+      <button id="pf-ios" data-platform="ios" aria-pressed="true">iOS</button>
+      <button id="pf-android" data-platform="android" aria-pressed="false">Android</button>
+      <button id="pf-web" data-platform="web" aria-pressed="false">Web</button>
+    </div>
+    <div class="seg" role="group" aria-label="Device theme">
+      <button id="th-light" data-dev-theme="light" aria-pressed="true">Light</button>
+      <button id="th-dark" data-dev-theme="dark" aria-pressed="false">Dark</button>
+    </div>
+  </div>
+</header>
+
+<div class="layout">
+  <section class="stage">
+    <div class="stage-wrap">
+      <div class="device" id="device" data-platform="ios" data-dev-theme="light">
+        <div class="island only-mobile"></div>
+        <div class="status only-mobile"><span>9:41</span><span class="r"><svg width="16" height="12" viewBox="0 0 16 12" fill="currentColor"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="4.3" y="5.5" width="3" height="6.5" rx="1"/><rect x="8.6" y="3" width="3" height="9" rx="1"/><rect x="13" y="0" width="3" height="12" rx="1"/></svg><i></i></span></div>
+        <div class="fade-top only-mobile"></div>
+        <div class="topbar only-mobile">
+          <div class="gcircle glass"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></div>
+          <div class="contact"><div class="avatar">MK</div><div><b>Mara Kessler</b><small>online</small></div></div>
+          <div class="gcap glass">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect width="14" height="12" x="2" y="6" rx="2" ry="2"/></svg>
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+          </div>
+        </div>
+        <div class="wtop only-web"><div class="avatar">MK</div><div><b>Mara Kessler</b><small>online · end-to-end encrypted</small></div></div>
+
+        <div class="thread">
+          <div class="thread-list" id="list">
+            <div class="day">Today</div>
+            <div class="bubble in first"><p>Did you get the new fingerprint? I rotated my key this morning.</p><span class="meta">09:12</span></div>
+            <div class="bubble out first"><p>Got it. Verified on both devices.</p><span class="meta">09:14<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg></span></div>
+            <div class="bubble out"><p><span class="mono">7F2A 91C0 4E1B D83A</span></p><span class="meta">09:14<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg></span></div>
+            <div class="bubble in first"><p>That's the one. Call later to go over the audit findings?</p><span class="meta">09:20</span></div>
+          </div>
+        </div>
+        <div class="composer-shadow only-mobile"></div>
+
+        <!-- iOS / Android composer -->
+        <div class="composer only-mobile">
+          <div class="gbtn glass"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg></div>
+          <div class="field glass live" id="field">
+            <div class="text" id="fieldText"></div>
+            <svg class="smile" id="smile" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/></svg>
+          </div>
+          <div class="trailing">
+            <div class="gbtn glass mic" id="mic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></div>
+            <button class="gbtn send" id="send" aria-label="Send" style="border:0;cursor:pointer"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></button>
+          </div>
+        </div>
+        <div class="home only-mobile"></div>
+
+        <!-- web composer -->
+        <div class="wcompose only-web">
+          <div class="wicon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></div>
+          <div class="wicon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg></div>
+          <div class="wfield" id="wfield"><div class="text" id="wfieldText"></div></div>
+          <div class="wtrailing">
+            <div class="wicon mic" id="wmic"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></div>
+            <button class="wsend" id="wsend" aria-label="Send" style="border:0;cursor:pointer"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg></button>
+          </div>
+        </div>
+
+        <div class="clone" id="clone" aria-hidden="true">
+          <div class="text" id="cloneText"></div>
+          <svg class="smile" id="cloneSmile" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/></svg>
+          <span class="meta" id="cloneMeta"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="scrub-wrap">
+      <input class="scrub" type="range" id="scrub" min="0" max="1000" value="0" aria-label="Scrub the animation">
+      <output id="scrubOut">0 ms · 0%</output>
+    </div>
+    <div class="timeline" id="timeline" aria-label="Animation tracks"></div>
+  </section>
+
+  <aside class="rail">
+    <div class="panel">
+      <h2>Play</h2>
+      <label for="draft" style="font-weight:500; display:block; margin-bottom:6px">Draft</label>
+      <textarea id="draft">Sounds good. 15:00 works for me, I'll bring the audit notes.</textarea>
+      <div class="btns" style="margin-top:10px">
+        <button class="btn primary" id="play">Send</button>
+        <button class="btn" id="replay">Replay</button>
+        <button class="btn" id="reset">Reset</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label for="speed">Playback speed</label><output id="speedOut">1×</output>
+        <input type="range" id="speed" min="0" max="3" step="1" value="0">
+      </div>
+      <label class="check"><input type="checkbox" id="reduced"> Reduced motion fallback (fade only)</label>
+    </div>
+
+    <div class="panel">
+      <h2>Tune</h2>
+      <div class="row"><label for="duration">Duration</label><output id="durationOut">520 ms</output><input type="range" id="duration" min="260" max="1200" step="10" value="520"></div>
+      <div class="row"><label for="damping">Spring damping</label><output id="dampingOut">0.84</output><input type="range" id="damping" min="0.55" max="1" step="0.01" value="0.84"><span class="hint">Lower = visible overshoot when the bubble lands. iOS snappy is 0.86, bouncy 0.66.</span></div>
+      <div class="row"><label for="lift">Lift on the way</label><output id="liftOut">10 px</output><input type="range" id="lift" min="0" max="30" step="1" value="10"><span class="hint">Arc above the straight path, so the bubble feels thrown rather than slid.</span></div>
+      <div class="row"><label for="colorAt">Colour takes over at</label><output id="colorAtOut">30%</output><input type="range" id="colorAt" min="0" max="0.9" step="0.01" value="0.3"></div>
+      <div class="row"><label for="metaAt">Time + ticks appear at</label><output id="metaAtOut">55%</output><input type="range" id="metaAt" min="0.2" max="0.95" step="0.01" value="0.55"></div>
+      <div class="row"><label for="swapEnd">Send → mic swap ends at</label><output id="swapEndOut">40%</output><input type="range" id="swapEnd" min="0.15" max="0.9" step="0.01" value="0.4"></div>
+      <div class="row"><label for="landAt">Hand-off to the real bubble</label><output id="landAtOut">90%</output><input type="range" id="landAt" min="0.5" max="1" step="0.01" value="0.9"><span class="hint">A single-frame swap once the spring has settled. Too early and you see the last bit of travel jump.</span></div>
+    </div>
+
+    <div class="panel">
+      <h2>Spec for the current values</h2>
+      <pre class="spec" id="spec"></pre>
+      <div class="btns" style="margin-top:10px"><button class="btn" id="copy">Copy spec</button><span id="copied" class="hint" style="align-self:center" hidden>Copied</span></div>
+    </div>
+
+    <div class="panel">
+      <h2>Choreography</h2>
+      <ul class="notes">
+        <li><b>One actor.</b> The field capsule detaches as a clone carrying the draft, and that same box travels to where the bubble will sit. Nothing fades out and back in.</li>
+        <li><b>Frame morph.</b> Position, width, height, corner radii and background all run on one spring, so the capsule turns into the bubble on the way instead of arriving and then restyling.</li>
+        <li><b>Everything else reacts.</b> The real field snaps empty and shrinks to one line, the send circle swaps back to the mic, and the thread shifts up to make room, all on the same spring as the flight.</li>
+        <li><b>Hand-off.</b> Once the clone has settled on the bubble's frame it is swapped for the real bubble in a single frame. No cross-fade: overlapping half-transparent layers dip against the background and read as a blink.</li>
+        <li><b>Reduced motion.</b> No flight: the field clears and the bubble fades in over 150 ms.</li>
+      </ul>
+    </div>
+  </aside>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var device = $('device'), list = $('list'), clone = $('clone'), cloneText = $('cloneText'), cloneMeta = $('cloneMeta'), cloneSmile = $('cloneSmile');
+  var TICKS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>';
+
+  var params = { duration: 520, damping: 0.84, lift: 10, colorAt: 0.3, metaAt: 0.55, swapEnd: 0.4, landAt: 0.9 };
+  var SPEEDS = [1, 0.5, 0.25, 0.1];
+  var state = { platform: 'ios', armed: null, t: 0, raf: 0, playing: false, speed: 1, reduced: false };
+
+  /* ---------------------------------------------------------------- curves */
+  // Underdamped spring normalised so it has settled by t = 1 for the chosen damping.
+  function spring(t, zeta) {
+    if (t <= 0) return 0; if (t >= 1) return 1;
+    var omega = 6.2 / Math.max(zeta, 0.3);
+    if (zeta >= 0.999) { var e = Math.exp(-omega * t); return 1 - e * (1 + omega * t); }
+    var wd = omega * Math.sqrt(1 - zeta * zeta);
+    return 1 - Math.exp(-zeta * omega * t) * (Math.cos(wd * t) + (zeta * omega / wd) * Math.sin(wd * t));
+  }
+  // The web client's --ease: cubic-bezier(0.16, 1, 0.3, 1).
+  function bezier(x1, y1, x2, y2) {
+    function sample(a, b, t) { var mt = 1 - t; return 3 * mt * mt * t * a + 3 * mt * t * t * b + t * t * t; }
+    return function (x) {
+      if (x <= 0) return 0; if (x >= 1) return 1;
+      var lo = 0, hi = 1, t = x;
+      for (var i = 0; i < 24; i++) { var cx = sample(x1, x2, t); if (Math.abs(cx - x) < 1e-4) break; if (cx < x) lo = t; else hi = t; t = (lo + hi) / 2; }
+      return sample(y1, y2, t);
+    };
+  }
+  var easeOut = bezier(0.16, 1, 0.3, 1);
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function window01(t, from, to) { return clamp01((t - from) / Math.max(to - from, 1e-4)); }
+  function smooth(p) { return p * p * (3 - 2 * p); }
+  function lerp(a, b, p) { return a + (b - a) * p; }
+
+  var ctx2d = document.createElement('canvas').getContext('2d');
+  function parseColor(str) {
+    ctx2d.fillStyle = '#010203'; ctx2d.fillStyle = String(str).trim(); var v = ctx2d.fillStyle;
+    if (v[0] === '#') { return [parseInt(v.slice(1, 3), 16), parseInt(v.slice(3, 5), 16), parseInt(v.slice(5, 7), 16), 1]; }
+    var m = v.match(/[\d.]+/g); if (!m || m.length < 3) return [94, 92, 230, 1];
+    return [+m[0], +m[1], +m[2], m[3] === undefined ? 1 : +m[3]];
+  }
+  // The focused field is color-mix(glass tint, glass): average the two, as color-mix does at 50/50.
+  function glassColor() {
+    var cs = getComputedStyle(device); var a = parseColor(cs.getPropertyValue('--s-glass-tint')), b = parseColor(cs.getPropertyValue('--s-glass'));
+    return [0, 1, 2, 3].map(function (i) { return (a[i] + b[i]) / 2; });
+  }
+  function mixColor(a, b, p) { return 'rgba(' + Math.round(lerp(a[0], b[0], p)) + ',' + Math.round(lerp(a[1], b[1], p)) + ',' + Math.round(lerp(a[2], b[2], p)) + ',' + lerp(a[3], b[3], p).toFixed(3) + ')'; }
+
+  /* -------------------------------------------------------------- platform */
+  function isWeb() { return state.platform === 'web'; }
+  function fieldEl() { return isWeb() ? $('wfield') : $('field'); }
+  function fieldTextEl() { return isWeb() ? $('wfieldText') : $('fieldText'); }
+  function sendEl() { return isWeb() ? $('wsend') : $('send'); }
+  function micEl() { return isWeb() ? $('wmic') : $('mic'); }
+
+  function setDraftText(text) {
+    var el = fieldTextEl();
+    if (text) { el.classList.remove('placeholder'); el.textContent = text; if (!isWeb()) { var c = document.createElement('span'); c.className = 'caret'; el.appendChild(c); } }
+    else { el.classList.add('placeholder'); el.textContent = 'Message'; }
+    var live = text.length > 0;
+    if (!isWeb()) $('field').classList.toggle('live', true);
+    sendEl().style.opacity = live ? 1 : 0; sendEl().style.transform = live ? 'scale(1)' : 'scale(.45)';
+    micEl().style.opacity = live ? 0 : 1; micEl().style.transform = live ? 'scale(.45)' : 'scale(1)';
+  }
+
+  function restingListOffset() {
+    // While a multi-line draft makes the composer taller, the thread sits higher by the extra height.
+    var f = fieldEl(); var h = f.getBoundingClientRect().height; var min = isWeb() ? 38 : 40;
+    return -(h - min);
+  }
+  function layoutRest() {
+    if (state.armed) return;
+    list.style.transform = 'translateY(' + restingListOffset() + 'px)';
+  }
+
+  /* ------------------------------------------------------------------ arm */
+  // Freeze the start and end frames: measure the field, append the final bubble, measure it.
+  function arm() {
+    if (state.armed) disarm();
+    var text = $('draft').value.trim();
+    if (!text) return null;
+    setDraftText(text); layoutRest();
+    var dev = device.getBoundingClientRect();
+    var f = fieldEl(); var fr = f.getBoundingClientRect();
+    var fcs = getComputedStyle(f);
+    var from = { x: fr.left - dev.left, y: fr.top - dev.top, w: fr.width, h: fr.height, r: isWeb() ? [12, 12, 12, 12] : [20, 20, 20, 20],
+      bg: isWeb() ? parseColor(fcs.backgroundColor) : glassColor(), fg: parseColor(getComputedStyle(fieldTextEl()).color), pad: [8, 14] };
+    var fieldBefore = fr.height;
+
+    // Final bubble, hidden but laid out.
+    var last = list.lastElementChild; var first = !(last && last.classList.contains('out'));
+    var b = document.createElement('div'); b.className = 'bubble out landing' + (first ? ' first' : '');
+    var p = document.createElement('p'); p.textContent = text; b.appendChild(p);
+    var m = document.createElement('span'); m.className = 'meta'; m.innerHTML = '09:21' + TICKS; b.appendChild(m);
+    list.appendChild(b);
+    if (last && last.classList.contains('out')) { last.style.borderBottomRightRadius = isWeb() ? '8px' : '4px'; }
+
+    // Field after: empty, one line.
+    setDraftText('');
+    var fieldAfter = fieldEl().getBoundingClientRect().height;
+    list.style.transform = 'none';
+    var br = b.getBoundingClientRect(); var bcs = getComputedStyle(b);
+    var to = { x: br.left - dev.left, y: br.top - dev.top, w: br.width, h: br.height,
+      r: [parseFloat(bcs.borderTopLeftRadius), parseFloat(bcs.borderTopRightRadius), parseFloat(bcs.borderBottomRightRadius), parseFloat(bcs.borderBottomLeftRadius)],
+      bg: parseColor(bcs.backgroundColor), fg: parseColor(bcs.color), pad: isWeb() ? [7, 13] : [8, 12] };
+    var block = br.height + 3 + (first ? 10 : 0);
+    var listStart = block - (fieldBefore - fieldAfter);
+    var metaColor = getComputedStyle(m).color;
+
+    // Clone content; the meta's natural width is what it grows to.
+    cloneText.textContent = text; cloneMeta.innerHTML = '09:21' + TICKS; cloneMeta.style.color = metaColor;
+    cloneMeta.style.width = ''; cloneMeta.style.marginLeft = '';
+    var metaW = cloneMeta.getBoundingClientRect().width;
+    var gap = parseFloat(bcs.columnGap || bcs.gap) || 8;
+    var stroke = parseColor(getComputedStyle(device).getPropertyValue('--s-glass-stroke'));
+    clone.style.visibility = 'visible';
+
+    // Field height is driven explicitly during the run.
+    f.style.height = fieldBefore + 'px';
+    state.armed = { from: from, to: to, fieldBefore: fieldBefore, fieldAfter: fieldAfter, listStart: listStart, bubble: b, prev: last && last.classList.contains('out') ? last : null, text: text, metaW: metaW, gap: gap, stroke: stroke };
+    apply(0);
+    return state.armed;
+  }
+
+  function disarm(keep) {
+    var a = state.armed; if (!a) return;
+    cancelAnimationFrame(state.raf); state.playing = false;
+    clone.style.visibility = 'hidden';
+    fieldEl().style.height = '';
+    list.style.transform = 'none';
+    sendEl().style.transform = ''; micEl().style.transform = '';
+    $('smile').style.opacity = ''; fieldTextEl().style.opacity = '';
+    if (a.bubble) a.bubble.style.opacity = '';
+    if (keep) { lastSent = a.text; a.bubble.classList.add('show'); a.bubble.classList.remove('landing'); setDraftText(''); $('draft').value = ''; }
+    else { a.bubble.remove(); if (a.prev) { a.prev.style.borderBottomRightRadius = ''; } setDraftText($('draft').value.trim()); }
+    state.armed = null; state.t = 0; layoutRest(); setScrub(0);
+  }
+
+  /* ---------------------------------------------------------------- apply */
+  function apply(t) {
+    var a = state.armed; if (!a) return;
+    state.t = t; var z = params.damping;
+    var s = spring(t, z);                                   // flight, thread shift, field collapse
+    var sp = clamp01(s);
+    var shape = easeOut(window01(t, 0, 0.7));               // corner radii, padding
+    var color = smooth(window01(t, params.colorAt - 0.12, params.colorAt + 0.18));
+    var meta = smooth(window01(t, params.metaAt, params.metaAt + 0.25));
+    var smile = 1 - smooth(window01(t, 0, 0.18));
+    var swapA = smooth(window01(t, 0.05, 0.05 + (params.swapEnd - 0.05) / 2));
+    var swapB = smooth(window01(t, 0.05 + (params.swapEnd - 0.05) / 2, params.swapEnd));
+    var press = Math.sin(Math.PI * window01(t, 0, 0.1));
+
+    if (state.reduced) {
+      // Fallback: nothing flies. The field clears at once and the bubble fades in over the first 150 ms-equivalent.
+      var f0 = smooth(window01(t, 0, 0.3));
+      clone.style.visibility = 'hidden';
+      fieldEl().style.height = a.fieldAfter + 'px';
+      list.style.transform = 'none';
+      a.bubble.classList.add('show'); a.bubble.style.opacity = f0;
+      sendEl().style.opacity = 1 - f0; micEl().style.opacity = f0; sendEl().style.transform = 'scale(1)'; micEl().style.transform = 'scale(1)';
+      setPlayhead(t); return;
+    }
+    a.bubble.style.opacity = '';
+
+    var from = a.from, to = a.to;
+    var x = lerp(from.x, to.x, s), y = lerp(from.y, to.y, s) - params.lift * Math.sin(Math.PI * sp);
+    var w = lerp(from.w, to.w, s), h = lerp(from.h, to.h, s);
+    // Keep the right edge anchored: the capsule gathers itself toward the trailing side.
+    var right = lerp(from.x + from.w, to.x + to.w, s); x = right - w;
+    clone.style.transform = 'translate(' + x.toFixed(2) + 'px,' + y.toFixed(2) + 'px)';
+    clone.style.left = '0'; clone.style.top = '0';
+    clone.style.width = Math.max(w, 40).toFixed(2) + 'px'; clone.style.height = Math.max(h, 20).toFixed(2) + 'px';
+    clone.style.borderRadius = [0, 1, 2, 3].map(function (i) { return lerp(from.r[i], to.r[i], shape).toFixed(1) + 'px'; }).join(' ');
+    clone.style.padding = lerp(from.pad[0], to.pad[0], shape).toFixed(1) + 'px ' + lerp(from.pad[1], to.pad[1], shape).toFixed(1) + 'px';
+    clone.style.background = mixColor(from.bg, to.bg, color);
+    var st = a.stroke;
+    clone.style.boxShadow = isWeb() ? 'inset 0 0 0 1px ' + mixColor(parseColor(getComputedStyle(device).getPropertyValue('--accent') || '#5e5ce6'), [0, 0, 0, 0], color)
+      : 'inset 0 0 0 1px rgba(' + st[0] + ',' + st[1] + ',' + st[2] + ',' + (st[3] * (1 - color)).toFixed(3) + '), 0 ' + (8 * (1 - color)).toFixed(1) + 'px ' + (24 * (1 - color)).toFixed(1) + 'px rgba(11,11,18,' + (0.14 * (1 - color)).toFixed(3) + ')';
+    clone.style.backdropFilter = clone.style.webkitBackdropFilter = color < 0.95 ? 'blur(20px) saturate(1.4)' : 'none';
+    cloneText.style.color = mixColor(from.fg, to.fg, color);
+    // The text keeps the smiley's room while it is there; the meta then takes its own room as it arrives.
+    cloneText.style.paddingRight = (isWeb() ? 0 : 26 * smile).toFixed(1) + 'px';
+    cloneMeta.style.width = (a.metaW * meta).toFixed(2) + 'px'; cloneMeta.style.marginLeft = (a.gap * meta).toFixed(2) + 'px';
+    cloneMeta.style.opacity = meta; cloneMeta.style.transform = 'translateY(' + (4 * (1 - meta)).toFixed(1) + 'px)';
+    cloneSmile.style.opacity = smile; cloneSmile.style.transform = 'scale(' + lerp(0.6, 1, smile).toFixed(3) + ')';
+    // Hand-off is one frame, not a cross-fade: two half-transparent layers dip against the
+    // background and read as a blink. By now the clone sits exactly on the real bubble's frame.
+    var landed = t >= params.landAt;
+    clone.style.opacity = 1;
+    clone.style.visibility = landed ? 'hidden' : 'visible';
+    a.bubble.classList.toggle('show', landed); a.bubble.style.opacity = '';
+    // Thread shifts up, composer field collapses, both on the flight spring.
+    list.style.transform = 'translateY(' + (a.listStart * (1 - s)).toFixed(2) + 'px)';
+    fieldEl().style.height = lerp(a.fieldBefore, a.fieldAfter, s).toFixed(2) + 'px';
+    // Send presses in, then shrinks away as the mic grows back.
+    var sendScale = (1 - 0.1 * press) * lerp(1, 0.45, swapA);
+    sendEl().style.transform = 'scale(' + sendScale.toFixed(3) + ')'; sendEl().style.opacity = 1 - swapA;
+    micEl().style.transform = 'scale(' + lerp(0.45, 1, swapB).toFixed(3) + ')'; micEl().style.opacity = swapB;
+    // The emptied field underneath only shows its placeholder once the clone has left.
+    var placeholderIn = smooth(window01(t, 0.25, 0.55));
+    fieldTextEl().style.opacity = placeholderIn;
+    if (!isWeb()) $('smile').style.opacity = placeholderIn;
+    setPlayhead(t);
+  }
+
+  /* ----------------------------------------------------------------- play */
+  function play(fromStart) {
+    if (!state.armed || fromStart) { if (!arm()) return; }
+    cancelAnimationFrame(state.raf); state.playing = true;
+    var dur = params.duration / state.speed; var t0 = performance.now() - state.t * dur;
+    function frame(now) {
+      var t = clamp01((now - t0) / dur); apply(t); setScrub(t);
+      if (t < 1) state.raf = requestAnimationFrame(frame); else { state.playing = false; disarm(true); }
+    }
+    state.raf = requestAnimationFrame(frame);
+  }
+  $('play').addEventListener('click', function () { if (!$('draft').value.trim()) return; play(true); });
+  $('replay').addEventListener('click', function () { if (!$('draft').value.trim()) $('draft').value = lastSent || 'Sounds good. 15:00 works for me, I\'ll bring the audit notes.'; play(true); });
+  $('reset').addEventListener('click', function () { disarm(false); rebuildThread(); });
+  $('send').addEventListener('click', function () { play(true); });
+  $('wsend').addEventListener('click', function () { play(true); });
+  var lastSent = '';
+  var origList = list.innerHTML;
+  function rebuildThread() { list.innerHTML = origList; $('draft').value = lastSent || 'Sounds good. 15:00 works for me, I\'ll bring the audit notes.'; setDraftText($('draft').value.trim()); layoutRest(); }
+
+
+  /* ---------------------------------------------------------------- scrub */
+  var scrub = $('scrub'), scrubOut = $('scrubOut');
+  function setScrub(t) { scrub.value = Math.round(t * 1000); scrubOut.textContent = Math.round(t * params.duration) + ' ms · ' + Math.round(t * 100) + '%'; }
+  scrub.addEventListener('input', function () {
+    cancelAnimationFrame(state.raf); state.playing = false;
+    var t = scrub.value / 1000;
+    if (!state.armed) { if (!$('draft').value.trim()) $('draft').value = lastSent; if (!arm()) return; }
+    apply(t); setScrub(t);
+  });
+
+  /* ------------------------------------------------------------- timeline */
+  var tracks = function () { return [
+    { name: 'press', bars: [[0, 0.1]] },
+    { name: 'flight', bars: [[0, 1]] },
+    { name: 'corners', bars: [[0, 0.7]] },
+    { name: 'colour', bars: [[clamp01(params.colorAt - 0.12), clamp01(params.colorAt + 0.18)]] },
+    { name: 'smiley out', bars: [[0, 0.18]] },
+    { name: 'send → mic', bars: [[0.05, params.swapEnd]] },
+    { name: 'field shrinks', bars: [[0, 0.8]] },
+    { name: 'thread shifts', bars: [[0, 1]] },
+    { name: 'time + ticks', bars: [[params.metaAt, clamp01(params.metaAt + 0.25)]] },
+    { name: 'hand-off', bars: [[params.landAt, Math.min(1, params.landAt + 0.012)]] }
+  ]; };
+  var timeline = $('timeline'); var playheads = [];
+  function buildTimeline() {
+    timeline.innerHTML = ''; playheads = [];
+    var head = document.createElement('div'); head.className = 'tl-head';
+    head.innerHTML = '<span>0</span><span>' + Math.round(params.duration / 2) + ' ms</span><span>' + params.duration + ' ms</span>'; timeline.appendChild(head);
+    tracks().forEach(function (tr) {
+      var row = document.createElement('div'); row.className = 'tl-row';
+      var lab = document.createElement('span'); lab.textContent = tr.name; row.appendChild(lab);
+      var track = document.createElement('div'); track.className = 'tl-track';
+      tr.bars.forEach(function (b) { var bar = document.createElement('div'); bar.className = 'tl-bar' + (tr.name === 'flight' || tr.name === 'thread shifts' ? ' soft' : ''); bar.style.left = (b[0] * 100) + '%'; bar.style.width = ((b[1] - b[0]) * 100) + '%'; track.appendChild(bar); });
+      var ph = document.createElement('div'); ph.className = 'tl-play'; track.appendChild(ph); playheads.push(ph);
+      row.appendChild(track); timeline.appendChild(row);
+    });
+    setPlayhead(state.t);
+  }
+  function setPlayhead(t) { playheads.forEach(function (p) { p.style.left = 'calc(' + (t * 100) + '% - 1px)'; }); }
+
+  /* ------------------------------------------------------------- controls */
+  function bindRange(id, key, fmt) {
+    var el = $(id), out = $(id + 'Out');
+    function upd() { params[key] = +el.value; out.textContent = fmt(+el.value); buildTimeline(); renderSpec(); if (state.armed && !state.playing) apply(state.t); setScrub(state.t); }
+    el.addEventListener('input', upd); upd();
+  }
+  bindRange('duration', 'duration', function (v) { return v + ' ms'; });
+  bindRange('damping', 'damping', function (v) { return v.toFixed(2); });
+  bindRange('lift', 'lift', function (v) { return v + ' px'; });
+  bindRange('colorAt', 'colorAt', function (v) { return Math.round(v * 100) + '%'; });
+  bindRange('metaAt', 'metaAt', function (v) { return Math.round(v * 100) + '%'; });
+  bindRange('swapEnd', 'swapEnd', function (v) { return Math.round(v * 100) + '%'; });
+  bindRange('landAt', 'landAt', function (v) { return Math.round(v * 100) + '%'; });
+  $('speed').addEventListener('input', function () { state.speed = SPEEDS[+this.value]; $('speedOut').textContent = state.speed + '×'; });
+  $('reduced').addEventListener('change', function () { state.reduced = this.checked; if (state.armed && !state.playing) apply(state.t); renderSpec(); });
+  $('draft').addEventListener('input', function () { if (state.armed) disarm(false); setDraftText(this.value.trim()); layoutRest(); });
+
+  document.querySelectorAll('[data-platform]').forEach(function (b) {
+    if (b.id === 'device') return;
+    b.addEventListener('click', function () {
+      disarm(false);
+      state.platform = b.dataset.platform; device.dataset.platform = state.platform;
+      document.querySelectorAll('.seg [data-platform]').forEach(function (o) { o.setAttribute('aria-pressed', o === b ? 'true' : 'false'); });
+      setDraftText($('draft').value.trim()); layoutRest(); renderSpec();
+    });
+  });
+  document.querySelectorAll('[data-dev-theme]').forEach(function (b) {
+    if (b.id === 'device') return;
+    b.addEventListener('click', function () {
+      var t = state.t, armed = !!state.armed; disarm(false);
+      device.dataset.devTheme = b.dataset.devTheme;
+      document.querySelectorAll('.seg [data-dev-theme]').forEach(function (o) { o.setAttribute('aria-pressed', o === b ? 'true' : 'false'); });
+      if (armed) { arm(); apply(t); setScrub(t); }
+    });
+  });
+  // Default the device theme to the page theme on load.
+  (function () {
+    var dark = document.documentElement.dataset.theme === 'dark' || (document.documentElement.dataset.theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+    if (dark) { $('th-dark').click(); }
+  })();
+
+  /* ----------------------------------------------------------------- spec */
+  function pct(v) { return Math.round(v * params.duration) + ' ms'; }
+  function renderSpec() {
+    // The spring settles within the duration with ω = 6.2 / damping, so response = 2π / ω.
+    var p = params; var resp = Math.round(p.duration * p.damping * 2 * Math.PI / 6.2);
+    var lines = [
+      'SEND MORPH · ' + state.platform.toUpperCase(),
+      'duration        ' + p.duration + ' ms   (one spring for frame, thread, field)',
+      'spring          damping ' + p.damping.toFixed(2) + '  ≈ iOS spring(response: ' + (resp / 1000).toFixed(2) + ', dampingFraction: ' + p.damping.toFixed(2) + ')',
+      '                Compose: spring(dampingRatio = ' + p.damping.toFixed(2) + ', stiffness = ' + Math.round(Math.pow(6.2 / p.damping / (p.duration / 1000), 2)) + 'f)',
+      '                web: WAAPI keyframes sampled from the same spring (no CSS spring yet)',
+      'lift            ' + p.lift + ' px arc above the straight path (sin), 0 on web if it reads as too playful',
+      '',
+      'TRACKS (start → end)',
+      'press           0 → ' + pct(0.1) + '      send circle scale 1 → 0.90 → 1',
+      'flight          0 → ' + pct(1) + '      field frame → bubble frame, right edge anchored',
+      'corners         0 → ' + pct(0.7) + '      ' + (isWeb() ? '12 → 16/16/8/16' : '20 → 18/18/4/18') + ', ease-out(0.16,1,0.3,1)',
+      'colour          ' + pct(clamp01(p.colorAt - 0.12)) + ' → ' + pct(clamp01(p.colorAt + 0.18)) + '      ' + (isWeb() ? 'surface + accent stroke → bubble-out tint' : 'glass → accent, text → white') ,
+      'smiley out      0 → ' + pct(0.18),
+      'send → mic      ' + pct(0.05) + ' → ' + pct(p.swapEnd) + '      iconSwap (scale 0.45 + opacity), two halves',
+      'field shrinks   0 → ' + pct(0.8) + '      draft cleared at 0, height to one line on the spring',
+      'thread shifts   0 → ' + pct(1) + '      list moves up by bubble height + gap, same spring',
+      'time + ticks    ' + pct(p.metaAt) + ' → ' + pct(clamp01(p.metaAt + 0.25)) + '      fade + 4 px rise, text makes room on the right',
+      'hand-off        at ' + pct(p.landAt) + '           one frame: clone hidden, real bubble shown. Never cross-fade (two half-transparent layers dip = blink)',
+      '',
+      'REDUCED MOTION  no flight; field clears, bubble fades in 150 ms (Motion.reduced)',
+      'IMPLEMENTATION  iOS: matchedGeometryEffect field ↔ bubble inside the glass namespace; the real row is inserted hidden so the thread lays out first.',
+      '                Android: SharedTransitionLayout sharedBounds(field, bubble) with the same spring; LazyColumn item added without animateItem.',
+      '                web: FLIP — measure field, insert .bubble.landing (visibility hidden), measure, animate a clone with WAAPI, then reveal.'
+    ];
+    $('spec').textContent = lines.join('\n');
+  }
+  $('copy').addEventListener('click', function () {
+    var text = $('spec').textContent;
+    function done() { $('copied').hidden = false; setTimeout(function () { $('copied').hidden = true; }, 1600); }
+    if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).then(done, function () { selectSpec(); }); } else selectSpec();
+    function selectSpec() { var r = document.createRange(); r.selectNodeContents($('spec')); var s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+  });
+
+  /* ----------------------------------------------------------------- init */
+  setDraftText($('draft').value.trim()); layoutRest(); buildTimeline(); renderSpec();
+  window.addEventListener('resize', function () { if (state.armed) { var t = state.t; disarm(false); arm(); apply(t); setScrub(t); } else layoutRest(); });
+})();
+</script>
