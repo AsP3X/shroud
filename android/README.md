@@ -157,6 +157,18 @@ test model; the panel shows the text, the time and the memory. Test transcripts 
 only. The engine is sherpa-onnx, vendored under `android/vendor/sherpa-onnx` (see its
 `VENDORED.md`) and linked into debug builds only; release builds contain none of it.
 
+A debug build cannot install over a release build of Shroud: the two are signed with different
+keys. To put the debug build on a phone beside the release app, give it its own application id:
+
+```bash
+./gradlew :app:assembleDebug -PshroudDebugIdSuffix=.debug
+adb install app/build/outputs/apk/debug/app-debug.apk
+```
+
+It installs as `de.corespace.shroud.debug` with its own data and needs its own sign-in. Without the
+property the debug build keeps `de.corespace.shroud`, which the e2e scripts and instrumented tests
+expect.
+
 ### Transcription benchmark (P7)
 
 The P7 gate asks for a worst real-time factor (transcription time ÷ audio length) of at most 0.3

@@ -48,6 +48,18 @@ val shroudVersionCode: Int = providers.gradleProperty("shroudVersionCode").orNul
 val shroudVersionName: String = providers.gradleProperty("shroudVersionName").orNull?.trim()?.takeIf { it.isNotEmpty() }
     ?: "0.1.0"
 
+// Optional: -PshroudDebugIdSuffix=.debug gives the DEBUG build its own application id, so it
+// installs beside a release build on the same phone (the two are signed with different keys and
+// cannot replace each other). Unset, the debug build keeps de.corespace.shroud, which the e2e
+// scripts and the instrumented tests expect.
+val shroudDebugIdSuffix: String? = providers.gradleProperty("shroudDebugIdSuffix").orNull?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?.also { suffix ->
+        if (!Regex("""\.[a-z][a-z0-9_]*""").matches(suffix)) {
+            throw GradleException("shroudDebugIdSuffix must look like .debug (got '$suffix')")
+        }
+    }
+
 // One build: no product flavors, no Firebase/FCM BuildConfig fields, no google-services plugin
 // (decision record 2026-10-01, 00-plan §5.2). Shared file — one owner per wave (00-plan §2.6).
 android {
@@ -90,6 +102,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Only with -PshroudDebugIdSuffix; see the property above.
+            shroudDebugIdSuffix?.let { applicationIdSuffix = it }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
