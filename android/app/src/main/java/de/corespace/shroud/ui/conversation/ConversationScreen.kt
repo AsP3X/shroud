@@ -132,7 +132,11 @@ fun ConversationScreen(peerId: UUID, username: String, onBack: () -> Unit) {
         coversComposer = controller.coversComposer,
         isRecording = isRecording,
         isSendingMedia = controller.isSendingMedia,
-        composer = { onHeight -> ConversationComposeHost(controller, onHeight) },
+        composer = { onHeight ->
+            // A plain text send lifts the field off into its bubble (`SendMorph`).
+            val onSent = rememberSendMorphStarter(vm)
+            ConversationComposeHost(controller, onHeight, morph = vm.sendMorph, onSent = onSent)
+        },
     )
 }
 
@@ -166,6 +170,8 @@ internal fun ConversationContent(
     val toaster = remember(vm) { { toast: Toast -> vm.toasts.show(toast) } }
     ThreadScrollEffects(scroll, vm)
     MessageMenuAnimator(vm.menu, reduceMotion)
+    // The send morph aims at where the new row comes to rest: the thread may still be scrolling it up.
+    vm.sendMorph.remainingScroll = { scroll.remainingToBottomPx() }
 
     // The pop (and its predictive animation) waits while something else owns the screen: the
     // message menu, a voice take, a viewer, player or compose screen, the sending card (CV:189-196).
@@ -215,6 +221,8 @@ internal fun ConversationContent(
                 onJump = { scroll.scrollToBottom(animated = !reduceMotion) },
                 modifier = Modifier.align(Alignment.BottomEnd),
             )
+            // The sent draft on its way from the field to its bubble, over the thread and the composer (CV:240).
+            SendMorphLayer(vm.sendMorph, Modifier.matchParentSize())
         }
 
         // Back closes the menu before anything else (registered after the composer's handlers).

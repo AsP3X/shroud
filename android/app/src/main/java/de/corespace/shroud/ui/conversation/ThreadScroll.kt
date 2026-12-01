@@ -262,6 +262,16 @@ class ThreadScrollState(
     }
 
     /**
+     * How far (px) the thread still scrolls before the newest row rests at the bottom: the bottom
+     * spacer's distance below the bottom edge, 0 at rest or while the spacer is not laid out. The send
+     * morph aims its copy at where the new row comes to rest, not where it is (`SendMorphState`).
+     */
+    fun remainingToBottomPx(): Float {
+        val bottom = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }
+        return SendMorphTiming.remainingScroll(bottom?.offset)
+    }
+
+    /**
      * Down to the newest message with the follow animation (ease-out 0.25 s) when the bottom is laid
      * out — the distance is known then — else the list's own animated scroll; lands exactly on the
      * bottom spacer.

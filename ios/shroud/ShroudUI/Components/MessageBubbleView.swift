@@ -105,6 +105,29 @@ struct MessageReceiptIcon: View {
     }
 }
 
+/// Time + ticks of a text bubble: shared by the bubble and by the sent draft on its way to
+/// becoming one (`SendMorphBubble`), so the two agree to the point at hand-off.
+struct MessageMetaRow: View {
+    let time: String
+    let receipt: MessageReceiptStatus
+    let showsReceipt: Bool
+    let metaColor: Color
+    let readColor: Color
+
+    var body: some View {
+        HStack(spacing: MessageBubbleMetrics.metaSpacing) {
+            Text(time)
+                .font(MessageBubbleMetrics.metaFont)
+                .foregroundStyle(metaColor)
+                .fixedSize()
+
+            if showsReceipt {
+                MessageReceiptIcon(receipt: receipt, metaColor: metaColor, readColor: readColor)
+            }
+        }
+    }
+}
+
 /// Preference for the visual bubble’s global frame (excludes row spacers).
 /// Used so the long-press menu can hero-animate from / back to the real bubble slot.
 struct MessageBubbleFrameKey: PreferenceKey {
@@ -160,6 +183,23 @@ enum MessageBubbleMetrics {
     static let metaTrailingPad: CGFloat = 10
     /// Clear space between the end of the last line and the time.
     static let metaGap: CGFloat = 8
+    /// Gap between a one-line body and its meta in the compact bubble.
+    static let compactMetaSpacing: CGFloat = 7
+    /// Telegram-like radii: large body, small "tail" corner on the sender's side.
+    static let bodyRadius: CGFloat = 17.5
+    static let tailRadius: CGFloat = 5
+
+    /// Message body: Telegram iOS is ~17pt SF; 16 keeps density close without feeling large.
+    static let bodyFont: Font = .system(size: bodyFontSize)
+    /// Time + ticks. Must stay in step with `metaUIFont`, which measures the reservation.
+    static let metaFont: Font = .system(size: metaFontSize, weight: .regular).monospacedDigit()
+
+    /// Max width of a full bubble (padding included): the row minus the opposite gutter.
+    /// A host that hasn't measured yet reports 0; fall back rather than collapse the bubble.
+    static func maxBubbleWidth(rowWidth: CGFloat) -> CGFloat {
+        let row = rowWidth > 0 ? rowWidth : fallbackRowWidth
+        return min(row, max(minBubbleWidth, row - oppositeGutter))
+    }
 
     private static let metaUIFont = UIFont.monospacedDigitSystemFont(
         ofSize: metaFontSize,
@@ -414,9 +454,7 @@ struct MessageBubbleView: View {
 
     /// Max width of the full bubble (including padding) — the row minus the opposite gutter.
     private var maxBubbleWidth: CGFloat {
-        // A host that hasn't measured yet reports 0; fall back rather than collapse the bubble.
-        let row = chatRowWidth > 0 ? chatRowWidth : MessageBubbleMetrics.fallbackRowWidth
-        return min(row, max(MessageBubbleMetrics.minBubbleWidth, row - MessageBubbleMetrics.oppositeGutter))
+        MessageBubbleMetrics.maxBubbleWidth(rowWidth: chatRowWidth)
     }
 
     private var displayText: String {
@@ -456,20 +494,22 @@ struct MessageBubbleView: View {
 
     /// Telegram-like radii: large body, small “tail” corner.
     private var corners: UnevenRoundedRectangle {
+        let body = MessageBubbleMetrics.bodyRadius
+        let tail = MessageBubbleMetrics.tailRadius
         if isMine {
-            UnevenRoundedRectangle(
-                topLeadingRadius: 17.5,
-                bottomLeadingRadius: 17.5,
-                bottomTrailingRadius: 5,
-                topTrailingRadius: 17.5,
+            return UnevenRoundedRectangle(
+                topLeadingRadius: body,
+                bottomLeadingRadius: body,
+                bottomTrailingRadius: tail,
+                topTrailingRadius: body,
                 style: .continuous
             )
         } else {
-            UnevenRoundedRectangle(
-                topLeadingRadius: 17.5,
-                bottomLeadingRadius: 5,
-                bottomTrailingRadius: 17.5,
-                topTrailingRadius: 17.5,
+            return UnevenRoundedRectangle(
+                topLeadingRadius: body,
+                bottomLeadingRadius: tail,
+                bottomTrailingRadius: body,
+                topTrailingRadius: body,
                 style: .continuous
             )
         }
@@ -571,7 +611,7 @@ struct MessageBubbleView: View {
 
     /// `Hi          12:30 ✓✓` on one row — classic Telegram short bubble.
     private var compactBubble: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
+        HStack(alignment: .firstTextBaseline, spacing: MessageBubbleMetrics.compactMetaSpacing) {
             Text(styledBody)
                 .font(messageFont)
                 .italic(isDeleted)
@@ -783,36 +823,20 @@ struct MessageBubbleView: View {
     // MARK: - Meta (time + ticks)
 
     private var metaRow: some View {
-        HStack(spacing: MessageBubbleMetrics.metaSpacing) {
-            Text(time)
-                .font(metaFont)
-                .foregroundStyle(metaColor)
-                .fixedSize()
-
-            if showsReceipt {
-                receiptIcon
-            }
-        }
-    }
-
-    private var messageFont: Font {
-        // Telegram iOS message body is ~17pt SF; 16 keeps density close without feeling large.
-        .system(size: MessageBubbleMetrics.bodyFontSize)
-    }
-
-    /// Must stay in step with `MessageBubbleMetrics`' measuring font, or the last-line
-    /// reservation drifts away from the meta it is reserving for.
-    private var metaFont: Font {
-        .system(size: MessageBubbleMetrics.metaFontSize, weight: .regular).monospacedDigit()
-    }
-
-    private var receiptIcon: some View {
-        MessageReceiptIcon(
+        MessageMetaRow(
+            time: time,
             receipt: receipt,
+            showsReceipt: showsReceipt,
             metaColor: metaColor,
             readColor: readTickColor
         )
     }
+
+    private var messageFont: Font { MessageBubbleMetrics.bodyFont }
+
+    /// Must stay in step with `MessageBubbleMetrics`' measuring font, or the last-line
+    /// reservation drifts away from the meta it is reserving for.
+    private var metaFont: Font { MessageBubbleMetrics.metaFont }
 
     private var accessibilityLabel: String {
         var parts = [isMine ? "You" : "Them"]

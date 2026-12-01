@@ -293,7 +293,12 @@ private fun PlainCore(
     meta: @Composable () -> Unit,
     modifier: Modifier,
 ) {
-    val measure = rememberBubbleTextMeasure(body, style, TextPadding(start = 11.dp, top = 7.dp, end = 11.dp, bottom = 6.dp), metaSpec)
+    val measure = rememberBubbleTextMeasure(
+        body,
+        style,
+        TextPadding(MessageBubbleMetrics.textLeadingPad, MessageBubbleMetrics.textTopPad, MessageBubbleMetrics.textTrailingPad, MessageBubbleMetrics.textBottomPad),
+        metaSpec,
+    )
     val multiline = remember(body) { MessageBubbleMetrics.isMultiline(body.text) }
     val state = remember { TextDrawState() }
     val link by rememberUpdatedState(onLink)
@@ -379,7 +384,7 @@ object PlainBubbleMath {
     }
 }
 
-private val COMPACT_SPACING = 7.dp
-private val COMPACT_VERTICAL = 6.dp
-private val WRAP_META_BOTTOM = 5.dp
+private val COMPACT_SPACING = MessageBubbleMetrics.compactMetaSpacing
+private val COMPACT_VERTICAL = MessageBubbleMetrics.compactVerticalPad
+private val WRAP_META_BOTTOM = MessageBubbleMetrics.wrapMetaBottomPad
 private val REPLY_FONT = androidx.compose.ui.unit.TextUnit(14f, androidx.compose.ui.unit.TextUnitType.Sp)
