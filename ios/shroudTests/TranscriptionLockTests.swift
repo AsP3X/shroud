@@ -29,6 +29,19 @@ struct TranscriptionLockTests {
         #expect(await engine.events == ["prepare", "decode start", "decode cancelled", "unload"])
     }
 
+    /// A decode that finishes after the lock and still returns text (a native call cannot be
+    /// interrupted) hands nothing back: the session drops the output.
+    @Test(.timeLimit(.minutes(1)))
+    func aDecodeThatFinishesAfterTheLockReturnsNoText() async throws {
+        let engine = LockTestEngine(gateFirstDecode: true, ignoresCancellation: true)
+        let session = Self.session(engine)
+        let running = Task { try await Self.note(session) }
+        await engine.waitUntilDecoding()
+        await session.cancelTranscriptionsAndFreeModel()
+        await #expect(throws: CancellationError.self) { _ = try await running.value }
+        #expect(await engine.events == ["prepare", "decode start", "decode end", "unload"])
+    }
+
     /// A transcription queued behind the running one never reaches the engine's prepare or
     /// transcribe once the lock arrived.
     @Test(.timeLimit(.minutes(1)))
@@ -170,9 +183,14 @@ actor LockTestEngine: TranscriptionEngine {
     private var decodeCancelRequested = false
     private var downloadGate: CheckedContinuation<Void, Never>?
 
-    init(gateFirstDecode: Bool, gateDownload: Bool = false) {
+    /// True for an engine that, like a native decode call, finishes and returns its text even
+    /// when the task was cancelled meanwhile.
+    private let ignoresCancellation: Bool
+
+    init(gateFirstDecode: Bool, gateDownload: Bool = false, ignoresCancellation: Bool = false) {
         gateDecode = gateFirstDecode
         self.gateDownload = gateDownload
+        self.ignoresCancellation = ignoresCancellation
     }
 
     func download(model _: TranscriptionModelID, progress _: (@Sendable (Double) -> Void)?) async throws {
@@ -202,7 +220,7 @@ actor LockTestEngine: TranscriptionEngine {
                 Task { await self.cancelDecode() }
             }
         }
-        if Task.isCancelled {
+        if Task.isCancelled, !ignoresCancellation {
             events.append("decode cancelled")
             throw CancellationError()
         }

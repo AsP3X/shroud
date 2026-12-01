@@ -255,9 +255,9 @@ actor TranscriptionSession {
 
     // Human: One transcription: prepare (load) inside the slot, then decode in turn. `generation`
     // is the value the caller started under (VoiceTranscriber reads it before its download), else
-    // the current one. It is checked on entry, before the load and before the decode starts, so
-    // work that a lock or background overtook throws `CancellationError` without loading or
-    // decoding. A run the person asked for first lets the engine retry a load that ended the app.
+    // the current one. It is checked on entry, before the load, before the decode starts and again
+    // after it returns, so work that a lock or background overtook throws `CancellationError`
+    // without loading or decoding, and a decode that was already running hands back no text. A run the person asked for first lets the engine retry a load that ended the app.
     // Agent: CALLS engine.allowLoadRetry when request.userAsked; prepareUnslotted; oneAtATime with
     // the ticket; COUNTS transcriptionsInFlight.
     private func guarded(
@@ -275,7 +275,11 @@ actor TranscriptionSession {
             try await session.prepareUnslotted(model: nil, progress: nil)
             try session.ensureCurrent(ticket)
             let engine = session.engine
-            return try await session.oneAtATime(generation: ticket) { try await decode(engine) }
+            let output = try await session.oneAtATime(generation: ticket) { try await decode(engine) }
+            // A lock or background that arrived during the decode: the text is dropped here, so
+            // it is never stored, shown or shared behind the lock.
+            try session.ensureCurrent(ticket)
+            return output
         }
     }
 

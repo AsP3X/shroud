@@ -356,6 +356,8 @@ actor SherpaQwenEngine: TranscriptionEngine {
                 await Task.yield()
             }
         }
+        // The last piece may have finished after a cancel; its text must not be returned.
+        try Task.checkCancellation()
         return parts
     }
 
