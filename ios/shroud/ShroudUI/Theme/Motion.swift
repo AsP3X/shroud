@@ -13,6 +13,7 @@ import UIKit
 /// | `standard` | the default | list/layout changes, tab content |
 /// | `gentle` | slow settle | large surfaces, sheets, hero chrome |
 /// | `bouncy` | visible overshoot | "it happened" moments (send, new message) |
+/// | `sendMorph` | quick, a hair of overshoot | the sent draft's field turning into its bubble |
 /// | `fade` | linear-ish opacity | scrims, cross-dissolves |
 /// | `menuLift` / `menuDrop` | Telegram's context menu | a message lifting into its long-press menu and back |
 enum Motion {
@@ -27,6 +28,15 @@ enum Motion {
     static let bouncy = Animation.spring(response: 0.32, dampingFraction: 0.66)
     /// A reaction flying from the bar (or a double tap) into its chip.
     static let reactionFlight = Animation.spring(response: 0.46, dampingFraction: 0.82)
+    /// The sent draft on its way from the composer field to its bubble (`SendMorph`): one spring
+    /// for the frame, the corners and the colour, tuned in `docs/design/motion/send-morph-mock.html`
+    /// (520 ms, damping 0.84). The mock's spring settles within its duration with
+    /// ω = 6.2 / damping, so response = 2π / ω = duration × damping × 2π / 6.2 ≈ 0.44 s.
+    /// Settled by `sendMorphDuration`.
+    static let sendMorph = Animation.spring(response: 0.44, dampingFraction: 0.84)
+    /// When the flying copy hands over to the real bubble — in one frame, never a cross-fade:
+    /// two half-transparent layers dip against the thread and read as a blink.
+    static let sendMorphDuration: Double = 0.52
 
     static let fade = Animation.easeOut(duration: 0.18)
     static let scrim = Animation.easeOut(duration: 0.22)
