@@ -26,6 +26,21 @@ reports a missing app group, add it to that App ID in the developer portal.
 2. Open `shroud.xcodeproj` in Xcode
 3. Run on an iOS Simulator — Debug uses `http://127.0.0.1:8080/api/v1`
 
+### A second app next to the installed one
+
+To put a test build on an iPhone without replacing the installed Shroud, build with an id suffix:
+
+```bash
+xcodebuild build -project shroud.xcodeproj -scheme shroud -configuration Debug \
+  -destination 'id=<device udid>' -allowProvisioningUpdates \
+  SHROUD_ID_SUFFIX=.debug "SHROUD_NAME_SUFFIX= Test"
+```
+
+The app and both extensions then use `de.corespace.shroud.debug…` and the app group
+`group.de.corespace.shroud.debug`, so the two apps share no data, Keychain items or container.
+The second app shows as "shroud Test" and gets no push notifications: the server sends them for
+the real bundle id only. Without the two settings nothing changes.
+
 ## Voice-message transcription
 
 Voice messages are transcribed on the phone with Qwen3-ASR 0.6B through sherpa-onnx

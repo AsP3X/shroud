@@ -664,7 +664,7 @@
 					onnxruntime,
 					"-lc++",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = de.corespace.shroud;
+				PRODUCT_BUNDLE_IDENTIFIER = "de.corespace.shroud$(SHROUD_ID_SUFFIX)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -723,7 +723,7 @@
 					onnxruntime,
 					"-lc++",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = de.corespace.shroud;
+				PRODUCT_BUNDLE_IDENTIFIER = "de.corespace.shroud$(SHROUD_ID_SUFFIX)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -853,7 +853,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.1;
-				PRODUCT_BUNDLE_IDENTIFIER = de.corespace.shroud.NotificationService;
+				PRODUCT_BUNDLE_IDENTIFIER = "de.corespace.shroud$(SHROUD_ID_SUFFIX).NotificationService";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -883,7 +883,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.1;
-				PRODUCT_BUNDLE_IDENTIFIER = de.corespace.shroud.NotificationService;
+				PRODUCT_BUNDLE_IDENTIFIER = "de.corespace.shroud$(SHROUD_ID_SUFFIX).NotificationService";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -913,7 +913,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.1;
-				PRODUCT_BUNDLE_IDENTIFIER = de.corespace.shroud.ScreenShare;
+				PRODUCT_BUNDLE_IDENTIFIER = "de.corespace.shroud$(SHROUD_ID_SUFFIX).ScreenShare";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -943,7 +943,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.1;
-				PRODUCT_BUNDLE_IDENTIFIER = de.corespace.shroud.ScreenShare;
+				PRODUCT_BUNDLE_IDENTIFIER = "de.corespace.shroud$(SHROUD_ID_SUFFIX).ScreenShare";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
