@@ -24,11 +24,13 @@ import java.util.concurrent.Executors
  * ([QwenEngineProvider] answers null there).
  *
  * Qwen3-ASR takes a bounded input (`maxTotalLen` 512 tokens for prompt, audio and text). sherpa-onnx's
- * Silero VAD finds the speech in a note; neighbouring speech segments are packed into stretches of
- * at most [MAX_SEGMENT_SECONDS] ([QwenSegments.pack]), each stretch is cut from the note's audio with
- * the pauses in it and decoded on its own stream, so the model hears whole passages rather than
- * single sentences (measured: single sentences decode worse). Each text is cleaned of a prompt
- * header the model can leak ([QwenOutput]) and the texts are joined ([QwenTranscriptJoin]). A pinned
+ * Silero VAD, fed one [VAD_WINDOW_SIZE] window at a time, finds the speech in a note and cuts it at
+ * pauses; neighbouring speech segments are packed into stretches of at most [MAX_SEGMENT_SECONDS]
+ * ([QwenSegments.pack]), and each stretch is cut from the note's audio with the pauses in it and
+ * decoded on its own stream, so the model hears whole passages cut at pauses. (The VAD was once fed
+ * a second at a time; it then ORs the windows of each call and finds almost no pauses, so it gave
+ * 25–35 s segments that were cut blindly every 20 s, often mid-word.) Each text is cleaned of a
+ * prompt header the model can leak ([QwenOutput]) and the texts are joined ([QwenTranscriptJoin]). A pinned
  * language Qwen3-ASR knows goes in as the per-stream `language` option ([QwenLanguage]); otherwise
  * the model detects per stretch. sherpa-onnx does not report the detected language.
  *
@@ -142,18 +144,24 @@ class SherpaQwenEngine internal constructor(
     }
 
     /**
-     * Runs on [dispatcher]. Feeds [vad] a second at a time and returns every speech segment it finds
-     * as a range of sample indices into [pcm16k], in order. The VAD only finds speech here; what is
-     * decoded together is [QwenSegments.pack]'s choice.
+     * Runs on [dispatcher]. Feeds [vad] one [VAD_WINDOW_SIZE] window at a time, as sherpa-onnx's
+     * own examples do, and returns every speech segment it finds as a range of sample indices into
+     * [pcm16k], in order. A larger chunk is judged as speech if any of its windows is, so pauses
+     * inside it are missed. A last partial window is fed as it is: `flush` emits the samples still
+     * waiting for a full window (sherpa-onnx 2.0.2 "Fix VAD Flush dropping samples that wait for a
+     * full window"; checked on 2.0.3, the last segment ends at the last sample). Checks for
+     * cancellation about once a second of audio ([CANCEL_CHECK_WINDOWS]), not every window. The VAD
+     * only finds speech here; what is decoded together is [QwenSegments.pack]'s choice.
      */
     private suspend fun findSpeech(vad: Vad, pcm16k: FloatArray): List<IntRange> {
         val speech = ArrayList<IntRange>()
         vad.reset()
         try {
             var offset = 0
+            var windows = 0
             while (offset < pcm16k.size) {
-                currentCoroutineContext().ensureActive()
-                val end = minOf(offset + FEED_SAMPLES, pcm16k.size)
+                if (windows++ % CANCEL_CHECK_WINDOWS == 0) currentCoroutineContext().ensureActive()
+                val end = minOf(offset + VAD_WINDOW_SIZE, pcm16k.size)
                 vad.acceptWaveform(pcm16k.copyOfRange(offset, end))
                 offset = end
                 collect(vad, pcm16k.size, speech)
@@ -266,7 +274,11 @@ class SherpaQwenEngine internal constructor(
         const val NO_CONFIDENCE = 0.0
 
         private const val SAMPLE_RATE = 16_000
-        private const val FEED_SAMPLES = SAMPLE_RATE
+        /** Silero's window in samples (the library default, set explicitly); the VAD is fed one window per call. */
+        const val VAD_WINDOW_SIZE = 512
+
+        /** Windows fed between cancellation checks: about one second of audio. */
+        private const val CANCEL_CHECK_WINDOWS = SAMPLE_RATE / VAD_WINDOW_SIZE
         private const val MAX_SEGMENT_SAMPLES = (MAX_SEGMENT_SECONDS * SAMPLE_RATE).toInt()
         private const val LANGUAGE_OPTION = "language"
 
@@ -294,6 +306,7 @@ class SherpaQwenEngine internal constructor(
         private fun vadConfig(model: File) = VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(
                 model = model.path,
+                windowSize = VAD_WINDOW_SIZE,
                 maxSpeechDuration = MAX_SEGMENT_SECONDS,
                 minSilenceDuration = MIN_SILENCE_SECONDS,
             ),
