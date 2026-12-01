@@ -23,11 +23,14 @@ import java.util.concurrent.Executors
  * It lives in the debug source set; release builds have neither this class nor the library
  * ([QwenEngineProvider] answers null there).
  *
- * Qwen3-ASR takes a bounded input (`maxTotalLen` 512 tokens for prompt, audio and text), so a note
- * is cut by sherpa-onnx's Silero VAD into speech segments of at most [MAX_SEGMENT_SECONDS], each is
- * decoded on its own stream and the texts are joined ([QwenTranscriptJoin]). A pinned language
- * Qwen3-ASR knows goes in as the per-stream `language` option ([QwenLanguage]); otherwise the model
- * detects per segment. sherpa-onnx does not report the detected language.
+ * Qwen3-ASR takes a bounded input (`maxTotalLen` 512 tokens for prompt, audio and text). sherpa-onnx's
+ * Silero VAD finds the speech in a note; neighbouring speech segments are packed into stretches of
+ * at most [MAX_SEGMENT_SECONDS] ([QwenSegments.pack]), each stretch is cut from the note's audio with
+ * the pauses in it and decoded on its own stream, so the model hears whole passages rather than
+ * single sentences (measured: single sentences decode worse). Each text is cleaned of a prompt
+ * header the model can leak ([QwenOutput]) and the texts are joined ([QwenTranscriptJoin]). A pinned
+ * language Qwen3-ASR knows goes in as the per-stream `language` option ([QwenLanguage]); otherwise
+ * the model detects per stretch. sherpa-onnx does not report the detected language.
  *
  * [prepare] never downloads: the files come from [QwenModelStore.install]. Every sherpa object
  * holds native memory and is freed explicitly; all sherpa calls run on one thread (`shroud-qwen`),
@@ -82,10 +85,10 @@ class SherpaQwenEngine internal constructor(
     }
 
     /**
-     * Segments [pcm16k] with the VAD and decodes each segment. No speech at all gives an empty
-     * text, not an error. Loads the last prepared model again when [release] freed it;
+     * Finds the speech in [pcm16k] with the VAD and decodes it in packed stretches. No speech at all
+     * gives an empty text, not an error. Loads the last prepared model again when [release] freed it;
      * [TranscriptionEngineError.ModelUnavailable] when nothing was ever prepared. A cancelled
-     * caller stops after the segment being decoded; the native stream and VAD state are freed
+     * caller stops after the piece being decoded; the native stream and VAD state are freed
      * either way.
      */
     override suspend fun transcribe(pcm16k: FloatArray, request: TranscriptionRequest): TranscriptionOutput =
@@ -117,10 +120,34 @@ class SherpaQwenEngine internal constructor(
      */
     override suspend fun release() = withContext(dispatcher) { freeLoaded() }
 
-    /** Runs on [dispatcher]. Feeds the VAD a second at a time and decodes each finished segment at once. */
+    /**
+     * Runs on [dispatcher]. Finds the speech in [pcm16k], packs neighbouring speech into stretches of
+     * at most [MAX_SEGMENT_SECONDS] ([QwenSegments.pack]) and decodes each stretch, cut from
+     * [pcm16k] with its pauses, as one piece, so the model hears sentences in context. A stretch
+     * still over the cap (one long VAD segment) is cut into equal pieces ([QwenSegments.split]).
+     * Each piece's text is cleaned of a leaked prompt header ([QwenOutput.text]). Checks for
+     * cancellation before each piece.
+     */
     private suspend fun segmentAndDecode(live: Loaded, pcm16k: FloatArray, language: String?): List<String> {
         val parts = ArrayList<String>()
-        val vad = live.vad
+        for (stretch in QwenSegments.pack(findSpeech(live.vad, pcm16k), MAX_SEGMENT_SAMPLES)) {
+            val length = stretch.last + 1 - stretch.first
+            for (piece in QwenSegments.split(length, MAX_SEGMENT_SAMPLES)) {
+                currentCoroutineContext().ensureActive()
+                val samples = pcm16k.copyOfRange(stretch.first + piece.first, stretch.first + piece.last + 1)
+                parts += QwenOutput.text(decode(live.recognizer, samples, language))
+            }
+        }
+        return parts
+    }
+
+    /**
+     * Runs on [dispatcher]. Feeds [vad] a second at a time and returns every speech segment it finds
+     * as a range of sample indices into [pcm16k], in order. The VAD only finds speech here; what is
+     * decoded together is [QwenSegments.pack]'s choice.
+     */
+    private suspend fun findSpeech(vad: Vad, pcm16k: FloatArray): List<IntRange> {
+        val speech = ArrayList<IntRange>()
         vad.reset()
         try {
             var offset = 0
@@ -129,34 +156,34 @@ class SherpaQwenEngine internal constructor(
                 val end = minOf(offset + FEED_SAMPLES, pcm16k.size)
                 vad.acceptWaveform(pcm16k.copyOfRange(offset, end))
                 offset = end
-                drain(live, language, parts)
+                collect(vad, pcm16k.size, speech)
             }
             vad.flush()
-            drain(live, language, parts)
+            collect(vad, pcm16k.size, speech)
         } finally {
             // Drops buffered audio and queued segments, so nothing of this note outlives the call.
             vad.reset()
         }
-        return parts
+        return speech
     }
 
-    /** Decodes and pops every segment the VAD has finished, checking for cancellation before each. */
-    private suspend fun drain(live: Loaded, language: String?, parts: MutableList<String>) {
-        while (!live.vad.empty()) {
-            currentCoroutineContext().ensureActive()
-            val samples = live.vad.front().samples
-            live.vad.pop()
-            // The VAD cuts long speech near maxSpeechDuration but does not promise it; equal pieces
-            // keep every decode inside Qwen3-ASR's token budget and leave no tiny tail.
-            for ((index, piece) in QwenSegments.split(samples.size, MAX_SEGMENT_SAMPLES).withIndex()) {
-                if (index > 0) currentCoroutineContext().ensureActive()
-                val part = if (piece.first == 0 && piece.last == samples.size - 1) samples else samples.copyOfRange(piece.first, piece.last + 1)
-                parts += decode(live.recognizer, part, language)
-            }
+    /**
+     * Pops every segment the VAD has finished into [speech] as `start until start + samples.size`.
+     * `SpeechSegment.start` is the segment's first sample counted from the first sample fed since the
+     * last `reset()` (checked against sherpa-onnx 2.0.3: the segment's samples equal the fed audio
+     * at that index). Clamped to `0..size` anyway; an empty range is dropped.
+     */
+    private fun collect(vad: Vad, size: Int, speech: MutableList<IntRange>) {
+        while (!vad.empty()) {
+            val segment = vad.front()
+            vad.pop()
+            val start = segment.start.coerceIn(0L, size.toLong())
+            val end = (segment.start + segment.samples.size).coerceIn(start, size.toLong())
+            if (end > start) speech += start.toInt() until end.toInt()
         }
     }
 
-    /** One segment on its own stream; the stream is freed before this returns. */
+    /** One piece of audio on its own stream; the stream is freed before this returns. */
     private fun decode(recognizer: OfflineRecognizer, samples: FloatArray, language: String?): String {
         val stream = recognizer.createStream()
         try {
@@ -215,10 +242,18 @@ class SherpaQwenEngine internal constructor(
     companion object {
         const val ENGINE_ID = "sherpa-qwen3"
 
-        /** Longest speech segment decoded at once. Measured: complete text up to 26 s; 20 s leaves room. */
+        /**
+         * Longest stretch of audio decoded at once: the cap [QwenSegments.pack] packs speech up to,
+         * and the VAD's `maxSpeechDuration`. Measured: complete text up to 26 s; 20 s (260 audio
+         * tokens of the 512) leaves room.
+         */
         const val MAX_SEGMENT_SECONDS = 20f
 
-        /** Silence that ends a speech segment. A first guess, to be tuned on a device: the library's 0.25 s splits speech too often. */
+        /**
+         * Silence that ends a VAD speech segment. The VAD only finds speech; it no longer decides
+         * what is decoded together, since neighbouring segments are packed into stretches of up to
+         * [MAX_SEGMENT_SECONDS] with their pauses. The library's 0.25 s splits speech too often.
+         */
         const val MIN_SILENCE_SECONDS = 0.5f
 
         /** sherpa-onnx `numThreads` for the recogniser. */

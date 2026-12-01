@@ -43,6 +43,9 @@ class SherpaQwenEngineDeviceTest {
             engine.transcribe(fixturePcm16k("de-grimm-60s"), TranscriptionRequest.voiceNote())
         }
         assertTrue("empty transcript", out.text.isNotBlank())
+        // The 1.7B model leaks its prompt header on short pieces; QwenOutput strips it.
+        assertTrue("leaked <asr_text>", !out.text.contains("<asr_text>"))
+        assertTrue("leaked language header", !out.text.contains("language German"))
         assertNull(out.language)
         assertNull(out.languageProbability)
     }
