@@ -1,6 +1,6 @@
 import Foundation
 
-/// Joins the texts the debug-only Qwen3-ASR test engine decodes per speech segment into one
+/// Joins the texts the Qwen3-ASR engine (`SherpaQwenEngine`) decodes per speech segment into one
 /// transcript: each part trimmed, empty parts dropped, the rest separated by one space.
 /// Same rule as Android's `QwenTranscriptJoin`.
 nonisolated enum QwenTranscriptJoin {

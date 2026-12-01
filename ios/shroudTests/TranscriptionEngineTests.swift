@@ -503,8 +503,10 @@ struct SelectedModelKeyTests {
             #expect(await session.selectedModel == .qwen3_0_6b, "stored \(stored)")
             #expect(await session.selectedModel.family == .qwen3)
         }
+        // Nor the 1.7B: a Release build must never download 2.4 GB for a stored id.
         defaults.set("qwen3-1.7b", forKey: TranscriptionSession.appModelKey)
-        #expect(await session.selectedModel == .qwen3_1_7b)
+        #expect(await session.selectedModel == .qwen3_0_6b)
+        #expect(defaults.string(forKey: TranscriptionSession.appModelKey) == "qwen3-1.7b", "left in place")
     }
 
     /// The Developer screen's Whisper test path keeps its own key, where a Whisper id still counts.

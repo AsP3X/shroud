@@ -117,7 +117,8 @@ NON_SPM = [
      "url": "https://github.com/openai/whisper", "text": WHISPER_LICENSE},
     # The voice-note transcription engine (Qwen3-ASR): sherpa-onnx and its static ONNX Runtime,
     # vendored in ios/Vendor/SherpaOnnx and linked into every build, and the models it downloads
-    # (TranscriptionModelID.default, the 0.6B, and the Silero VAD; the 1.7B is a debug test model).
+    # (TranscriptionModelID.default, the 0.6B, is the app's model, with the Silero VAD; the 1.7B is
+    # offered only in the debug Developer screen).
     {"id": "sherpa-onnx", "name": "sherpa-onnx", "version": "2.0.3", "license": "Apache-2.0",
      "url": "https://github.com/k2-fsa/sherpa-onnx", "file": "sherpa-onnx.txt"},
     {"id": "onnxruntime", "name": "ONNX Runtime", "version": "1.28.2", "license": "MIT",

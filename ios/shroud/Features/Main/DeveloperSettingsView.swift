@@ -98,7 +98,7 @@ enum DeveloperCopy {
     static let deleteTitle = "Delete downloaded test models?"
     static let deleteMessage = "Removes the Qwen3-ASR 1.7B files from this phone and turns the test model off. The app's own model and Whisper models stay."
     static let deleteConfirm = "Delete"
-    static let whisperDownloadHint = "Download in Settings › Transcription"
+    static let whisperDownloadHint = "Not on this phone. Whisper models are no longer downloaded."
     static let busyHint = "Another download is running."
     static let keepOpen = "Keep Shroud open until the download finishes."
     static let cancel = "Cancel"

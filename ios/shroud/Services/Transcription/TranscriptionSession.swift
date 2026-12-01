@@ -19,8 +19,8 @@ actor TranscriptionSession {
         SherpaQwenEngine(store: QwenModelStore.shared, downloadsMissingModel: true, loadGuard: QwenLoadGuard())
     }
 
-    /// The app session's model key. Nothing writes it yet; with no valid Qwen3 id stored the
-    /// session uses `TranscriptionModelID.default`. A new key on purpose: installs from the Whisper
+    /// The app session's model key. Nothing writes it yet, and `selectedModel` resolves it to
+    /// Qwen3-ASR 0.6B whatever it holds. A new key on purpose: installs from the Whisper
     /// era keep `base`/`small`/`medium` under `legacyWhisperModelKey`, which is no longer read (and
     /// not deleted).
     nonisolated static let appModelKey = "transcription.qwen.model"
@@ -92,15 +92,13 @@ actor TranscriptionSession {
         loaded = nil
     }
 
-    /// With the app's key only a Qwen3 id counts: anything else stored there (a Whisper id, junk)
-    /// or nothing falls back to `.default`, so voice notes can only run on a Qwen3-ASR model, the
-    /// one engine the app session has. A custom key (the debug test sessions) returns any valid id,
-    /// Whisper included, else `.default`.
+    /// The app's key always resolves to Qwen3-ASR 0.6B, whatever is stored there (a Whisper id,
+    /// the 1.7B, junk) or nothing: voice notes run on that one model, and a stored 1.7B must never
+    /// make a Release build download 2.4 GB. The stored value is left alone. A custom key (the
+    /// debug test sessions) returns any valid id, Whisper and the 1.7B included, else `.default`.
     var selectedModel: TranscriptionModelID {
-        if let raw = defaults.string(forKey: modelDefaultsKey),
-           let model = TranscriptionModelID(rawValue: raw),
-           modelDefaultsKey != Self.appModelKey || model.family == .qwen3
-        {
+        guard modelDefaultsKey != Self.appModelKey else { return .qwen3_0_6b }
+        if let raw = defaults.string(forKey: modelDefaultsKey), let model = TranscriptionModelID(rawValue: raw) {
             return model
         }
         return .default

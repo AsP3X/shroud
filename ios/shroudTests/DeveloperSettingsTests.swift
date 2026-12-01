@@ -97,7 +97,7 @@ struct DeveloperSettingsTests {
         #expect(DeveloperCopy.status(.downloading, fraction: 0) == "Downloading 0%")
         #expect(DeveloperCopy.status(.downloading, fraction: 1.7) == "Downloading 100%")
         #expect(DeveloperCopy.status(.downloading, fraction: .nan) == "Downloading 0%")
-        #expect(DeveloperCopy.whisperDownloadHint == "Download in Settings › Transcription")
+        #expect(DeveloperCopy.whisperDownloadHint == "Not on this phone. Whisper models are no longer downloaded.")
     }
 
     @Test func theDetailLineJoinsSizeAndStatusOrNamesWhereWhisperDownloads() {
@@ -105,7 +105,7 @@ struct DeveloperSettingsTests {
         #expect(DeveloperCopy.detail(rows[0], fraction: 0) == "0.99 GB · Installed")
         #expect(DeveloperCopy.detail(rows[1], fraction: 0.5) == "2.4 GB · Downloading 50%")
         #expect(DeveloperCopy.detail(rows[2], fraction: 0) == "Installed")
-        #expect(DeveloperCopy.detail(rows[3], fraction: 0) == "Download in Settings › Transcription")
+        #expect(DeveloperCopy.detail(rows[3], fraction: 0) == "Not on this phone. Whisper models are no longer downloaded.")
     }
 
     // MARK: Panel

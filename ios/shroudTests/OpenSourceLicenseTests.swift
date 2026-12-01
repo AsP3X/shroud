@@ -47,6 +47,10 @@ struct OpenSourceLicenseTests {
         for item in licenses where ["sherpa-onnx", "onnxruntime", "qwen3-asr-models", "silero-vad"].contains(item.id) {
             #expect(!item.text.contains("Debug builds only"), "\(item.id) still says it is debug-only")
         }
+        let qwen = licenses.first { $0.id == "qwen3-asr-models" }
+        #expect(qwen?.text.contains("The 0.6B is the app's model") == true)
+        #expect(qwen?.text.contains("offered only in the\nDeveloper screen of debug builds") == true)
+        #expect(qwen?.text.contains("debug-build test model") == false)
     }
 
     @Test func sortedByName() {

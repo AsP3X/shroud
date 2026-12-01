@@ -1,8 +1,9 @@
 Qwen3-ASR model weights (0.6B and 1.7B, int8 ONNX exports for sherpa-onnx)
 https://github.com/QwenLM/Qwen3-ASR
-The 0.6B is the speech model voice messages are transcribed with, downloaded from huggingface.co
+The 0.6B is the app's model: voice messages are transcribed with it, downloaded from huggingface.co
 (csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25) the first time a voice message is
-transcribed; the 1.7B (thieunv-asilla/sherpa-onnx-qwen3-asr-1.7B-int8) is a debug-build test model.
+transcribed. The 1.7B (thieunv-asilla/sherpa-onnx-qwen3-asr-1.7B-int8) is offered only in the
+Developer screen of debug builds.
 Copyright (c) Alibaba Cloud (the Qwen team).
 Licensed under the Apache License, Version 2.0 (below).
 

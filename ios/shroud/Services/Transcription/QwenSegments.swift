@@ -1,8 +1,8 @@
 import Foundation
 
 /// Which stretches of a note Qwen3-ASR decodes: neighbouring speech packed together (`pack`) and an
-/// over-long piece cut (`split`). Pure arithmetic, so it is testable without the debug-only engine
-/// that uses it. Same rules as Android's `QwenSegments`.
+/// over-long piece cut (`split`). Pure arithmetic, so it is testable without the engine that uses
+/// it (`SherpaQwenEngine`, the voice-note engine). Same rules as Android's `QwenSegments`.
 nonisolated enum QwenSegments {
     /// Packs the VAD's `speech` ranges (sample indices into the note, in order, non-overlapping) into
     /// stretches of at most `maxSamples` samples, so the model hears neighbouring sentences together

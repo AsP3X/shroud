@@ -1,8 +1,9 @@
 import Foundation
 
-/// The language hint of the debug-only Qwen3-ASR test engine. sherpa-onnx puts the per-stream
-/// `language` option into the decoder prompt as `"language " + value`, so the value is the English
-/// name Qwen3-ASR was trained with (`German`, `English`), not an ISO code.
+/// The language hint of the Qwen3-ASR engine (`SherpaQwenEngine`), which transcribes voice notes.
+/// sherpa-onnx puts the per-stream `language` option into the decoder prompt as
+/// `"language " + value`, so the value is the English name Qwen3-ASR was trained with (`German`,
+/// `English`), not an ISO code.
 ///
 /// Only the 25 languages both the app's transcription settings and Qwen3-ASR know are mapped. The
 /// app's other five (Ukrainian, Hebrew, Norwegian Bokmål, Catalan, Croatian) are not Qwen3-ASR

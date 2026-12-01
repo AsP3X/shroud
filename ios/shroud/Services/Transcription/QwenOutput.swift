@@ -1,9 +1,9 @@
 import Foundation
 
-/// Cleans the text sherpa-onnx returns for one piece of audio decoded by the debug-only Qwen3-ASR
-/// test engine. The model's raw output is `language <Name><asr_text><transcript>`; sherpa-onnx strips
-/// that header most of the time, but with the 1.7B model it leaves it in for some pieces, and the app
-/// would show it. Pure string work, so it is testable without the engine. Same rules as Android's
+/// Cleans the text sherpa-onnx returns for one piece of audio decoded by the Qwen3-ASR engine
+/// (`SherpaQwenEngine`), which transcribes voice notes. The model's raw output is
+/// `language <Name><asr_text><transcript>`; sherpa-onnx strips that header most of the time, but
+/// with the 1.7B model it leaves it in for some pieces, and the app would show it. Pure string work, so it is testable without the engine. Same rules as Android's
 /// `QwenOutput`.
 nonisolated enum QwenOutput {
     private static let asrText = "<asr_text>"
