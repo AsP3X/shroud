@@ -46,6 +46,19 @@ class TranscriptionEngineTests {
     }
 
     @Test
+    fun releaseMakesTheNextPrepareLoadAgainAndKeepsTheReadyMarker() = runTest {
+        val fake = FakeEngine()
+        val session = TranscriptionSession(fake, FakeSharedPreferences(), StorageSeal())
+        session.prepare(TranscriptionModelId.Small)
+        session.selectModel(TranscriptionModelId.Small)
+        session.release()
+        // "Downloaded before" still holds, so Settings › Transcription shows the model as installed.
+        assertTrue(session.isPrepared)
+        session.prepare(TranscriptionModelId.Small)
+        assertEquals(2, fake.prepareCalls)
+    }
+
+    @Test
     fun concurrentPreparesShareOneDownload() = runTest {
         val engine = SlowEngine()
         val session = TranscriptionSession(engine, FakeSharedPreferences(), StorageSeal())
@@ -95,7 +108,51 @@ class TranscriptionEngineTests {
         assertTrue(fake.isPrepared)
         assertEquals(before, whisper.isPrepared)
         assertFalse(prefs.contains(TranscriptionSession.readyKey(WhisperCppEngine.ENGINE_ID)))
-        assertEquals("base", prefs.getString(TranscriptionSession.readyKey("fake"), null))
+        assertEquals(TranscriptionModelId.DEFAULT.raw, prefs.getString(TranscriptionSession.readyKey("fake"), null))
+    }
+
+    /** Old installs stored `base` or `small` under `transcription.model`; the app's session never runs them. */
+    @Test
+    fun theAppSessionRunsQwen06WhateverTheOldModelPrefHolds() = runTest {
+        for (stored in listOf(null, "base", "small", "qwen3-1.7b", "junk")) {
+            val prefs = FakeSharedPreferences()
+            if (stored != null) prefs.edit().putString(TranscriptionSession.MODEL_KEY, stored).commit()
+            val engine = FakeEngine()
+            val session = TranscriptionSession.forApp(engine, prefs, StorageSeal())
+            assertEquals("stored $stored", TranscriptionModelId.Qwen3_0_6B, session.selectedModel)
+            session.transcribe(floatArrayOf(0f), TranscriptionRequest.voiceNote())
+            assertEquals("stored $stored", TranscriptionModelId.Qwen3_0_6B, engine.prepared)
+            // Ignored, not deleted.
+            assertEquals(stored, prefs.getString(TranscriptionSession.MODEL_KEY, null))
+        }
+    }
+
+    @Test
+    fun theAppSessionCannotBeSteeredToAnotherModelThroughItsOwnKey() = runTest {
+        for (stored in listOf("base", "small", "qwen3-1.7b", "junk")) {
+            val prefs = FakeSharedPreferences()
+            prefs.edit().putString(TranscriptionSession.QWEN_MODEL_KEY, stored).commit()
+            val session = TranscriptionSession.forApp(FakeEngine(), prefs, StorageSeal())
+            assertEquals("stored $stored", TranscriptionModelId.Qwen3_0_6B, session.selectedModel)
+        }
+        assertEquals("transcription.qwen.model", TranscriptionSession.QWEN_MODEL_KEY)
+        assertTrue(TranscriptionModelId.DEFAULT in TranscriptionModelId.appModels)
+        assertTrue(TranscriptionModelId.appModels.all { it.family == TranscriptionModelFamily.Qwen3 })
+    }
+
+    /** The Whisper test path and the Whisper store still resolve Whisper files, never a Qwen id. */
+    @Test
+    fun theWhisperTestPathStillResolvesWhisperFiles() {
+        // The function TranscriptionModule hands the test coordinator, not a copy of it.
+        val whisperFile = WhisperModelFile::forTestModel
+        assertEquals(WhisperModelFile.BaseQ5_1, whisperFile(TranscriptionModelId.Base))
+        assertEquals(WhisperModelFile.SmallQ5_1, whisperFile(TranscriptionModelId.Small))
+        // Even the app's (Qwen) default falls back to a Whisper file there.
+        assertEquals(WhisperModelFile.BaseQ5_1, whisperFile(TranscriptionModelId.DEFAULT))
+        val prefs = FakeSharedPreferences()
+        val test = TranscriptionSession(IdEngine("whispercpp-test"), prefs, StorageSeal(), modelKey = "transcription.test.model")
+        test.selectModel(TranscriptionModelId.Small)
+        assertEquals(TranscriptionModelId.Small, test.selectedModel)
     }
 
     @Test
@@ -221,9 +278,50 @@ class TranscriptionEngineTests {
     }
 
     @Test
+    fun qwenIdsRoundTripAndAreNotWhisper() {
+        assertEquals(TranscriptionModelId.Qwen3_0_6B, TranscriptionModelId.fromRaw("qwen3-0.6b"))
+        assertEquals(TranscriptionModelFamily.Qwen3, TranscriptionModelId.Qwen3_1_7B.family)
+        assertEquals(TranscriptionModelFamily.Whisper, TranscriptionModelId.Small.family)
+        assertEquals(listOf(TranscriptionModelId.Base, TranscriptionModelId.Small), TranscriptionModelId.whisperModels)
+        assertEquals(TranscriptionModelId.Qwen3_0_6B, TranscriptionModelId.DEFAULT)
+        assertNull(TranscriptionModelId.fromRaw("qwen3-9b"))
+    }
+
+    @Test
+    fun whisperEngineRefusesAQwenModel() = runBlocking {
+        val harness = tinyEngine(install = false)
+        try {
+            harness.engine.prepare(TranscriptionModelId.Qwen3_0_6B)
+            error("expected the Qwen model to be refused")
+        } catch (e: TranscriptionEngineError.ModelUnavailable) {
+            assertEquals(TranscriptionEngineError.MODEL_UNAVAILABLE, e.message)
+        }
+        assertTrue(harness.runners.isEmpty())
+    }
+
+    @Test
+    fun aSessionWithItsOwnKeyLeavesTheNormalSelectionAlone() {
+        val prefs = FakeSharedPreferences()
+        val normal = TranscriptionSession(FakeEngine(), prefs, StorageSeal())
+        val test = TranscriptionSession(IdEngine("b"), prefs, StorageSeal(), modelKey = "transcription.test.model")
+        test.selectModel(TranscriptionModelId.Qwen3_0_6B)
+        assertEquals(TranscriptionModelId.DEFAULT, normal.selectedModel)
+        assertEquals(TranscriptionModelId.Qwen3_0_6B, test.selectedModel)
+        assertNull(prefs.getString(TranscriptionSession.MODEL_KEY, null))
+    }
+
+    @Test
+    fun sessionReleaseReachesTheEngine() = runTest {
+        val engine = FakeEngine()
+        TranscriptionSession(engine, FakeSharedPreferences(), StorageSeal()).release()
+        assertEquals(1, engine.releases)
+    }
+
+    @Test
     fun modelCatalogIsStableForSettings() {
-        assertEquals(TranscriptionModelId.Base, TranscriptionModelId.DEFAULT)
-        assertEquals(setOf("base", "small"), TranscriptionModelId.entries.map { it.raw }.toSet())
+        // The app transcribes with Qwen3-ASR 0.6B; Whisper's models are the Developer screen's test models.
+        assertEquals(TranscriptionModelId.Qwen3_0_6B, TranscriptionModelId.DEFAULT)
+        assertEquals(setOf("base", "small"), TranscriptionModelId.whisperModels.map { it.raw }.toSet())
         assertEquals("base", WhisperModelFile.DEFAULT.id)
         assertEquals(setOf("base", "small"), WhisperModelFile.entries.map { it.id }.toSet())
     }
@@ -398,6 +496,11 @@ class TranscriptionEngineTests {
         var prepared: TranscriptionModelId? = null
         var output = TranscriptionOutput("", null, 0.0)
         var lastRequest: TranscriptionRequest? = null
+        var releases = 0
+
+        override suspend fun release() {
+            releases += 1
+        }
 
         override suspend fun prepare(model: TranscriptionModelId, progress: ((Double) -> Unit)?) {
             prepareCalls += 1

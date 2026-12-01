@@ -1,7 +1,7 @@
 Whisper model weights (ggml-base-q5_1.bin, ggml-small-q5_1.bin)
-Downloaded when transcription is first used, from https://huggingface.co/ggerganov/whisper.cpp;
-not part of the APK. Converted from OpenAI's Whisper (https://github.com/openai/whisper),
-licensed under the MIT License (below).
+Used only by the debug Developer screen; release builds do not download them, and they are not
+part of the APK. Published at https://huggingface.co/ggerganov/whisper.cpp; converted from
+OpenAI's Whisper (https://github.com/openai/whisper), licensed under the MIT License (below).
 
 MIT License
 

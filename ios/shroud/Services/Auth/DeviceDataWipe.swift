@@ -12,7 +12,7 @@ import UserNotifications
 /// Human: "Logged out" has to mean nothing of the account is left — not the messages or the
 /// keys, and not a cached HTTP response, an app-switcher screenshot or the keyboard's learned
 /// words either. So the wipe works on *locations* rather than on the stores that exist today:
-/// every file in the app's container goes except a short keep-list (the Whisper model weights),
+/// every file in the app's container goes except a short keep-list (the speech model weights),
 /// every Keychain item the app can see goes, and every UserDefaults key except the server
 /// address and which speech model is installed. `leftovers()` scans the same places again, so a
 /// store someone adds later shows up as a leftover instead of quietly surviving a logout.
@@ -77,12 +77,13 @@ struct DeviceDataWipe {
         case services([String])
     }
 
-    /// Survives the wipe: the server this app talks to, which Whisper model is on disk (the
-    /// weights stay, so their bookkeeping does too), and the system per-app language — an iOS
-    /// Settings choice, not something the account stored. The marker goes last, once verified.
+    /// Survives the wipe: the server this app talks to, which speech model is on disk (the
+    /// weights stay, so their bookkeeping does too: the Qwen3-ASR key and the Whisper-era one), and
+    /// the system per-app language — an iOS Settings choice, not something the account stored. The
+    /// marker goes last, once verified.
     static let pendingKey = "shroud.deviceWipe.pending"
     static let keptDefaultsKeys: Set<String> = [
-        "shroud.server.configuration", "transcription.model", pendingKey,
+        "shroud.server.configuration", "transcription.model", "transcription.qwen.model", pendingKey,
         "AppleLanguages", "AppleLocale",
     ]
 
@@ -97,7 +98,6 @@ struct DeviceDataWipe {
     let defaultsDomain: String
     /// URLCache, cookies, delivered notifications, the badge and the pasteboard. Off in tests.
     let touchesSystemState: Bool
-
     static var app: DeviceDataWipe {
         DeviceDataWipe(
             locations: .app,
@@ -229,9 +229,12 @@ struct DeviceDataWipe {
         ]
     }
 
-    /// Public model weights, and shader caches the GPU driver holds open. Nothing of the account.
+    /// Public model weights, kept in every build: Qwen3-ASR (`qwen3-asr`, the app's voice-note model
+    /// and the debug test model) and Whisper (`huggingface`). Nothing of the account. (Shader
+    /// caches the GPU driver holds open are kept by `isKept` itself.)
     private var keptPaths: [URL] {
         [
+            locations.applicationSupport.appendingPathComponent("qwen3-asr", isDirectory: true),
             locations.applicationSupport.appendingPathComponent("huggingface", isDirectory: true),
             locations.documents.appendingPathComponent("huggingface", isDirectory: true),
         ]

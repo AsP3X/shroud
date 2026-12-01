@@ -126,7 +126,8 @@ class ConversationRulesTest {
     @Test
     fun menuActionTitlesAreTheDesignsCopy() {
         assertEquals(
-            listOf("Reply", "Copy", "Copy Link", "Save to Downloads", "Share", "Edit", "Pin", "Forward", "Select", "Delete", "More"),
+            // The last one is the debug-only test-model item, never offered in a release build.
+            listOf("Reply", "Copy", "Copy Link", "Save to Downloads", "Share", "Edit", "Pin", "Forward", "Select", "Delete", "More", "Transcribe with test model"),
             MessageMenuAction.entries.map { it.title },
         )
         assertEquals(listOf(MessageMenuAction.Delete), MessageMenuAction.entries.filter { it.isDestructive })

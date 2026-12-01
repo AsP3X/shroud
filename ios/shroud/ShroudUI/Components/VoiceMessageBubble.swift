@@ -245,6 +245,14 @@ struct VoiceMessageBubble: View {
                 Button("Playback speed \(rateLabel)") { playback.cycleRate() }
             }
         }
+        #if DEBUG
+        // Debug builds: the test transcript panel, as wide as the bubble, outside its combined element.
+        .testTranscriptPanel(
+            messageID: message.id,
+            isMine: isMine,
+            bubbleWidth: Self.playButtonSize + Self.playButtonGap + columnWidth + Self.horizontalPadding * 2
+        )
+        #endif
     }
 
     private var bubble: some View {

@@ -29,30 +29,45 @@ data class TranscriptionInstallState(
 class TranscribeException(message: String) : Exception(message)
 
 /**
- * On-device transcription of voice notes (P7 decided: whisper.cpp; plan §1.7.13). Nothing leaves the
- * phone: the model weights are public files (`WhisperModelStore`, kept across Log Out) and the audio
- * is decoded and run in-process (`WhisperContext`, W2-WHISPER).
+ * On-device transcription of voice notes (plan §1.7.13; P7 chose whisper.cpp, since replaced by
+ * Qwen3-ASR 0.6B through sherpa-onnx). Nothing leaves the phone: the model weights are public files
+ * (`QwenModelStore`, kept across Log Out) and the audio is decoded and run in-process
+ * (`SherpaQwenEngine`).
  *
- * **Seam (W2-INT), owner W3-TRANSCRIPTION**, which implements it on `WhisperModelStore` (download,
- * verify, [prepareModel]) and `WhisperContext` (load, run, language detection) with
+ * **Seam (W2-INT), owner W3-TRANSCRIPTION**, implemented by `VoiceTranscriber` on `QwenModelStore`
+ * (download, verify, [prepareModel]) and `SherpaQwenEngine` (load, VAD segmentation, decode) with
  * `AudioPcmDecoder` (W2-VOICE) for the 16 kHz mono input; `TranscriptionModule.voice` exposes it.
- * Until then [Unavailable].
+ * [Unavailable] is the fallback object.
  */
 interface VoiceTranscription {
     /** The device can transcribe (the native library loads; a model can be installed). */
     val isAvailable: StateFlow<Boolean>
     val install: StateFlow<TranscriptionInstallState>
 
-    /** Downloads and verifies the chosen model if needed; false when it could not. */
+    /**
+     * Downloads and verifies the chosen model if needed, without loading it into memory; false when
+     * it could not. The model is loaded only by [transcribe].
+     */
     suspend fun prepareModel(): Boolean
+
+    /** True once the chosen model's files are installed, whether or not it was ever loaded. */
     suspend fun modelIsInstalled(): Boolean
 
     /**
      * Transcribes [audio] ([mime], e.g. `audio/mp4`). [hints] are names and words of the chat that
      * bias the decoder; [conversationId] keys the per-chat language statistics; [tracking] is the
-     * voice note shown in [install] meanwhile. Throws [TranscribeException].
+     * voice note shown in [install] meanwhile. [userAsked] is true only for a run the user asked for
+     * by hand (a tap on Transcribe): such a run may retry loading a model whose earlier load ended
+     * the app; an automatic run never does. Throws [TranscribeException].
      */
-    suspend fun transcribe(audio: ByteArray, mime: String, hints: List<String> = emptyList(), conversationId: UUID? = null, tracking: UUID? = null): String
+    suspend fun transcribe(
+        audio: ByteArray,
+        mime: String,
+        hints: List<String> = emptyList(),
+        conversationId: UUID? = null,
+        tracking: UUID? = null,
+        userAsked: Boolean = false,
+    ): String
     fun availableLocales(): List<Locale>
 
     /** Settings › Transcription's language; null = detect. */
@@ -76,7 +91,7 @@ interface VoiceTranscription {
         override val install: StateFlow<TranscriptionInstallState> = MutableStateFlow(TranscriptionInstallState.Idle)
         override suspend fun prepareModel(): Boolean = false
         override suspend fun modelIsInstalled(): Boolean = false
-        override suspend fun transcribe(audio: ByteArray, mime: String, hints: List<String>, conversationId: UUID?, tracking: UUID?): String =
+        override suspend fun transcribe(audio: ByteArray, mime: String, hints: List<String>, conversationId: UUID?, tracking: UUID?, userAsked: Boolean): String =
             throw TranscribeException("Transcription isn’t available on this phone.")
         override fun availableLocales(): List<Locale> = emptyList()
         override var languageOverride: Locale?

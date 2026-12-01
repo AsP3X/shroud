@@ -47,7 +47,7 @@ class TranscriptionScreenTest {
 
         override suspend fun modelIsInstalled(): Boolean = false
 
-        override suspend fun transcribe(audio: ByteArray, mime: String, hints: List<String>, conversationId: UUID?, tracking: UUID?): String = ""
+        override suspend fun transcribe(audio: ByteArray, mime: String, hints: List<String>, conversationId: UUID?, tracking: UUID?, userAsked: Boolean): String = ""
 
         // `whisperLocales`: the device's languages first, then Whisper's list.
         override fun availableLocales(): List<Locale> = listOf("de", "en", "fr", "ar", "zh", "nb").map(Locale::forLanguageTag)
@@ -102,22 +102,22 @@ class TranscriptionScreenTest {
         val voice = FakeVoice(null)
         val ui = ComposeHarness { TranscriptionScreen(voice, onBack = {}, deviceLanguageTags = { listOf("en-US") }) }
         fun card(): List<String> = ui.nodes().mapNotNull { node ->
-            node.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text?.takeIf { it.startsWith("Downloading Whisper") }
+            node.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text?.takeIf { it.startsWith("Downloading speech model") }
         }
         assertEquals("idle: no card", emptyList<String>(), card())
 
         val id = UUID.randomUUID()
         voice.installs.value = TranscriptionInstallState(TranscriptionInstallState.Phase.Downloading, 0.0, isDeterminate = false, languageName = null, messageId = id)
         ui.idle()
-        assertEquals(listOf("Downloading Whisper…"), card())
+        assertEquals(listOf("Downloading speech model…"), card())
 
         voice.installs.value = TranscriptionInstallState(TranscriptionInstallState.Phase.Downloading, 0.004, isDeterminate = true, languageName = null, messageId = id)
         ui.idle()
-        assertEquals("under half a percent rounds to 0: no number yet", listOf("Downloading Whisper…"), card())
+        assertEquals("under half a percent rounds to 0: no number yet", listOf("Downloading speech model…"), card())
 
         voice.installs.value = TranscriptionInstallState(TranscriptionInstallState.Phase.Downloading, 0.675, isDeterminate = true, languageName = null, messageId = id)
         ui.idle()
-        assertEquals(listOf("Downloading Whisper… 68%"), card())
+        assertEquals(listOf("Downloading speech model… 68%"), card())
 
         voice.installs.value = TranscriptionInstallState(TranscriptionInstallState.Phase.Transcribing, 1.0, isDeterminate = false, languageName = null, messageId = id)
         ui.idle()

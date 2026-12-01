@@ -61,16 +61,16 @@ struct TranscriptionEngineTests {
         #expect(await engine.prepareCalls == 1)
     }
 
-    /// A fake engine must not flag the real Whisper model as installed; that flag decides
-    /// whether a note waits for transcription before it is sent.
+    /// A fake engine must not flag the app's model as installed; that flag decides whether a note
+    /// waits for transcription before it is sent.
     @Test
-    func aFakeEngineNeverMarksWhisperInstalled() async throws {
-        let whisper = TranscriptionSession()
-        let before = await whisper.isPrepared
+    func aFakeEngineNeverMarksTheAppModelInstalled() async throws {
+        let app = TranscriptionSession.shared
+        let before = await app.isPrepared
         let fake = TranscriptionSession(engine: SlowEngine())
-        try await fake.prepare(model: await whisper.selectedModel)
+        try await fake.prepare(model: await app.selectedModel)
         #expect(await fake.isPrepared)
-        #expect(await whisper.isPrepared == before)
+        #expect(await app.isPrepared == before)
     }
 
     /// The model is hundreds of megabytes: it must live outside iCloud backups, and a download
@@ -276,9 +276,51 @@ struct TranscriptionEngineTests {
 
     @Test
     func modelCatalogIsStableForSettings() {
-        #expect(TranscriptionModelID.default == .small)
+        // Voice notes run on Qwen3-ASR 0.6B; Whisper is a Developer-screen test model only.
+        #expect(TranscriptionModelID.default == .qwen3_0_6b)
         #expect(TranscriptionModelID.small.whisperKitName == "small")
-        #expect(Set(TranscriptionModelID.allCases.map(\.rawValue)) == ["base", "small", "medium"])
+        #expect(TranscriptionModelID.whisperModels.map(\.rawValue) == ["base", "small", "medium"])
+    }
+
+    @Test func qwenIDsRoundTripAndAreNotOfferedAsWhisperModels() {
+        #expect(TranscriptionModelID(rawValue: "qwen3-0.6b") == .qwen3_0_6b)
+        #expect(TranscriptionModelID(rawValue: "qwen3-1.7b") == .qwen3_1_7b)
+        #expect(TranscriptionModelID.qwen3_1_7b.family == .qwen3)
+        #expect(TranscriptionModelID.small.family == .whisper)
+        #expect(TranscriptionModelID.qwen3_0_6b.displayName == "Qwen3-ASR 0.6B")
+        #expect(TranscriptionModelID.qwen3_1_7b.displayName == "Qwen3-ASR 1.7B")
+        #expect(TranscriptionModelID.whisperModels == [.base, .small, .medium])
+        #expect(TranscriptionModelID.allCases.count == 5)
+    }
+
+    @Test func whisperKitRefusesAQwenModel() async {
+        let engine = WhisperKitEngine()
+        await #expect(throws: TranscriptionEngineError.modelUnavailable) {
+            try await engine.prepare(model: .qwen3_0_6b, progress: nil)
+        }
+    }
+
+    @Test func aTestWhisperEngineHasItsOwnReadyMarker() async throws {
+        let engine = IdentifiedEngine(id: "whisperkit-test")
+        #expect(WhisperKitEngine(id: "whisperkit-test").id == "whisperkit-test")
+        #expect(WhisperKitEngine().id == "whisperkit")
+        let key = "transcription.whisperkit-test.ready"
+        UserDefaults.standard.removeObject(forKey: key)
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let session = TranscriptionSession(engine: engine)
+        try await session.prepare(model: .base)
+        #expect(UserDefaults.standard.string(forKey: key) == "base")
+    }
+
+    @Test func unloadMakesTheNextTranscribePrepareAgain() async throws {
+        let engine = SlowEngine()
+        let session = TranscriptionSession(engine: engine)
+        try await session.prepare(model: .small)
+        try await session.prepare(model: .small)
+        #expect(await engine.prepareCalls == 1)
+        await session.unload()
+        try await session.prepare(model: .small)
+        #expect(await engine.prepareCalls == 2)
     }
 
     /// Whisper confuses close languages on short notes; the person's own languages win unless
@@ -407,5 +449,79 @@ actor SlowEngine: TranscriptionEngine {
         try await Task.sleep(for: .milliseconds(60))
         running -= 1
         return TranscriptionOutput(text: "ok", language: "en", confidence: 1)
+    }
+}
+
+/// A do-nothing engine with a chosen id, for ready-marker tests.
+struct IdentifiedEngine: TranscriptionEngine {
+    let id: String
+    func prepare(model: TranscriptionModelID, progress: (@Sendable (Double) -> Void)?) async throws {}
+    func transcribe(fileURL: URL, request: TranscriptionRequest) async throws -> TranscriptionOutput {
+        TranscriptionOutput(text: "", language: nil, confidence: 0)
+    }
+    func transcribe(samples: [Float], sampleRate: Double, request: TranscriptionRequest) async throws -> TranscriptionOutput {
+        TranscriptionOutput(text: "", language: nil, confidence: 0)
+    }
+}
+
+/// Model selection against a UserDefaults suite of its own, never the simulator's real keys.
+struct SelectedModelKeyTests {
+    private static func suite() -> (UserDefaults, String) {
+        let name = "shroud.tests.model-key." + UUID().uuidString
+        return (UserDefaults(suiteName: name) ?? .standard, name)
+    }
+
+    @Test func aSessionWithItsOwnKeyLeavesTheAppSelectionAlone() async {
+        let (defaults, name) = Self.suite()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let key = "transcription.test-\(UUID().uuidString)"
+        let app = TranscriptionSession(engine: FakeTranscriptionEngine(), defaults: defaults)
+        let own = TranscriptionSession(engine: FakeTranscriptionEngine(), modelKey: key, defaults: defaults)
+        #expect(await own.selectedModel == .default)
+        await own.selectModel(.qwen3_1_7b)
+        #expect(await own.selectedModel == .qwen3_1_7b)
+        #expect(defaults.string(forKey: TranscriptionSession.appModelKey) == nil)
+        #expect(await app.selectedModel == .qwen3_0_6b)
+    }
+
+    /// Installs from the Whisper era keep `base`/`small`/`medium` under `transcription.model`; the
+    /// app session must still run Qwen3-ASR 0.6B, whatever is stored there or under its own key,
+    /// and must leave the old value in place.
+    @Test func theAppSessionAlwaysResolvesToQwen3ASR06B() async {
+        let (defaults, name) = Self.suite()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let session = TranscriptionSession(engine: FakeTranscriptionEngine(), defaults: defaults)
+        #expect(TranscriptionSession.appModelKey == "transcription.qwen.model")
+        for legacy in [nil, "base", "small", "medium", "junk"] as [String?] {
+            defaults.set(legacy, forKey: TranscriptionSession.legacyWhisperModelKey)
+            #expect(await session.selectedModel == .qwen3_0_6b, "legacy \(legacy ?? "absent")")
+            #expect(defaults.string(forKey: TranscriptionSession.legacyWhisperModelKey) == legacy)
+        }
+        // A Whisper id or junk under the app's own key cannot pick a Whisper model either.
+        for stored in ["base", "small", "medium", "junk"] {
+            defaults.set(stored, forKey: TranscriptionSession.appModelKey)
+            #expect(await session.selectedModel == .qwen3_0_6b, "stored \(stored)")
+            #expect(await session.selectedModel.family == .qwen3)
+        }
+        // Nor the 1.7B: a Release build must never download 2.4 GB for a stored id.
+        defaults.set("qwen3-1.7b", forKey: TranscriptionSession.appModelKey)
+        #expect(await session.selectedModel == .qwen3_0_6b)
+        #expect(defaults.string(forKey: TranscriptionSession.appModelKey) == "qwen3-1.7b", "left in place")
+    }
+
+    /// The Developer screen's Whisper test path keeps its own key, where a Whisper id still counts.
+    @Test func theWhisperTestPathStillResolvesWhisperModels() async {
+        let (defaults, name) = Self.suite()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let key = "transcription.test.model"
+        let session = TranscriptionSession(engine: FakeTranscriptionEngine(), modelKey: key, defaults: defaults)
+        for model in TranscriptionModelID.whisperModels {
+            defaults.set(model.rawValue, forKey: key)
+            #expect(await session.selectedModel == model)
+        }
+        let fake = FakeTranscriptionEngine()
+        let whisperTest = TranscriptionSession(engine: fake, modelKey: key, defaults: defaults)
+        try? await whisperTest.prepare(model: .small)
+        #expect(fake.prepared == .small)
     }
 }

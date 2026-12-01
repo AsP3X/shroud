@@ -1,5 +1,5 @@
 {
-  "version": "2.21",
+  "version": "2.22",
   "children": [
     {
       "type": "frame",
@@ -82744,7 +82744,7 @@
                   "fill": "$text-secondary",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Voice messages are transcribed on this device with Whisper. Audio never leaves it. The model downloads once, the first time you transcribe, then works for every language.",
+                  "content": "Voice messages are transcribed on this device. Audio never leaves it. The model, about 1 GB, downloads once, the first time you transcribe.",
                   "lineHeight": 1.3,
                   "fontFamily": "$font",
                   "fontSize": 14,
@@ -82866,7 +82866,7 @@
                           "fill": "$text-secondary",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "Detects the spoken language. Remembers it per chat when Whisper is unsure.",
+                          "content": "Detects the spoken language.",
                           "lineHeight": 1.3,
                           "fontFamily": "$font",
                           "fontSize": 13,

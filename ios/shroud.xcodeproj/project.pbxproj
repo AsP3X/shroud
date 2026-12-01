@@ -12,6 +12,7 @@
 		73A0C0020000000000000002 /* ShroudScreenShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 73A0C0010000000000000001 /* ShroudScreenShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		73A20003305C000000000003 /* Argon2 in Frameworks */ = {isa = PBXBuildFile; productRef = 73A20002305C000000000002 /* Argon2 */; };
 		73WR0003305C000000000003 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = 73WR0002305C000000000002 /* WebRTC */; };
+		73A5E005305C000000000005 /* SherpaOnnx.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73A5E004305C000000000004 /* SherpaOnnx.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -61,6 +62,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		73A5E004305C000000000004 /* SherpaOnnx.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SherpaOnnx.swift; sourceTree = "<group>"; };
 		736BA35D3007DFB8005F6B14 /* shroud.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = shroud.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		736BA36C3007DFB9005F6B14 /* shroudTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = shroudTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		736BA3763007DFB9005F6B14 /* shroudUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = shroudUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -185,8 +187,17 @@
 				73A0B0080000000000000008 /* ShroudShared */,
 				73A0B0070000000000000007 /* ShroudNotificationService */,
 				73A0C0070000000000000007 /* ShroudScreenShare */,
+				73A5E006305C000000000006 /* Vendor/SherpaOnnx */,
 				736BA35E3007DFB8005F6B14 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		73A5E006305C000000000006 /* Vendor/SherpaOnnx */ = {
+			isa = PBXGroup;
+			children = (
+				73A5E004305C000000000004 /* SherpaOnnx.swift */,
+			);
+			path = Vendor/SherpaOnnx;
 			sourceTree = "<group>";
 		};
 		736BA35E3007DFB8005F6B14 /* Products */ = {
@@ -425,6 +436,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				73A5E005305C000000000005 /* SherpaOnnx.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -616,6 +628,14 @@
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = 2G3936C5F4;
 				ENABLE_PREVIEWS = YES;
+				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Vendor/SherpaOnnx/iphoneos",
+				);
+				"FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*]" = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Vendor/SherpaOnnx/iphonesimulator",
+				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = shroud/Info.plist;
 				INFOPLIST_KEY_NSAppTransportSecurity_AllowsLocalNetworking = YES;
@@ -636,7 +656,15 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.1;
-				PRODUCT_BUNDLE_IDENTIFIER = de.corespace.shroud;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					SherpaOnnxC,
+					"-framework",
+					onnxruntime,
+					"-lc++",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "de.corespace.shroud$(SHROUD_ID_SUFFIX)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -659,6 +687,14 @@
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = 2G3936C5F4;
 				ENABLE_PREVIEWS = YES;
+				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Vendor/SherpaOnnx/iphoneos",
+				);
+				"FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*]" = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Vendor/SherpaOnnx/iphonesimulator",
+				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = shroud/Info.plist;
 				INFOPLIST_KEY_NSAppTransportSecurity_AllowsLocalNetworking = YES;
@@ -679,7 +715,15 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.1;
-				PRODUCT_BUNDLE_IDENTIFIER = de.corespace.shroud;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					SherpaOnnxC,
+					"-framework",
+					onnxruntime,
+					"-lc++",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "de.corespace.shroud$(SHROUD_ID_SUFFIX)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -695,6 +739,14 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Vendor/SherpaOnnx/iphoneos",
+				);
+				"FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*]" = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Vendor/SherpaOnnx/iphonesimulator",
+				);
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = 2G3936C5F4;
@@ -717,6 +769,14 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Vendor/SherpaOnnx/iphoneos",
+				);
+				"FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*]" = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Vendor/SherpaOnnx/iphonesimulator",
+				);
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = 2G3936C5F4;
@@ -793,7 +853,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.1;
-				PRODUCT_BUNDLE_IDENTIFIER = de.corespace.shroud.NotificationService;
+				PRODUCT_BUNDLE_IDENTIFIER = "de.corespace.shroud$(SHROUD_ID_SUFFIX).NotificationService";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -823,7 +883,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.1;
-				PRODUCT_BUNDLE_IDENTIFIER = de.corespace.shroud.NotificationService;
+				PRODUCT_BUNDLE_IDENTIFIER = "de.corespace.shroud$(SHROUD_ID_SUFFIX).NotificationService";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -853,7 +913,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.1;
-				PRODUCT_BUNDLE_IDENTIFIER = de.corespace.shroud.ScreenShare;
+				PRODUCT_BUNDLE_IDENTIFIER = "de.corespace.shroud$(SHROUD_ID_SUFFIX).ScreenShare";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -883,7 +943,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.1;
-				PRODUCT_BUNDLE_IDENTIFIER = de.corespace.shroud.ScreenShare;
+				PRODUCT_BUNDLE_IDENTIFIER = "de.corespace.shroud$(SHROUD_ID_SUFFIX).ScreenShare";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;

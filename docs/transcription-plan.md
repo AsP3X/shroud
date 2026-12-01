@@ -5,6 +5,13 @@
 **Scope:** voice-note transcription on iOS/iPad (WhisperKit), web (transformers.js) and Android
 (whisper.cpp). Live call captions are out of scope.
 
+**Superseded in part, 2026-12-01 (branch `feature/qwen3-asr-default-engine`, not merged):** on iOS
+and Android the normal transcription engine is now Qwen3-ASR 0.6B through sherpa-onnx, by the
+owner's decision after testing it on his phone. Tasks below that tune WhisperKit or whisper.cpp
+(T1.6–T1.10, T2.1, T2.2b–c, T2.5, T3.2, T3.3, T3.5 for mobile, the iOS half of T3.6) and rules
+R1–R2 no longer describe the mobile path; the web tasks are unaffected. See `docs/architecture.md`
+(Voice transcription) and `docs/superpowers/specs/2026-11-30-qwen3-asr-test-engine-design.md`.
+
 ## Goal
 
 Make transcripts more accurate, faster and consistent across the three clients. A change counts only

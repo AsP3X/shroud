@@ -312,6 +312,13 @@ struct RootView: View {
         .onChange(of: router.isUnlocked) { _, unlocked in
             notifications.isUnlocked = unlocked
             if !unlocked { notifications.dismissBanner() }
+            // Lock cancels voice-note transcriptions (a decode in flight stops within about a second
+            // of audio or at the next piece) and frees the model; a model download carries on.
+            if !unlocked { TranscriptionMemoryRelief.shared.appLocked() }
+#if DEBUG
+            // Decrypted test transcripts must not stay in memory behind the lock; frees the test model too.
+            if !unlocked { TestTranscription.shared.onAppLocked() }
+#endif
             if unlocked, !deviceWipe.isPresented {
                 // Drop any leftover onboarding path before the main shell appears.
                 router.path = []

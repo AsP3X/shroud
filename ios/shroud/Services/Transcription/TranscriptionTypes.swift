@@ -1,24 +1,50 @@
 import Foundation
 
-/// Named Whisper weights. Adding a case is how we ship a better model later without
-/// touching chat or recording code.
+/// Which runtime a model id belongs to. Voice notes run on Qwen3-ASR (`SherpaQwenEngine`); Whisper
+/// is kept only as a model the debug Developer screen can compare against.
+nonisolated enum TranscriptionModelFamily: Sendable {
+    case whisper
+    case qwen3
+}
+
+/// Named model weights. Adding a case is how we ship a better model later without
+/// touching chat or recording code. Voice notes use `default` (Qwen3-ASR 0.6B); the Whisper cases
+/// and Qwen3-ASR 1.7B are only test models on the debug Developer screen, and no screen offers
+/// people a choice.
 nonisolated enum TranscriptionModelID: String, CaseIterable, Sendable {
     case base
     case small
     case medium
+    case qwen3_0_6b = "qwen3-0.6b"
+    case qwen3_1_7b = "qwen3-1.7b"
 
-    /// Voice notes default to `small`: a real jump over Apple Speech, still a one-time download.
-    static let `default`: TranscriptionModelID = .small
+    /// The model voice notes are transcribed with: Qwen3-ASR 0.6B, the official sherpa-onnx package
+    /// (about 1 GB, downloaded the first time a note is transcribed).
+    static let `default`: TranscriptionModelID = .qwen3_0_6b
+
+    /// The Whisper models, for the debug Developer screen's test list. Never `allCases`: that holds
+    /// the Qwen3 ids too.
+    static var whisperModels: [TranscriptionModelID] { [.base, .small, .medium] }
+
+    var family: TranscriptionModelFamily {
+        switch self {
+        case .base, .small, .medium: .whisper
+        case .qwen3_0_6b, .qwen3_1_7b: .qwen3
+        }
+    }
 
     var displayName: String {
         switch self {
         case .base: "Base"
         case .small: "Small"
         case .medium: "Medium"
+        case .qwen3_0_6b: "Qwen3-ASR 0.6B"
+        case .qwen3_1_7b: "Qwen3-ASR 1.7B"
         }
     }
 
     /// Identifier WhisperKit's Hugging Face repo understands (`small` matches `openai_whisper-small`).
+    /// Only meaningful for the Whisper family.
     var whisperKitName: String { rawValue }
 }
 
@@ -62,12 +88,17 @@ nonisolated struct TranscriptionRequest: Sendable {
     var profile: TranscriptionProfile
     /// Optional clip in seconds, e.g. `0...8` for language detection.
     var clipSeconds: ClosedRange<Double>?
+    /// True when the person asked for this run (a tap on Transcribe on a voice note), false for
+    /// automatic ones. Only such a run retries a model whose earlier load ended the app
+    /// (`QwenLoadGuard`).
+    var userAsked = false
 
     static func voiceNote(
         language: String? = nil,
         hints: [String] = [],
         candidateLanguages: [String] = [],
-        languageHistory: [String: Double] = [:]
+        languageHistory: [String: Double] = [:],
+        userAsked: Bool = false
     ) -> TranscriptionRequest {
         TranscriptionRequest(
             language: language,
@@ -75,7 +106,8 @@ nonisolated struct TranscriptionRequest: Sendable {
             candidateLanguages: candidateLanguages,
             languageHistory: languageHistory,
             profile: .voiceNote,
-            clipSeconds: nil
+            clipSeconds: nil,
+            userAsked: userAsked
         )
     }
 
@@ -347,6 +379,11 @@ nonisolated struct TranscriptionOutput: Sendable, Equatable {
 nonisolated enum TranscriptionEngineError: Error, LocalizedError, Equatable {
     case unavailable
     case modelUnavailable
+    /// The model's files are all on the phone, but the engine could not load them (sherpa-onnx
+    /// returned no recogniser or no VAD; on a phone usually not enough memory).
+    case modelLoadFailed
+    /// The model's download stopped because the phone ran out of storage.
+    case insufficientSpace
     case failed(String)
 
     var errorDescription: String? {
@@ -355,6 +392,10 @@ nonisolated enum TranscriptionEngineError: Error, LocalizedError, Equatable {
             "On-device transcription is not available on this device."
         case .modelUnavailable:
             "Couldn't download the transcription model. Check your connection and try again."
+        case .modelLoadFailed:
+            "The speech model could not be loaded on this phone."
+        case .insufficientSpace:
+            "Not enough free space for the speech model. It needs about 1 GB."
         case let .failed(message):
             message
         }

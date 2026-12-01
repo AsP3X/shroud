@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import de.corespace.shroud.BuildConfig
 import de.corespace.shroud.core.devices.DeviceNoun
 import de.corespace.shroud.core.model.Haptic
 import de.corespace.shroud.core.model.Ids
@@ -128,6 +129,7 @@ fun SettingsScreen(onOpenCalls: (() -> Unit)?) {
         deviceNoun = DeviceNoun.current(context),
         appVersion = container.update.appVersion.name,
         hasUpdate = update.status != ClientUpdateStatus.Current,
+        showsDeveloper = DeveloperCopy.isAvailable(BuildConfig.DEBUG, container.transcription.testTranscription != null),
     )
     SettingsRootContent(
         state = state,
@@ -159,6 +161,8 @@ data class SettingsRootState(
     val deviceNoun: String,
     val appVersion: String,
     val hasUpdate: Boolean,
+    /** Debug builds with the test engine: the Developer row ([DeveloperCopy.isAvailable]). */
+    val showsDeveloper: Boolean = false,
 )
 
 /** The Settings root's copy and value rules (settings-lock §3.4). Pure. */
@@ -261,6 +265,7 @@ fun SettingsRootContent(
                 PrimaryGroup(state, onRoute, onOpenCalls)
                 SecondaryGroup(state, onRoute)
                 AboutGroup(state, onRoute)
+                if (state.showsDeveloper) DeveloperGroup(onRoute)
                 LogOutButton(state.isLoggingOut) { showLogOutConfirm = true }
                 Spacer(Modifier.height(16.dp))
             }
@@ -423,6 +428,14 @@ private fun AboutGroup(state: SettingsRootState, onRoute: (SettingsRoute) -> Uni
             badge = if (state.hasUpdate) SettingsCopy.UPDATE_AVAILABLE else null,
             onClick = { onRoute(SettingsRoute.About) },
         )
+    }
+}
+
+/** Debug builds only: the Developer row, after About. */
+@Composable
+private fun DeveloperGroup(onRoute: (SettingsRoute) -> Unit) {
+    SettingsCard {
+        SettingsRow(DeveloperCopy.TITLE, ShroudIcons.AudioLines, TilePalette.purple, onClick = { onRoute(SettingsRoute.Developer) })
     }
 }
 

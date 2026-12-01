@@ -42,6 +42,10 @@ sealed interface SettingsRoute {
     data object Appearance : SettingsRoute
     data object SavedMessages : SettingsRoute
     data object PushDelivery : SettingsRoute
+
+    /** Debug builds only: the test transcription model (Qwen3-ASR). */
+    data object Developer : SettingsRoute
+
     data object About : SettingsRoute
     data object Licenses : SettingsRoute
     data class License(val id: String) : SettingsRoute

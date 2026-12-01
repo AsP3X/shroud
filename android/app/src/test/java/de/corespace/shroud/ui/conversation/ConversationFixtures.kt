@@ -13,6 +13,7 @@ import de.corespace.shroud.core.net.CallModality
 import de.corespace.shroud.core.net.ConversationDeleteScope
 import de.corespace.shroud.core.net.MessageDeleteScope
 import de.corespace.shroud.core.net.PresenceDto
+import de.corespace.shroud.core.transcription.test.TestTranscription
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.time.Instant
@@ -77,6 +78,26 @@ internal class FakeConversationBackend(override val myUserId: UUID? = Conversati
     var clipboard: String? = null
     var confirmsCopies = false
     val sinks = ArrayList<MessageArtifactSinks>()
+
+    /** The debug test-model coordinator, when a test wants one. */
+    override var testTranscription: TestTranscription? = null
+
+    /** The decrypted audio of each note, when a test wants one; asked for through [voiceAudio]. */
+    val audioById = HashMap<UUID, ByteArray>()
+
+    override suspend fun voiceAudio(message: ChatMessage): ByteArray? {
+        log += "voiceAudio"
+        return audioById[message.id]
+    }
+
+    /** The test-model language hint to hand out, and the chats it was asked for (kept out of [log]). */
+    var languageHint: String? = null
+    val languageHintAsked = ArrayList<UUID>()
+
+    override fun testLanguageHint(conversationId: UUID): String? {
+        languageHintAsked += conversationId
+        return languageHint
+    }
 
     fun setThread(peer: UUID, messages: List<ChatMessage>) {
         threads.value = threads.value + (peer to messages)

@@ -14,6 +14,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import de.corespace.shroud.AppContainer
+import de.corespace.shroud.BuildConfig
 import de.corespace.shroud.core.messaging.MessageArtifactSinks
 import de.corespace.shroud.core.messaging.MessagingController
 import de.corespace.shroud.core.model.ChatDeleteOutcome
@@ -30,6 +31,8 @@ import de.corespace.shroud.core.net.CallModality
 import de.corespace.shroud.core.net.ConversationDeleteScope
 import de.corespace.shroud.core.net.MessageDeleteScope
 import de.corespace.shroud.core.net.PresenceDto
+import de.corespace.shroud.core.transcription.TranscriptionModelId
+import de.corespace.shroud.core.transcription.test.TestTranscription
 import de.corespace.shroud.core.voice.AudioFilePlaybackCoordinator
 import de.corespace.shroud.ui.components.AvatarPalette
 import de.corespace.shroud.ui.components.Toast
@@ -120,6 +123,15 @@ interface ConversationBackend {
     /** The audio-file player behind the now-playing bar (docs/file-sharing.md §11.6); null where there is none. */
     val audioFiles: AudioFilePlaybackCoordinator? get() = null
 
+    /** Debug builds: the test-model coordinator behind "Transcribe with test model"; null in a release build and in tests. */
+    val testTranscription: TestTranscription? get() = null
+
+    /** [message]'s decrypted audio, as tap-to-transcribe reads it (memory only); null when it is not on this phone. */
+    suspend fun voiceAudio(message: ChatMessage): ByteArray? = null
+
+    /** Debug builds: the language a test run on a note in [conversationId] tells the test model, or null to let it detect. */
+    fun testLanguageHint(conversationId: UUID): String? = null
+
     companion object {
         /**
          * The real backend over the process's engines. [activityContext] is the hosting activity:
@@ -193,6 +205,12 @@ private class ContainerConversationBackend(
     }
 
     override val audioFiles: AudioFilePlaybackCoordinator get() = container.voice.audioFiles
+
+    override val testTranscription: TestTranscription? get() = container.transcription.testTranscription
+
+    override suspend fun voiceAudio(message: ChatMessage): ByteArray? = messaging.mediaBytes(message.id)
+
+    override fun testLanguageHint(conversationId: UUID): String? = container.transcription.testLanguageHint(conversationId)
 }
 
 /**
@@ -528,6 +546,8 @@ class ConversationViewModel(
         closed = true
         flights.clear()
         menu.clear()
+        // Debug builds: the test transcripts live only while a chat is open.
+        backend.testTranscription?.clear()
         sinkRegistration.close()
     }
 
@@ -643,6 +663,29 @@ class ConversationViewModel(
             MessageMenuAction.MoreReactions,
             -> showComingSoon(action.title)
             MessageMenuAction.Delete -> requestDelete(message)
+            MessageMenuAction.TranscribeWithTestModel -> transcribeWithTestModel(live(message))
+        }
+    }
+
+    /**
+     * The test model chosen in Settings › Developer, or null: Off, or a build without the test
+     * engine. Debug builds only; the menu offers "Transcribe with test model" only while it is set.
+     */
+    val testModel: TranscriptionModelId?
+        get() = if (BuildConfig.DEBUG) backend.testTranscription?.selectedModel?.value else null
+
+    /**
+     * "Transcribe with test model" (debug builds): hands the note's decrypted audio to the test
+     * coordinator, whose result shows in the bubble's test panel. Nothing here shares, stores or
+     * annotates: the audio goes to [TestTranscription.run] and the text stays in its memory. The
+     * language hint is read for the note's chat as the run starts ([ConversationBackend.testLanguageHint]).
+     */
+    private fun transcribeWithTestModel(message: ChatMessage) {
+        val test = backend.testTranscription ?: return
+        if (!BuildConfig.DEBUG || !MessageActions.offersTestTranscription(message, test.selectedModel.value)) return
+        scope.launch {
+            val audio = backend.voiceAudio(message)
+            if (audio == null) failFeedback(TEST_AUDIO_MISSING) else test.run(message.id.toString(), audio, backend.testLanguageHint(message.peerUserId))
         }
     }
 
@@ -894,6 +937,7 @@ class ConversationViewModel(
             add(MessageMenuAction.SaveToDownloads.title)
             add(MessageMenuAction.Share.title)
         }
+        if (MessageActions.offersTestTranscription(message, testModel)) add(MessageMenuAction.TranscribeWithTestModel.title)
         add(MessageMenuAction.Delete.title)
     }
 
@@ -909,6 +953,7 @@ class ConversationViewModel(
             MessageMenuAction.SaveToDownloads.title -> handleMenu(MessageMenuAction.SaveToDownloads, message)
             MessageMenuAction.Share.title -> handleMenu(MessageMenuAction.Share, message)
             MessageMenuAction.Delete.title -> handleMenu(MessageMenuAction.Delete, message)
+            MessageMenuAction.TranscribeWithTestModel.title -> handleMenu(MessageMenuAction.TranscribeWithTestModel, message)
         }
     }
 
@@ -924,6 +969,9 @@ class ConversationViewModel(
     companion object {
         /** CV:1305. */
         const val QUOTED_GONE = "The original message isn’t in this chat any more."
+
+        /** Debug only: the note's audio was gone when "Transcribe with test model" asked for it. */
+        const val TEST_AUDIO_MISSING = "The voice note's audio is not on this phone."
 
         /** CV:2209, 2214. */
         const val COPIED = "Copied"
