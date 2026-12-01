@@ -2403,8 +2403,9 @@ struct ConversationView: View {
             showComingSoon(action.title)
         #if DEBUG
         case .transcribeWithTestModel:
-            // Reads the live note's decrypted bytes and hands them to the test coordinator only.
-            TestTranscriptionMenu.transcribe(liveMessage(message))
+            // Reads the live note's decrypted bytes and hands them to the test coordinator only,
+            // with the language this chat's hint gives (the history is only read).
+            TestTranscriptionMenu.transcribe(liveMessage(message), languageHint: TestLanguageHint.forConversation(peerUserID))
         #endif
         case .delete:
             pendingDelete = PendingDelete(message: message)

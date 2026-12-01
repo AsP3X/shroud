@@ -18,7 +18,7 @@ struct TestTranscriptionTests {
         let rig = await Rig.make()
         rig.test.select(.qwen3_0_6b)
         rig.qwen.set { $0.transcribeTime = .seconds(2) }
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         let done = try #require(rig.done("m1"))
         #expect(done.text == "hello world")
@@ -33,7 +33,7 @@ struct TestTranscriptionTests {
         let rig = await Rig.make()
         rig.qwen.set { $0.text = "   " }
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.test.states["m1"] == .failed("No speech found"))
     }
@@ -43,7 +43,7 @@ struct TestTranscriptionTests {
         let rig = await Rig.make()
         rig.qwenInstalled = false
         rig.test.select(.qwen3_1_7b)
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.test.states["m1"] == .failed("This test model is not downloaded."))
         #expect(rig.decodes == 0)
@@ -54,11 +54,11 @@ struct TestTranscriptionTests {
         let rig = await Rig.make()
         rig.test.select(.qwen3_0_6b)
         rig.qwen.set { $0.failure = TranscriptionEngineError.unavailable }
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.test.states["m1"] == .failed("On-device transcription is not available on this device."))
         rig.qwen.set { $0.failure = FakeError.carrying("/data/secret/path hello") }
-        rig.test.run(messageID: "m2", audioData: Data(count: 10))
+        rig.test.run(messageID: "m2", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.test.states["m2"] == .failed("The test model could not transcribe this note."))
     }
@@ -69,7 +69,7 @@ struct TestTranscriptionTests {
         let rig = await Rig.make()
         rig.test.select(.base)
         rig.whisper.set { $0.failure = TranscriptionEngineError.failed("/var/x hello") }
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.test.states["m1"] == .failed(TestTranscription.genericFailure))
     }
@@ -79,7 +79,7 @@ struct TestTranscriptionTests {
         let rig = await Rig.make()
         rig.test.select(.qwen3_0_6b)
         rig.qwen.set { $0.failure = TranscriptionEngineError.failed("/var/x hello") }
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.test.states["m1"] == .failed(TestTranscription.genericFailure))
     }
@@ -89,7 +89,7 @@ struct TestTranscriptionTests {
         let rig = await Rig.make()
         rig.test.select(.qwen3_0_6b)
         rig.qwen.set { $0.failure = TranscriptionEngineError.modelUnavailable }
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.test.states["m1"] == .failed("This test model is not downloaded."))
     }
@@ -99,7 +99,7 @@ struct TestTranscriptionTests {
         let rig = await Rig.make()
         rig.test.select(.qwen3_0_6b)
         rig.qwen.set { $0.failure = TranscriptionEngineError.failed(SherpaQwenEngine.failedMessage) }
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.test.states["m1"] == .failed(SherpaQwenEngine.failedMessage))
     }
@@ -112,7 +112,7 @@ struct TestTranscriptionTests {
     func aRunNeverTouchesStoreSharingOrLanguageHistory() async {
         let rig = await Rig.make()
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.events.all == [
             "decode", "sherpa-qwen3 prepare qwen3-0.6b", "sherpa-qwen3 transcribe", "sherpa-qwen3 transcribe end",
@@ -180,10 +180,10 @@ struct TestTranscriptionTests {
     func aQwenModelUsesTheQwenEngineAndAWhisperModelTheTestWhisperEngine() async throws {
         let rig = await Rig.make()
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "q", audioData: Data(count: 10))
+        rig.test.run(messageID: "q", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         rig.test.select(.base)
-        rig.test.run(messageID: "w", audioData: Data(count: 10))
+        rig.test.run(messageID: "w", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.events.all.contains("sherpa-qwen3 transcribe"))
         #expect(rig.events.all.contains("whisperkit-test prepare base"))
@@ -193,18 +193,84 @@ struct TestTranscriptionTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func theGlobalPinIsPassedAsTheRequestLanguage() async {
+    func aWhisperTestModelGetsTheGlobalPinAndIgnoresTheHint() async {
         let rig = await Rig.make()
         rig.pin = "de"
+        rig.test.select(.base)
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: "fr")
+        await rig.test.waitUntilIdle()
+        #expect(rig.whisper.lastLanguage == "de")
+        rig.pin = nil
+        rig.test.run(messageID: "m2", audioData: Data(count: 10), languageHint: "fr")
+        await rig.test.waitUntilIdle()
+        #expect(rig.whisper.lastLanguage == nil)
+        #expect(rig.whisper.requests == 2)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aQwenTestModelGetsTheCallersHintAndNotItsOwnPinRead() async {
+        let rig = await Rig.make()
+        rig.pin = "fr"
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: "de")
         await rig.test.waitUntilIdle()
         #expect(rig.qwen.lastLanguage == "de")
-        rig.pin = nil
-        rig.test.run(messageID: "m2", audioData: Data(count: 10))
+        rig.test.run(messageID: "m2", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
-        #expect(rig.qwen.lastLanguage == nil)
+        #expect(rig.qwen.lastLanguage == nil, "no hint: the model detects, pin or not")
         #expect(rig.qwen.requests == 2)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aQwenResultNamesTheLanguageTheModelWasTold() async throws {
+        let rig = await Rig.make()
+        rig.qwen.set { $0.echoRequestLanguage = true }
+        rig.test.select(.qwen3_1_7b)
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: "de")
+        await rig.test.waitUntilIdle()
+        #expect(try #require(rig.done("m1")).language == "de")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theMenuHandsItsHintToTheRun() async {
+        let rig = await Rig.make()
+        rig.test.select(.qwen3_0_6b)
+        let note = MessagingController.ChatMessage(
+            id: UUID(), peerUserID: UUID(), senderUserID: UUID(), text: "Voice message", createdAt: Date(),
+            isMine: false, deleted: false, kind: .voice, mediaObjectId: UUID(), voiceData: Data(count: 10)
+        )
+        TestTranscriptionMenu.transcribe(note, languageHint: "de", coordinator: rig.test)
+        await rig.test.waitUntilIdle()
+        #expect(rig.qwen.lastLanguage == "de")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theLanguageHintSwitchIsOnByDefaultAndKeepsRunsAndResults() async throws {
+        let rig = await Rig.make()
+        #expect(rig.test.languageHintEnabled)
+        rig.test.select(.qwen3_0_6b)
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: "de")
+        await rig.test.waitUntilIdle()
+        let gate = Gate()
+        rig.qwen.set { $0.gate = gate }
+        rig.test.run(messageID: "m2", audioData: Data(count: 10), languageHint: "de")
+        await until { rig.test.states["m2"] == .transcribing }
+
+        rig.test.languageHintEnabled = false
+
+        #expect(!rig.test.languageHintEnabled)
+        #expect(rig.defaults.object(forKey: TestTranscription.languageHintKey) as? Bool == false)
+        #expect(rig.done("m1") != nil)
+        #expect(rig.test.states["m2"] == .transcribing)
+        gate.open()
+        await rig.test.waitUntilIdle()
+        #expect(rig.done("m2") != nil)
+
+        rig.test.languageHintEnabled = true
+        #expect(rig.defaults.object(forKey: TestTranscription.languageHintKey) as? Bool == true)
+        // A coordinator on the same defaults reads the stored value.
+        rig.test.languageHintEnabled = false
+        #expect(!rig.coordinator(qwen: rig.qwen).languageHintEnabled)
     }
 
     // MARK: Run lifecycle
@@ -215,7 +281,7 @@ struct TestTranscriptionTests {
         let gate = Gate()
         rig.qwen.set { $0.gate = gate }
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await until { rig.events.all.contains("sherpa-qwen3 transcribe") }
         #expect(rig.test.states["m1"] == .transcribing)
         rig.test.cancel(messageID: "m1")
@@ -231,14 +297,14 @@ struct TestTranscriptionTests {
         let gate = Gate()
         rig.qwen.set { $0.gate = gate }
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await until { rig.events.all.contains("sherpa-qwen3 transcribe") }
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         #expect(rig.decodes == 1)
         gate.open()
         await rig.test.waitUntilIdle()
         #expect(rig.done("m1") != nil)
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.decodes == 2)
     }
@@ -249,8 +315,8 @@ struct TestTranscriptionTests {
         let gate = Gate()
         rig.qwen.set { $0.gate = gate }
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "a", audioData: Data(count: 10))
-        rig.test.run(messageID: "b", audioData: Data(count: 10))
+        rig.test.run(messageID: "a", audioData: Data(count: 10), languageHint: nil)
+        rig.test.run(messageID: "b", audioData: Data(count: 10), languageHint: nil)
         await until { rig.events.all.contains("sherpa-qwen3 transcribe") && rig.decodes == 2 }
         rig.test.clear()
         #expect(rig.test.states.isEmpty)
@@ -263,7 +329,7 @@ struct TestTranscriptionTests {
     func selectingOffReleasesTheTestEngineAndForgetsTheChoice() async {
         let rig = await Rig.make()
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        rig.test.run(messageID: "a", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.test.selectedModel == .qwen3_0_6b)
         rig.test.select(nil)
@@ -272,7 +338,7 @@ struct TestTranscriptionTests {
         #expect(rig.defaults.object(forKey: "transcription.test.model") == nil)
         #expect(rig.test.states.isEmpty)
         #expect(rig.qwen.unloads == 1)
-        rig.test.run(messageID: "b", audioData: Data(count: 10))
+        rig.test.run(messageID: "b", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.test.states.isEmpty)
     }
@@ -284,7 +350,7 @@ struct TestTranscriptionTests {
         let gate = Gate()
         rig.qwen.set { $0.gate = gate }
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        rig.test.run(messageID: "a", audioData: Data(count: 10), languageHint: nil)
         await until { rig.events.all.contains("sherpa-qwen3 transcribe") }
         rig.test.selectedModel = .qwen3_1_7b
         #expect(rig.test.states.isEmpty)
@@ -308,7 +374,7 @@ struct TestTranscriptionTests {
         let rig = await Rig.make()
         let noQwen = rig.coordinator(qwen: nil)
         noQwen.select(.qwen3_0_6b)
-        noQwen.run(messageID: "m", audioData: Data(count: 1))
+        noQwen.run(messageID: "m", audioData: Data(count: 1), languageHint: nil)
         await noQwen.waitUntilIdle()
         #expect(noQwen.states["m"] == .failed("This test model is not downloaded."))
     }
@@ -322,7 +388,7 @@ struct TestTranscriptionTests {
         }
         rig.decodeTime = .seconds(7)
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(abs(try #require(rig.done("m1")).decodeSeconds - 2.0) < 0.0001)
     }
@@ -340,7 +406,7 @@ struct TestTranscriptionTests {
         let prepareGate = Gate()
         rig.qwen.set { $0.prepareGate = prepareGate }
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        rig.test.run(messageID: "a", audioData: Data(count: 10), languageHint: nil)
         await until { rig.events.all.contains("sherpa-qwen3 prepare qwen3-0.6b") }
         let normalGate = Gate()
         let slot = rig.slot
@@ -361,13 +427,13 @@ struct TestTranscriptionTests {
         let rig = await Rig.make()
         rig.qwen.set { $0.prepareFailure = TranscriptionEngineError.failed(SherpaQwenEngine.loadFailedMessage) }
         rig.test.select(.qwen3_1_7b)
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.test.states["m1"] == .failed("The test model could not be loaded on this phone."))
         #expect(TestTranscription.couldNotLoad == "The test model could not be loaded on this phone.")
         // Missing files keep their own sentence.
         rig.qwenInstalled = false
-        rig.test.run(messageID: "m2", audioData: Data(count: 10))
+        rig.test.run(messageID: "m2", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.test.states["m2"] == .failed("This test model is not downloaded."))
     }
@@ -376,12 +442,12 @@ struct TestTranscriptionTests {
     func theLoadingStateShowsOnlyWhenTheModelIsNotYetPrepared() async {
         let rig = await Rig.make()
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        rig.test.run(messageID: "a", audioData: Data(count: 10), languageHint: nil)
         #expect(rig.test.states["a"] == .loadingModel)
         await rig.test.waitUntilIdle()
         let gate = Gate()
         rig.qwen.set { $0.gate = gate }
-        rig.test.run(messageID: "b", audioData: Data(count: 10))
+        rig.test.run(messageID: "b", audioData: Data(count: 10), languageHint: nil)
         #expect(rig.test.states["b"] == .transcribing)
         gate.open()
         await rig.test.waitUntilIdle()
@@ -398,7 +464,7 @@ struct TestTranscriptionTests {
             $0.ignoreCancel = true
         }
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: id, audioData: Data(count: 10))
+        rig.test.run(messageID: id, audioData: Data(count: 10), languageHint: nil)
         await until { rig.events.all.contains("sherpa-qwen3 transcribe") }
         #expect(rig.test.states[id] == .transcribing)
         return gate
@@ -451,7 +517,7 @@ struct TestTranscriptionTests {
             $0.ignoreCancel = false
             $0.text = "stale"
         }
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await until { rig.decodes == 2 }
         #expect(rig.test.states["m1"] == .transcribing)
         first.open()
@@ -471,7 +537,7 @@ struct TestTranscriptionTests {
         let gate = Gate()
         rig.qwen.set { $0.prepareGate = gate }
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: id, audioData: Data(count: 10))
+        rig.test.run(messageID: id, audioData: Data(count: 10), languageHint: nil)
         await until { rig.events.all.contains("sherpa-qwen3 prepare qwen3-0.6b") }
         #expect(rig.test.states[id] == .loadingModel)
         return gate
@@ -514,7 +580,7 @@ struct TestTranscriptionTests {
         rig.test.cancel(messageID: "m1")
         // The new run ends at once, without touching the engine.
         rig.qwenInstalled = false
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         let failed = TestTranscriptState.failed("This test model is not downloaded.")
         await until { rig.test.states["m1"] == failed }
         first.open()
@@ -530,7 +596,7 @@ struct TestTranscriptionTests {
         let rig = await Rig.make()
         rig.qwen.set { $0.failure = FakeError.carrying("oom /data/x") }
         rig.test.select(.qwen3_1_7b)
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.test.states["m1"] == .failed("The test model could not transcribe this note."))
         #expect(rig.qwen.unloads == 1)
@@ -540,7 +606,7 @@ struct TestTranscriptionTests {
     func lockingTheAppClearsResultsAndFreesTheEngine() async {
         let rig = await Rig.make()
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        rig.test.run(messageID: "a", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.done("a") != nil)
         rig.test.onAppLocked()
@@ -555,14 +621,14 @@ struct TestTranscriptionTests {
     func aMemoryWarningFreesTheEngineAndKeepsTheResults() async {
         let rig = await Rig.make()
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        rig.test.run(messageID: "a", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         rig.test.onMemoryWarning()
         await rig.test.waitUntilIdle()
         #expect(rig.done("a") != nil)
         #expect(rig.qwen.unloads == 1)
         // The model is cold again, so the next run shows the loading state first.
-        rig.test.run(messageID: "b", audioData: Data(count: 10))
+        rig.test.run(messageID: "b", audioData: Data(count: 10), languageHint: nil)
         #expect(rig.test.states["b"] == .loadingModel)
         await rig.test.waitUntilIdle()
     }
@@ -572,7 +638,7 @@ struct TestTranscriptionTests {
         let rig = await Rig.make()
         rig.whisperInstalled = false
         rig.test.select(.base)
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.test.states["m1"] == .failed("This test model is not downloaded."))
         #expect(rig.decodes == 0)
@@ -583,7 +649,7 @@ struct TestTranscriptionTests {
     func theWhisperTestPathUsesItsOwnReadyMarkerOnly() async {
         let rig = await Rig.make()
         rig.test.select(.base)
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.writtenKeys == ["transcription.test.model", "transcription.whisperkit-test.ready"])
     }
@@ -592,12 +658,12 @@ struct TestTranscriptionTests {
     func theNormalPathAndTheTestPathEvictEachOther() async throws {
         let rig = await Rig.make()
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        rig.test.run(messageID: "a", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         try await rig.slot.run(.normal) {}
         #expect(rig.qwen.unloads == 1)
         #expect(rig.normalEvictions.all.isEmpty)
-        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        rig.test.run(messageID: "a", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.normalEvictions.all == ["normal"])
     }
@@ -608,7 +674,7 @@ struct TestTranscriptionTests {
     func aDecodeFailureElsewhereDoesNotReleaseTheEngineUnderARunningDecode() async {
         let rig = await Rig.make()
         let gate = await parkedRun(rig, "b")
-        rig.test.run(messageID: "a", audioData: Data(count: Rig.failingAudio))
+        rig.test.run(messageID: "a", audioData: Data(count: Rig.failingAudio), languageHint: nil)
         await until {
             if case .failed = rig.test.states["a"] { return true }
             return false
@@ -625,7 +691,7 @@ struct TestTranscriptionTests {
         let rig = await Rig.make()
         try await rig.slot.run(.normal) {}
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "m1", audioData: Data(count: Rig.failingAudio))
+        rig.test.run(messageID: "m1", audioData: Data(count: Rig.failingAudio), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.test.states["m1"] == .failed(TestTranscription.genericFailure))
         #expect(rig.qwen.unloads == 0)
@@ -637,7 +703,7 @@ struct TestTranscriptionTests {
         let rig = await Rig.make()
         rig.qwen.set { $0.failure = FakeError.carrying("oom /data/x") }
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "m1", audioData: Data(count: 10))
+        rig.test.run(messageID: "m1", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.test.states["m1"] == .failed(TestTranscription.genericFailure))
         #expect(rig.qwen.unloads == 1)
@@ -649,7 +715,7 @@ struct TestTranscriptionTests {
     func lockingAfterTheNormalPathEvictedTheTestModelEvictsNothing() async throws {
         let rig = await Rig.make()
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        rig.test.run(messageID: "a", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         try await rig.slot.run(.normal) {}
         #expect(rig.qwen.unloads == 1)
@@ -680,7 +746,7 @@ struct TestTranscriptionTests {
         let prepareGate = Gate()
         rig.qwen.set { $0.prepareGate = prepareGate }
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        rig.test.run(messageID: "a", audioData: Data(count: 10), languageHint: nil)
         await until { rig.events.all.contains("sherpa-qwen3 prepare qwen3-0.6b") }
         let normalGate = Gate()
         let slot = rig.slot
@@ -729,7 +795,7 @@ struct TestTranscriptionTests {
         let rig = await Rig.make()
         rig.qwen.set { $0.prepareFailure = TranscriptionEngineError.failed("/var/x half loaded") }
         rig.test.select(.qwen3_0_6b)
-        rig.test.run(messageID: "a", audioData: Data(count: 10))
+        rig.test.run(messageID: "a", audioData: Data(count: 10), languageHint: nil)
         await rig.test.waitUntilIdle()
         #expect(rig.test.states["a"] == .failed(TestTranscription.genericFailure))
         #expect(rig.qwen.unloads == 0)
@@ -744,7 +810,7 @@ struct TestTranscriptionTests {
         let rig = await Rig.make()
         let gate = await parkedRun(rig, "b")
         rig.qwen.set { $0.failOnSamples = 7 * 1600 }
-        rig.test.run(messageID: "a", audioData: Data(count: 7))
+        rig.test.run(messageID: "a", audioData: Data(count: 7), languageHint: nil)
         await until { await rig.slot.waitingCount == 1 }
         #expect(!rig.events.all.contains("sherpa-qwen3 unload"))
         gate.open()
@@ -953,6 +1019,8 @@ private final class FakeEngine: TranscriptionEngine, Sendable {
         var prepareFailure: (any Error & Sendable)?
         /// Makes `transcribe` throw for exactly this many samples only, whatever its gate says.
         var failOnSamples: Int?
+        /// Returns the request's language as the output's, as the Qwen engine does for one it supports.
+        var echoRequestLanguage = false
     }
 
     private struct Calls {
@@ -1003,7 +1071,11 @@ private final class FakeEngine: TranscriptionEngine, Sendable {
         let current = config.withLock { $0 }
         if let failure = current.failure { throw failure }
         clock.advance(by: current.transcribeTime)
-        return TranscriptionOutput(text: current.text, language: current.language, confidence: 0)
+        return TranscriptionOutput(
+            text: current.text,
+            language: current.echoRequestLanguage ? request.language : current.language,
+            confidence: 0
+        )
     }
 
     func unload() async {

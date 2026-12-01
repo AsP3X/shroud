@@ -25,9 +25,12 @@ extension QwenModelStore: QwenModelFiles {}
 /// and decoded on its own stream, so the model hears whole passages cut at pauses. (The VAD was once
 /// fed a second at a time; it then ORs the windows of each call and finds almost no pauses, so it gave
 /// 25–35 s segments that were cut blindly every 20 s, often mid-word.) Each text is cleaned of a
-/// prompt header the model can leak (`QwenOutput`) and the texts are joined (`QwenTranscriptJoin`). A pinned
-/// language Qwen3-ASR knows goes in as the per-stream `language` option (`QwenLanguage`); otherwise
-/// the model detects per stretch. sherpa-onnx does not report the detected language.
+/// prompt header the model can leak (`QwenOutput`) and the texts are joined (`QwenTranscriptJoin`). The
+/// request's language, when Qwen3-ASR knows it, goes in as the per-stream `language` option
+/// (`QwenLanguage`) and comes back as the output's language; otherwise the model detects per
+/// stretch and the output names none. The test coordinator fills it with its caller's hint
+/// (`TestLanguageHint`: the pin, else the chat's usual language, else the phone's). sherpa-onnx
+/// does not report the detected language.
 ///
 /// `prepare` never downloads: the files come from `QwenModelStore.install`. Audio and text stay in
 /// memory and are never logged or written to disk.

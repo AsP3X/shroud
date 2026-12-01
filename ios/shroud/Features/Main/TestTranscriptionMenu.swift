@@ -8,8 +8,10 @@ import Foundation
 /// transcript, while a test model is chosen in Settings › Developer. The action reads that `Data`
 /// from the message value and hands it to the test coordinator; it calls nothing that shares,
 /// stores or annotates, and writes no file.
+/// The language hint comes from the caller (`TestLanguageHint.forConversation`), so this file
+/// reads no language history.
 /// Agent: READS `message.kind/deleted/voiceData` (a value, no I/O); CALLS
-/// `TestTranscription.run(messageID:audioData:)` only.
+/// `TestTranscription.run(messageID:audioData:languageHint:)` only.
 enum TestTranscriptionMenu {
     /// Whether the menu offers the item for `message`. `testModel` is nil for Off.
     static func offers(_ message: MessagingController.ChatMessage, testModel: TranscriptionModelID?) -> Bool {
@@ -26,12 +28,17 @@ enum TestTranscriptionMenu {
         return actions
     }
 
-    /// Runs the chosen test model on `message`'s audio, when the item is offered for it.
-    /// `coordinator` defaults to `TestTranscription.shared`.
-    static func transcribe(_ message: MessagingController.ChatMessage, coordinator: TestTranscription? = nil) {
+    /// Runs the chosen test model on `message`'s audio, when the item is offered for it, telling a
+    /// Qwen3-ASR model `languageHint` (nil: it detects). `coordinator` defaults to
+    /// `TestTranscription.shared`.
+    static func transcribe(
+        _ message: MessagingController.ChatMessage,
+        languageHint: String?,
+        coordinator: TestTranscription? = nil
+    ) {
         let coordinator = coordinator ?? .shared
         guard offers(message, testModel: coordinator.selectedModel), let audio = message.voiceData else { return }
-        coordinator.run(messageID: message.id.uuidString, audioData: audio)
+        coordinator.run(messageID: message.id.uuidString, audioData: audio, languageHint: languageHint)
     }
 }
 #endif

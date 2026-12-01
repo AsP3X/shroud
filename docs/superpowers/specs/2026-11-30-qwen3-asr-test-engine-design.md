@@ -529,3 +529,16 @@ Where the build differs from the design above:
     debug-only components are listed in release builds too.
 15. **Design files.** The `.pen` design files were deliberately not changed for this debug-only
     feature, including the Developer screen's download line.
+16. **Language hint.** A Qwen3-ASR test run is told a language whenever the app has a good guess,
+    which departs from the design's "otherwise the model detects per segment" (Engine): the pinned
+    language if Qwen3-ASR supports it (a pin it lacks still means detect); else the chat's usual
+    language, the history's leader when Qwen3-ASR supports it and it holds at least 60 % of the
+    weight (a first guess); else the first of the phone's languages Qwen3-ASR supports; else
+    detect (`TestLanguageHint` on both platforms). The caller of the coordinator's `run` works it
+    out, reading the language history without writing it, so the coordinator still never names
+    it; a Whisper test model keeps the pin only. A Developer switch, "Tell the model the language"
+    (`transcription.test.languageHint`, on by default), turns it off: then the model detects, even
+    with a pin. The result line ends with the language the model was told. Why, measured on a Mac
+    with "Willst du mit zu Rewe kommen?": without a hint the 1.7B wrote "Reve", and on a less clear
+    voice both models wrote Arabic or Chinese; told `German`, the 1.7B wrote "Rewe" and both stayed
+    in German. A hotword list did not help.

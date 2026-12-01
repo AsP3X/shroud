@@ -168,6 +168,13 @@ struct DeveloperSettingsTests {
         #expect(!TestTranscriptionMenu.offers(voice(), testModel: nil))
     }
 
+    @Test func theLanguageSwitchCopyMatchesAndroid() {
+        #expect(DeveloperCopy.languageHint == "Tell the model the language")
+        #expect(DeveloperCopy.languageHintSubtitle
+            == "Uses the pinned language, else the chat's usual language, else the phone's. Off: the model detects it.")
+        #expect(TestTranscription.languageHintKey == "transcription.test.languageHint")
+    }
+
     @Test func theTestItemSitsBeforePinAndIsOtherwiseAbsent() {
         let base = MessageMenuAction.primary(canReply: true, canCopy: true)
         #expect(TestTranscriptionMenu.actions(base, offering: true)

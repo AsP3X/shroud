@@ -103,6 +103,8 @@ enum DeveloperCopy {
     static let keepOpen = "Keep Shroud open until the download finishes."
     static let cancel = "Cancel"
     static let cancelDescription = "Cancel download"
+    static let languageHint = "Tell the model the language"
+    static let languageHintSubtitle = "Uses the pinned language, else the chat's usual language, else the phone's. Off: the model detects it."
 
     /// From this size up a download is quoted in GB. 900 MB, not 1 GB, so the 987 MB Qwen 0.6B
     /// reads `0.99 GB`, as the design sketch has it.
@@ -167,12 +169,13 @@ enum DeveloperCopy {
 /// Settings › Developer (debug builds only): the test transcription model. Off, a Qwen3-ASR model,
 /// or one of this phone's Whisper models; a Qwen model that is not here downloads when picked, with
 /// a progress bar and Cancel, and is selected once the download succeeded. With a model picked,
-/// voice notes gain "Transcribe with test model" in their long-press menu.
+/// voice notes gain "Transcribe with test model" in their long-press menu. Under the models, a
+/// switch decides whether a Qwen3-ASR run is told the language (on by default) or detects it.
 ///
 /// Human: The download lives in `QwenDownloads.shared`, not in this view, so it keeps going when
 /// the screen is left and a second one cannot start. Which models are on disk is read again
 /// whenever a download ends, the selection changes or a delete finished.
-/// Agent: READS/WRITES `TestTranscription.shared.selectedModel`; CALLS `QwenDownloads.shared`
+/// Agent: READS/WRITES `TestTranscription.shared.selectedModel` and `.languageHintEnabled`; CALLS `QwenDownloads.shared`
 /// (start, cancel, deleteAllModels); READS `QwenModelStore.shared.isInstalled` and the Whisper ready
 /// markers through `TestTranscription.whisperModelIsDownloaded`. Never starts a Whisper download.
 struct DeveloperSettingsView: View {
@@ -212,6 +215,7 @@ struct DeveloperSettingsView: View {
                             .padding(.leading, 14)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    languageHintCard
                     deleteCard
 
                     Color.clear.frame(height: 24)
@@ -281,6 +285,30 @@ struct DeveloperSettingsView: View {
         }
         .background(Theme.background)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    /// Whether a Qwen3-ASR run is told the language (`TestLanguageHint`) or detects it. The toggle
+    /// row of Settings › Transcription. Flipping it keeps runs and results.
+    private var languageHintCard: some View {
+        Toggle(isOn: $test.languageHintEnabled) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(DeveloperCopy.languageHint)
+                    .font(.system(size: 16))
+                    .foregroundStyle(Theme.textPrimary)
+                Text(DeveloperCopy.languageHintSubtitle)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .tint(Theme.accent)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(Theme.background)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .onChange(of: test.languageHintEnabled) { _, _ in
+            Haptics.impact(.light)
+        }
     }
 
     private var deleteCard: some View {

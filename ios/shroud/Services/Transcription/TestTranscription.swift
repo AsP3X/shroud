@@ -23,7 +23,7 @@ import UIKit
 // remove the run and its state together, so a run parked in a load or decode that ignores
 // cancellation cannot bring a state back when it resumes. The class is `@MainActor`, so each check
 // and write after an `await` is atomic.
-// Agent: WRITES defaults[modelKey] only (sessions write their engine's ready marker); CALLS the
+// Agent: WRITES defaults[modelKey] and defaults[languageHintKey] only (sessions write their engine's ready marker); CALLS the
 // injected decode, sessions and readers; CALLS slot.run(.test) for every unload outside the
 // evictor, never from inside a slot block; holds transcript text in `states` only.
 @MainActor
@@ -31,6 +31,8 @@ import UIKit
 final class TestTranscription {
     /// UserDefaults key of the chosen test model, apart from the one real notes use.
     static let modelKey = "transcription.test.model"
+    /// UserDefaults key of Settings › Developer's "Tell the model the language" switch (a Bool).
+    static let languageHintKey = "transcription.test.languageHint"
     /// The second WhisperKit instance's id, so its ready marker never marks the real model.
     static let whisperTestEngineID = "whisperkit-test"
     static let noSpeech = "No speech found"
@@ -50,10 +52,23 @@ final class TestTranscription {
         set { select(newValue) }
     }
 
+    /// Settings › Developer's "Tell the model the language" switch, kept in `defaults` under
+    /// `languageHintKey`; on when never set. The caller of `run` reads it and, when it is off,
+    /// passes no hint at all, not even the pin: off means the model detects the language, full
+    /// stop. Changing it keeps runs in progress and finished results; the next run reads it.
+    var languageHintEnabled: Bool {
+        get { tellsLanguage }
+        set {
+            tellsLanguage = newValue
+            defaults.set(newValue, forKey: Self.languageHintKey)
+        }
+    }
+
     /// Per message id: where its test run stands. Memory only.
     private(set) var states: [String: TestTranscriptState] = [:]
 
     private var chosen: TranscriptionModelID?
+    private var tellsLanguage: Bool
 
     // MARK: Collaborators
 
@@ -118,7 +133,8 @@ final class TestTranscription {
     ///     test engine's `prepare` would download if the marker were stale (files gone, marker kept).
     ///   - decode: Mono PCM of the voice note's container, decoded in memory.
     ///   - clean: The cleaning the normal transcript gets.
-    ///   - pinnedLanguage: The global language pin, or nil on Automatic.
+    ///   - pinnedLanguage: The global language pin, or nil on Automatic. Read for a Whisper test
+    ///     model only; a Qwen run gets its language from `run`.
     ///   - memoryFootprint: The process's current memory footprint in bytes.
     ///   - clock: Monotonic time, for the engine's transcribe time (`TimedEngine`).
     init(
@@ -148,6 +164,7 @@ final class TestTranscription {
         self.memoryFootprint = memoryFootprint
         self.clock = clock
         chosen = defaults.string(forKey: Self.modelKey).flatMap(TranscriptionModelID.init(rawValue:))
+        tellsLanguage = defaults.object(forKey: Self.languageHintKey) as? Bool ?? true
     }
 
     // MARK: Public entry points
@@ -173,12 +190,18 @@ final class TestTranscription {
 
     /// Starts a test run of `audioData` for `messageID`. Ignored with no model selected or while that
     /// message already has a run in progress; a finished run (done or failed) starts again.
-    func run(messageID: String, audioData: Data) {
+    ///
+    /// `languageHint` is the ISO 639-1 code a Qwen3-ASR test model is told, or nil to let it detect
+    /// the language. The caller works it out (`TestLanguageHint.forRun`, from the pin, the chat's
+    /// usual language and the phone's languages), so this coordinator never sees a language
+    /// history. A Whisper test model ignores it and gets the global pin only, as before: forcing a
+    /// language on Whisper would compare something other than its normal detection.
+    func run(messageID: String, audioData: Data, languageHint: String?) {
         guard let model = chosen, runs[messageID] == nil else { return }
         let token = UUID()
         states[messageID] = warmModel == model ? .transcribing : .loadingModel
         let task = track(token) { [weak self] in
-            await self?.execute(messageID: messageID, token: token, model: model, audio: audioData)
+            await self?.execute(messageID: messageID, token: token, model: model, audio: audioData, languageHint: languageHint)
         }
         runs[messageID] = Run(token: token, task: task)
     }
@@ -236,7 +259,13 @@ final class TestTranscription {
     // Agent: CALLS qwenInstalled/whisperInstalled, decode, session.prepare, session.transcribe;
     // WRITES states via write(); after an error from prepare or transcribe (never from decode)
     // CALLS unloadInBackground after the slot block.
-    private func execute(messageID: String, token: UUID, model: TranscriptionModelID, audio: Data) async {
+    private func execute(
+        messageID: String,
+        token: UUID,
+        model: TranscriptionModelID,
+        audio: Data,
+        languageHint: String?
+    ) async {
         defer { finish(messageID: messageID, token: token) }
         await registerEvictor()
         let installed: Bool
@@ -278,7 +307,11 @@ final class TestTranscription {
             // An eviction between `prepare` and here makes `transcribe` reload the model.
             noteMayLoad()
             let span = DecodeSpan()
-            let language = pinnedLanguage()
+            // Qwen: the caller's hint. Whisper: the pin only, as the normal path would force it.
+            let language = switch model.family {
+            case .qwen3: languageHint
+            case .whisper: pinnedLanguage()
+            }
             let output = try await DecodeSpan.$current.withValue(span) {
                 try await session.transcribe(
                     samples: pcm.samples,
