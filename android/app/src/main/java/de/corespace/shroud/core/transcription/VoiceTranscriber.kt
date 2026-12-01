@@ -62,16 +62,17 @@ class VoiceTranscriber(
         withContext(compute) { nativeLoaded() }.also { available.value = it }
 
     /**
-     * One download shared by every caller. False when the library or the download failed.
-     * Only the call that opened the install session paints it: a joiner waits on the same
-     * [TranscriptionSession.prepare] and must not set [install] back to transcribing after the
-     * owner has already finished.
+     * One download shared by every caller ([TranscriptionSession.download]); never loads the model,
+     * so the record-start prefetch cannot run a load beside the recording. False when the library or
+     * the download failed. Only the call that opened the install session paints it: a joiner waits
+     * on the same download and must not set [install] back to transcribing after the owner has
+     * already finished.
      */
     override suspend fun prepareModel(): Boolean {
         if (!libraryLoads()) return false
         val opened = installs.openSessionIfIdle()
         return try {
-            session.prepare { fraction ->
+            session.download { fraction ->
                 if (opened) installs.downloading(MODEL_NAME, fraction, fraction > 0.0)
             }
             if (opened) installs.transcribing()
@@ -94,6 +95,9 @@ class VoiceTranscriber(
      *
      * The request takes its chat-lock ticket ([TranscriptionSession.admission]) as it starts, so a
      * lock while the audio is decoded or the note waits its turn refuses it even after the unlock.
+     * With [userAsked] it first lets the engine retry a load that ended the app
+     * ([TranscriptionSession.retryFailedLoad]); without it such an engine refuses with
+     * [TranscriptionEngineError.COULD_NOT_LOAD].
      */
     override suspend fun transcribe(
         audio: ByteArray,
@@ -101,12 +105,14 @@ class VoiceTranscriber(
         hints: List<String>,
         conversationId: UUID?,
         tracking: UUID?,
+        userAsked: Boolean,
     ): String {
         val ticket = session.admission()
         if (!libraryLoads()) throw TranscribeException(TranscriptionEngineError.UNAVAILABLE)
         installs.begin(tracking)
         try {
             try {
+                if (userAsked) session.retryFailedLoad()
                 session.prepare(ticket = ticket) { fraction -> installs.downloading(MODEL_NAME, fraction, fraction > 0.0) }
             } catch (cancelled: CancellationException) {
                 throw cancelled

@@ -225,5 +225,11 @@ sealed class TranscriptionEngineError(message: String) : Exception(message) {
         const val MODEL_UNAVAILABLE = "Couldn't download the transcription model. Check your connection and try again."
         const val FAILED = "This voice message couldn't be transcribed."
         const val NO_SPACE = "Not enough free space for the speech model. It needs about 1 GB."
+
+        /**
+         * The app's model is installed but cannot be loaded here: too little memory, sherpa-onnx
+         * refused the files, or an earlier load ended the app. Carried by [Failed].
+         */
+        const val COULD_NOT_LOAD = "The speech model could not be loaded on this phone."
     }
 }

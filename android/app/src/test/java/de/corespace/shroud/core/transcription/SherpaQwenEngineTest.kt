@@ -180,8 +180,8 @@ class SherpaQwenEngineTest {
     @Test
     fun theAppAndTheTestPathHaveTheirOwnIdsAndOnlyTheAppDownloads() = runTest {
         val files = FakeFiles()
-        val app = SherpaQwenEngine.forApp(files)
-        val test = SherpaQwenEngine.forTestPath(files)
+        val app = SherpaQwenEngine.forApp(files, loadInFlight = null) { null }
+        val test = SherpaQwenEngine.forTestPath(files, loadInFlight = null) { null }
         assertEquals("sherpa-qwen3", app.id)
         assertEquals("sherpa-qwen3-test", test.id)
         // The timing wrapper of the test path reports the wrapped engine's id, so its ready marker is its own.

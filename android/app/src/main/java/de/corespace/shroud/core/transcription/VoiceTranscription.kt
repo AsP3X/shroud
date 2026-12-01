@@ -44,16 +44,30 @@ interface VoiceTranscription {
     val isAvailable: StateFlow<Boolean>
     val install: StateFlow<TranscriptionInstallState>
 
-    /** Downloads and verifies the chosen model if needed; false when it could not. */
+    /**
+     * Downloads and verifies the chosen model if needed, without loading it into memory; false when
+     * it could not. The model is loaded only by [transcribe].
+     */
     suspend fun prepareModel(): Boolean
+
+    /** True once the chosen model's files are installed, whether or not it was ever loaded. */
     suspend fun modelIsInstalled(): Boolean
 
     /**
      * Transcribes [audio] ([mime], e.g. `audio/mp4`). [hints] are names and words of the chat that
      * bias the decoder; [conversationId] keys the per-chat language statistics; [tracking] is the
-     * voice note shown in [install] meanwhile. Throws [TranscribeException].
+     * voice note shown in [install] meanwhile. [userAsked] is true only for a run the user asked for
+     * by hand (a tap on Transcribe): such a run may retry loading a model whose earlier load ended
+     * the app; an automatic run never does. Throws [TranscribeException].
      */
-    suspend fun transcribe(audio: ByteArray, mime: String, hints: List<String> = emptyList(), conversationId: UUID? = null, tracking: UUID? = null): String
+    suspend fun transcribe(
+        audio: ByteArray,
+        mime: String,
+        hints: List<String> = emptyList(),
+        conversationId: UUID? = null,
+        tracking: UUID? = null,
+        userAsked: Boolean = false,
+    ): String
     fun availableLocales(): List<Locale>
 
     /** Settings › Transcription's language; null = detect. */
@@ -77,7 +91,7 @@ interface VoiceTranscription {
         override val install: StateFlow<TranscriptionInstallState> = MutableStateFlow(TranscriptionInstallState.Idle)
         override suspend fun prepareModel(): Boolean = false
         override suspend fun modelIsInstalled(): Boolean = false
-        override suspend fun transcribe(audio: ByteArray, mime: String, hints: List<String>, conversationId: UUID?, tracking: UUID?): String =
+        override suspend fun transcribe(audio: ByteArray, mime: String, hints: List<String>, conversationId: UUID?, tracking: UUID?, userAsked: Boolean): String =
             throw TranscribeException("Transcription isn’t available on this phone.")
         override fun availableLocales(): List<Locale> = emptyList()
         override var languageOverride: Locale?

@@ -259,6 +259,8 @@ class TestTranscription(
                 if (warmModel != model) write(messageId, me, TestTranscriptState.LoadingModel)
                 releases
             }
+            // A run from the menu is the user asking: a load that once ended the app is tried again.
+            live.retryFailedLoad()
             live.prepare(model)
             synchronized(lock) { if (releases == releasesAtStart) warmModel = model }
             write(messageId, me, TestTranscriptState.Transcribing)

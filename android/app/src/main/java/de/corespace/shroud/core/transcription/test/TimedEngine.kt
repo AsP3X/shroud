@@ -11,7 +11,7 @@ import kotlin.coroutines.coroutineContext
 /**
  * Debug-only: a test engine wrapped so the panel's decode time is the engine's own work. It times
  * only the wrapped engine's [transcribe] and hands the figure to the caller's [DecodeSpan]; it
- * forwards [id], [prepare] and [release] untouched, so ready markers and model loads are the
+ * forwards [id], [prepare], [download], [retryFailedLoad] and [release] untouched, so ready markers and model loads are the
  * wrapped engine's. It holds no audio and no text.
  *
  * Waiting for the model slot and for the session's one-at-a-time queue happens outside this span,
@@ -32,6 +32,11 @@ class TimedEngine(
 
     override suspend fun prepare(model: TranscriptionModelId, progress: ((Double) -> Unit)?) =
         engine.prepare(model, progress)
+
+    override suspend fun download(model: TranscriptionModelId, progress: ((Double) -> Unit)?) =
+        engine.download(model, progress)
+
+    override suspend fun retryFailedLoad() = engine.retryFailedLoad()
 
     /** Forwards to the wrapped engine and records the nanoseconds it took in the caller's [DecodeSpan], if any. */
     override suspend fun transcribe(pcm16k: FloatArray, request: TranscriptionRequest): TranscriptionOutput {

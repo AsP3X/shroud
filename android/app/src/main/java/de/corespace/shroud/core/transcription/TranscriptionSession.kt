@@ -67,6 +67,9 @@ class TranscriptionSession(
     private var generation = 0
     private var preparing: InFlight? = null
 
+    /** The [download] in flight, so concurrent callers share one download. Guarded by [gate]. */
+    private var downloading: InFlight? = null
+
     private class InFlight(
         val model: TranscriptionModelId,
         val generation: Int,
@@ -88,8 +91,9 @@ class TranscriptionSession(
     }
 
     /**
-     * True when this process has loaded the selected model, or a previous launch finished
-     * downloading it (`isPrepared`, `:51-53`).
+     * True when this process has loaded the selected model, or a [download] or [prepare] (this
+     * launch or an earlier one) finished putting its files on disk (`isPrepared`, `:51-53`). The
+     * ready marker means "downloaded", never "loaded": a download-only [download] writes it too.
      */
     val isPrepared: Boolean
         get() = loaded != null || prefs.getString(readyKey(engine.id), null) == selectedModel.raw
@@ -193,6 +197,57 @@ class TranscriptionSession(
             flight.deferred.completeExceptionally(t)
             throw t
         }
+    }
+
+    /**
+     * Downloads the [selectedModel]'s files if they are missing, without loading the model
+     * ([TranscriptionEngine.download]), and records the ready marker, so [isPrepared] is true with
+     * nothing in memory. Concurrent callers share one download; a failure leaves it clear for the
+     * next call. A [ticket] the chat lock invalidated is refused first. Runs outside the slot: it
+     * loads nothing, so it cannot put two models in memory.
+     */
+    suspend fun download(ticket: Long = admission(), progress: ((Double) -> Unit)? = null) {
+        admit(ticket)
+        val target = selectedModel
+        val flight: InFlight
+        val mine: TranscriptionEngine?
+        gate.withLock {
+            val existing = downloading
+            if (existing != null && existing.model == target) {
+                flight = existing
+                mine = null
+            } else {
+                val created = InFlight(target, generation, CompletableDeferred())
+                downloading = created
+                flight = created
+                mine = engine
+            }
+        }
+        if (mine == null) {
+            flight.deferred.await()
+            return
+        }
+        try {
+            mine.download(target, progress)
+            gate.withLock {
+                if (downloading === flight) downloading = null
+                if (engine.id == mine.id && !seal.isSealed) prefs.edit(commit = true) { putString(readyKey(mine.id), target.raw) }
+            }
+            flight.deferred.complete(Unit)
+        } catch (t: Throwable) {
+            gate.withLock { if (downloading === flight) downloading = null }
+            flight.deferred.completeExceptionally(t)
+            throw t
+        }
+    }
+
+    /**
+     * The user asked for the coming run (a tap on Transcribe, a test run from the menu): forwards to
+     * [TranscriptionEngine.retryFailedLoad], so an engine that refused to load after a load ended the
+     * process tries once more. Automatic runs and [download] never call it.
+     */
+    suspend fun retryFailedLoad() {
+        gate.withLock { engine }.retryFailedLoad()
     }
 
     /**

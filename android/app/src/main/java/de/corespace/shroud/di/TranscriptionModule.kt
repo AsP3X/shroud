@@ -1,6 +1,7 @@
 package de.corespace.shroud.di
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.storage.StorageManager
@@ -11,8 +12,10 @@ import de.corespace.shroud.ShroudApplication
 import de.corespace.shroud.core.keys.SealedLocalState
 import de.corespace.shroud.core.storage.PrefsFiles
 import de.corespace.shroud.core.transcription.PinnedFileDownloader
+import de.corespace.shroud.core.transcription.MemoryReading
 import de.corespace.shroud.core.transcription.ModelReleaseHooks
 import de.corespace.shroud.core.transcription.ProcessMemory
+import de.corespace.shroud.core.transcription.QwenLoadInFlight
 import de.corespace.shroud.core.transcription.QwenModelStore
 import de.corespace.shroud.core.transcription.TranscriptionBenchmark
 import de.corespace.shroud.core.transcription.TranscriptionLanguage
@@ -125,9 +128,17 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
 
     /**
      * The app's Qwen3-ASR engine (id `sherpa-qwen3`): downloads the 0.6B on first use. Its lock and
-     * trim hooks are installed with [session], which shares its [SherpaQwenEngine.lockState].
+     * trim hooks are installed with [session], which shares its [SherpaQwenEngine.lockState]. It
+     * loads only with enough free memory ([availableMemory]) and remembers a load that ended the
+     * process under [QwenLoadInFlight.APP_KEY] in [voicePrefs].
      */
-    private val qwenEngine: SherpaQwenEngine by lazy { SherpaQwenEngine.forApp(qwenModels) }
+    private val qwenEngine: SherpaQwenEngine by lazy {
+        SherpaQwenEngine.forApp(
+            qwenModels,
+            QwenLoadInFlight(voicePrefs, container.storageSeal, QwenLoadInFlight.APP_KEY),
+            ::availableMemory,
+        )
+    }
 
     /**
      * Keeps the app's model and the debug-only test model from being loaded together. Null in
@@ -194,7 +205,13 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
                 )
             },
             // Stops on the chat lock as the app's engine does; the coordinator frees it and clears its results.
-            qwenEngine = { SherpaQwenEngine.forTestPath(qwenModels).also { ModelReleaseHooks.forTestEngine(state, it) } },
+            qwenEngine = {
+                SherpaQwenEngine.forTestPath(
+                    qwenModels,
+                    QwenLoadInFlight(voicePrefs, container.storageSeal, QwenLoadInFlight.TEST_KEY),
+                    ::availableMemory,
+                ).also { ModelReleaseHooks.forTestEngine(state, it) }
+            },
             whisperTestEngine = { WhisperCppEngine(models = whisperModels, state = state, id = TEST_WHISPER_ENGINE_ID) },
             qwenInstalled = qwenModels::isInstalled,
             whisperInstalled = { id -> whisperModels.isInstalled(WhisperModelFile.forTestModel(id)) },
@@ -241,6 +258,24 @@ class TranscriptionModule(container: AppContainer) : AppModule(container) {
 
     /** The P7 benchmark (speed and memory of each model on this device), for the instrumented test and diagnostics. */
     val benchmark: TranscriptionBenchmark by lazy { TranscriptionBenchmark(container.appContext, whisperModels) }
+
+    /**
+     * The system's free-memory figures (`ActivityManager.getMemoryInfo`), read by the Qwen engines on
+     * their own thread right before a load. Null when the system service cannot be asked: an unknown
+     * reading, which allows the load.
+     */
+    private fun availableMemory(): MemoryReading? = try {
+        val manager = container.appContext.getSystemService(ActivityManager::class.java)
+        if (manager == null) {
+            null
+        } else {
+            val info = ActivityManager.MemoryInfo()
+            manager.getMemoryInfo(info)
+            MemoryReading(availableBytes = info.availMem, thresholdBytes = info.threshold, lowMemory = info.lowMemory)
+        }
+    } catch (_: RuntimeException) {
+        null
+    }
 
     /** Free space for a model download, counting cache files the system would clear for it. */
     @SuppressLint("UsableSpace") // the fallback only, when the volume has no StorageManager UUID

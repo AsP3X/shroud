@@ -42,6 +42,9 @@ class TestTranscriptionTest {
         var releases = 0
         var prepares = 0
 
+        /** [prepares] at each [retryFailedLoad], so a test can see the retry came before the load. */
+        val retriesBeforePrepare = mutableListOf<Int>()
+
         /** Thrown by [prepare] after it is counted, as a model that is installed but will not load. */
         var prepareFailure: Throwable? = null
 
@@ -77,6 +80,10 @@ class TestTranscriptionTest {
             failure?.let { throw it }
             clock.now += transcribeNanos
             return TranscriptionOutput(text, if (echoRequestLanguage) request.language else language, 0.0, null)
+        }
+
+        override suspend fun retryFailedLoad() {
+            retriesBeforePrepare += prepares
         }
 
         override suspend fun release() {
@@ -484,6 +491,20 @@ class TestTranscriptionTest {
         rig.test.run("m2", ByteArray(10), null)
         assertEquals(TestTranscriptState.LoadingModel, rig.test.states.value["m2"])
         runCurrent()
+    }
+
+    /** A run from the menu is the user asking again: the test engine may retry a load that once ended the process. */
+    @Test
+    fun eachRunFromTheMenuCountsAsTheUsersRetryBeforeItLoads() = runTest {
+        val rig = Rig(this)
+        rig.test.select(TranscriptionModelId.Qwen3_1_7B)
+        rig.test.run("a", ByteArray(10), null)
+        runCurrent()
+        rig.test.run("b", ByteArray(10), null)
+        runCurrent()
+        // The first retry comes before the only load; the second run finds the model loaded.
+        assertEquals(listOf(0, 1), rig.qwen.retriesBeforePrepare)
+        assertEquals(1, rig.qwen.prepares)
     }
 
     @Test

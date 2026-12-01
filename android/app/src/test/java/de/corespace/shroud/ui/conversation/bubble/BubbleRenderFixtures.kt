@@ -300,7 +300,7 @@ internal class RenderTranscription(override val install: MutableStateFlow<Transc
     override val isAvailable = MutableStateFlow(true)
     override suspend fun prepareModel(): Boolean = true
     override suspend fun modelIsInstalled(): Boolean = true
-    override suspend fun transcribe(audio: ByteArray, mime: String, hints: List<String>, conversationId: UUID?, tracking: UUID?): String = ""
+    override suspend fun transcribe(audio: ByteArray, mime: String, hints: List<String>, conversationId: UUID?, tracking: UUID?, userAsked: Boolean): String = ""
     override fun availableLocales(): List<Locale> = listOf(Locale.ENGLISH)
     override var languageOverride: Locale? = null
     override fun handOff(from: UUID, to: UUID) = Unit

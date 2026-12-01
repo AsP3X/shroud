@@ -47,7 +47,7 @@ class TranscriptionScreenTest {
 
         override suspend fun modelIsInstalled(): Boolean = false
 
-        override suspend fun transcribe(audio: ByteArray, mime: String, hints: List<String>, conversationId: UUID?, tracking: UUID?): String = ""
+        override suspend fun transcribe(audio: ByteArray, mime: String, hints: List<String>, conversationId: UUID?, tracking: UUID?, userAsked: Boolean): String = ""
 
         // `whisperLocales`: the device's languages first, then Whisper's list.
         override fun availableLocales(): List<Locale> = listOf("de", "en", "fr", "ar", "zh", "nb").map(Locale::forLanguageTag)

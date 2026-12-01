@@ -98,7 +98,8 @@ interface BubbleServices {
      * it (blank: no speech). Runs in the process scope, so a bubble scrolled away mid-way does not
      * cancel the share. Throws [de.corespace.shroud.core.transcription.TranscribeException] with a
      * user-facing message, or [TranscriptAudioMissing] when the audio is not on this phone (iOS returns
-     * nil without a word then, and the bubble folds back).
+     * nil without a word then, and the bubble folds back). Called only for the user's tap, so the run
+     * counts as the user asking (`userAsked`): a model whose earlier load ended the app is tried again.
      */
     suspend fun transcribe(message: ChatMessage, peerName: String): String
 
@@ -195,6 +196,8 @@ private class ContainerBubbleServices(private val container: AppContainer) : Bub
                 hints = transcriptionHints(peerName),
                 conversationId = message.peerUserId,
                 tracking = message.id,
+                // Only a tap on Transcribe reaches here: the user's retry of a load that ended the app.
+                userAsked = true,
             ).trim()
             if (text.isNotEmpty()) shareTranscript(text, message.id, message.peerUserId)
             text

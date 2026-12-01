@@ -46,14 +46,26 @@ import java.util.concurrent.Executors
  * ([abortForLock]) within one piece of at most [MAX_SEGMENT_SECONDS] and load nothing until a
  * request made after the unlock ([EngineLockState]).
  *
+ * A native load that needs more memory than the phone has does not fail: Android kills the process
+ * (or ONNX Runtime aborts) with no callback, which would lose a recording in progress. So [prepare]
+ * and [transcribe] load only when [QwenLoadSafety.allowsLoad] passes for [memory]'s reading, and
+ * with [loadInFlight] they remember a load that ended the process and do not load again until the
+ * user asks ([retryFailedLoad]); both refusals end as [loadFailure]. [download] fetches the files
+ * without loading anything: the app's record-start prefetch uses it, so a recording never runs
+ * beside a load the user did not ask for.
+ *
  * @param id the engine id, also the suffix of its ready marker `transcription.<id>.ready`.
  * @param downloadsMissingModel whether [prepare] fetches a missing model (the app's instance) or
  *   answers [TranscriptionEngineError.ModelUnavailable] (the test instance).
- * @param loadFailure the sentence shown when the files are there but sherpa-onnx cannot build the
- *   model from them: the app's generic failure, or the test panel's [TestTranscription.COULD_NOT_LOAD].
+ * @param loadFailure the sentence shown when the files are there but the model cannot be loaded
+ *   (sherpa-onnx refuses them, too little memory, or an earlier load ended the process): the app's
+ *   [TranscriptionEngineError.COULD_NOT_LOAD], or the test panel's [TestTranscription.COULD_NOT_LOAD].
  * @param lockState what the chat lock allows ([abortForLock], [allowAfterUnlock]); the app's
  *   session reads the same instance to refuse requests made before a lock.
  * @param loader builds the loaded model; null is sherpa-onnx. Unit tests pass a fake [QwenRuntime].
+ * @param loadInFlight this instance's "a load is running" flag ([QwenLoadInFlight.APP_KEY] or
+ *   [QwenLoadInFlight.TEST_KEY]), or null to keep none (device tests). One instance per key per process.
+ * @param memory the system's free-memory reading, asked on the engine's thread right before each load.
  */
 class SherpaQwenEngine internal constructor(
     private val store: QwenModelFiles,
@@ -63,6 +75,8 @@ class SherpaQwenEngine internal constructor(
     private val loadFailure: String = TestTranscription.COULD_NOT_LOAD,
     val lockState: EngineLockState = EngineLockState(),
     private val loader: ((TranscriptionModelId) -> QwenRuntime)? = null,
+    private val loadInFlight: QwenLoadInFlight? = null,
+    private val memory: AvailableMemory = AvailableMemory { null },
 ) : TranscriptionEngine {
 
     /** An engine on its own `shroud-qwen` thread that never downloads (the device tests' engine). */
@@ -73,6 +87,14 @@ class SherpaQwenEngine internal constructor(
 
     /** The model the last [prepare] asked for; [transcribe] loads it again after [release]. Same thread. */
     private var prepared: TranscriptionModelId? = null
+
+    /**
+     * Whether a load of an earlier process ended it: [loadInFlight] read at this instance's first
+     * load (so on the engine's thread, never at app start), null until then. Within this process the
+     * flag is only set while this instance's own load runs, so it is not read again; only
+     * [retryFailedLoad] turns this back to false. Same thread.
+     */
+    private var earlierLoadEndedProcess: Boolean? = null
 
     /**
      * Downloads [model] when it is missing and this instance [downloadsMissingModel] (reporting the
@@ -88,7 +110,9 @@ class SherpaQwenEngine internal constructor(
      * without a word, so the bubble and Settings do not flash "100%" on a cold load.
      *
      * While the chats are locked ([abortForLock]) it refuses with [lockedOut] and loads nothing; a
-     * lock that lands during the load frees the model again before this returns.
+     * lock that lands during the load frees the model again before this returns. The load itself is
+     * refused with [loadFailure], building nothing, when the phone reports too little memory or an
+     * earlier load ended the process ([load]).
      */
     override suspend fun prepare(model: TranscriptionModelId, progress: ((Double) -> Unit)?) {
         if (model.family != TranscriptionModelFamily.Qwen3) throw TranscriptionEngineError.ModelUnavailable()
@@ -114,6 +138,31 @@ class SherpaQwenEngine internal constructor(
                 if (!lockState.admits(ticket)) freeLoaded()
             }
         }
+    }
+
+    /**
+     * [prepare]'s download without the load: makes sure [model]'s files and the VAD are on disk
+     * ([ensureInstalled]: downloads them on an instance that [downloadsMissingModel], reporting only a
+     * real download to [progress]), and builds nothing. The same refusals as [prepare]'s download —
+     * a Whisper model, the chat lock, a failed download, no space. The app's record-start prefetch
+     * calls this, so starting a recording never loads the model; the first transcription does.
+     */
+    override suspend fun download(model: TranscriptionModelId, progress: ((Double) -> Unit)?) {
+        if (model.family != TranscriptionModelFamily.Qwen3) throw TranscriptionEngineError.ModelUnavailable()
+        val ticket = lockState.ticket()
+        if (!lockState.admits(ticket)) throw lockedOut()
+        ensureInstalled(model, store, downloadsMissingModel, progress)
+    }
+
+    /**
+     * The user asked for this run (a tap on Transcribe, a test run from the menu): forgets that an
+     * earlier load ended the process, clearing [loadInFlight], so the next load is tried once more.
+     * If that load ends the process too, the flag it set stays and the run after it is refused
+     * again. Runs on the engine's thread.
+     */
+    override suspend fun retryFailedLoad() = withContext(dispatcher) {
+        loadInFlight?.clear()
+        earlierLoadEndedProcess = false
     }
 
     /**
@@ -257,13 +306,34 @@ class SherpaQwenEngine internal constructor(
     }
 
     /**
-     * Runs on [dispatcher]. Checks the files, then builds the model with [loader] (tests) or
-     * sherpa-onnx ([loadNative]).
+     * Runs on [dispatcher]. Checks the files; refuses with [couldNotLoad], building nothing, when an
+     * earlier process ended during a load ([earlierLoadEndedProcess], decided at the first load) or
+     * the phone has too little memory ([QwenLoadSafety.allowsLoad]); then sets [loadInFlight], builds
+     * the model with [loader] (tests) or sherpa-onnx ([loadNative]) and clears the flag when the build
+     * returns or throws. A refusal leaves the flag as it was.
      */
     private fun load(model: TranscriptionModelId): QwenRuntime {
         // Checked again here: the files may have been deleted since prepare.
         if (!store.isInstalled(model)) throw TranscriptionEngineError.ModelUnavailable()
-        return loader?.invoke(model) ?: loadNative(model)
+        val flag = loadInFlight
+        if (flag != null) {
+            val ended = earlierLoadEndedProcess ?: flag.isSet().also { earlierLoadEndedProcess = it }
+            if (ended) throw couldNotLoad()
+        }
+        if (!QwenLoadSafety.allowsLoad(readMemory(), model)) throw couldNotLoad()
+        flag?.mark()
+        try {
+            return loader?.invoke(model) ?: loadNative(model)
+        } finally {
+            flag?.clear()
+        }
+    }
+
+    /** [memory]'s reading; a reader that throws is an unknown reading, which allows the load. */
+    private fun readMemory(): MemoryReading? = try {
+        memory.read()
+    } catch (_: RuntimeException) {
+        null
     }
 
     /** Runs on [dispatcher]. Builds the recogniser, then the VAD; frees the recogniser if the VAD fails. */
@@ -291,8 +361,10 @@ class SherpaQwenEngine internal constructor(
     }
 
     /**
-     * An installed model sherpa-onnx refused to build. Not [TranscriptionEngineError.ModelUnavailable],
-     * whose sentence blames the connection; the bubble or the test panel shows [loadFailure] as it is.
+     * An installed model that could not be loaded: sherpa-onnx refused to build it, the phone has
+     * too little memory, or an earlier load ended the process. Not
+     * [TranscriptionEngineError.ModelUnavailable], whose sentence blames the connection; the bubble
+     * or the test panel shows [loadFailure] as it is.
      */
     private fun couldNotLoad() = TranscriptionEngineError.Failed(loadFailure)
 
@@ -356,14 +428,28 @@ class SherpaQwenEngine internal constructor(
         /** The debug Developer screen's instance, apart from the app's so a test run cannot mark the app's model ready. */
         const val TEST_ENGINE_ID = "sherpa-qwen3-test"
 
-        /** The app's engine: id [ENGINE_ID], downloads a missing model in [prepare]. */
-        fun forApp(store: QwenModelFiles) = SherpaQwenEngine(
-            store, qwenDispatcher(), ENGINE_ID, downloadsMissingModel = true, loadFailure = TranscriptionEngineError.FAILED,
+        /**
+         * The app's engine: id [ENGINE_ID], downloads a missing model in [prepare] and [download]; a
+         * load it cannot make is [TranscriptionEngineError.COULD_NOT_LOAD]. [loadInFlight] is keyed
+         * [QwenLoadInFlight.APP_KEY].
+         */
+        fun forApp(store: QwenModelFiles, loadInFlight: QwenLoadInFlight?, memory: AvailableMemory) = SherpaQwenEngine(
+            store, qwenDispatcher(), ENGINE_ID, downloadsMissingModel = true,
+            loadFailure = TranscriptionEngineError.COULD_NOT_LOAD,
+            loadInFlight = loadInFlight,
+            memory = memory,
         )
 
-        /** The debug test path's engine: id [TEST_ENGINE_ID], never downloads (a missing model is "not downloaded"). */
-        fun forTestPath(store: QwenModelFiles) = SherpaQwenEngine(
-            store, qwenDispatcher(), TEST_ENGINE_ID, downloadsMissingModel = false, loadFailure = TestTranscription.COULD_NOT_LOAD,
+        /**
+         * The debug test path's engine: id [TEST_ENGINE_ID], never downloads (a missing model is "not
+         * downloaded"); a load it cannot make is [TestTranscription.COULD_NOT_LOAD]. [loadInFlight] is
+         * keyed [QwenLoadInFlight.TEST_KEY].
+         */
+        fun forTestPath(store: QwenModelFiles, loadInFlight: QwenLoadInFlight?, memory: AvailableMemory) = SherpaQwenEngine(
+            store, qwenDispatcher(), TEST_ENGINE_ID, downloadsMissingModel = false,
+            loadFailure = TestTranscription.COULD_NOT_LOAD,
+            loadInFlight = loadInFlight,
+            memory = memory,
         )
 
         /**
