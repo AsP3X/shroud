@@ -8,8 +8,8 @@ says how under **Fixed** (the Low items under [Low: fixed](#low-fixed)). The iOS
 were written without Xcode or an Android SDK and have been built and tested since: the iOS app
 builds with no project warnings and its unit tests pass (`19c6a0cd`, `5c988ac6`, 983 tests), and
 the full Android check passes (`728e0d5d`, 4079 tests, 0 failures). M8 was checked on a locked
-iPhone on 2026-12-02; L15 and L17 were checked in the simulator that day and still need an iPhone
-check. The deploy scripts' H5 changes were not run against Docker in this
+iPhone on 2026-12-02; L17 was checked on one over IPv4 and IPv6 that day, not over NAT64, and
+L15 only in the simulator. The deploy scripts' H5 changes were not run against Docker in this
 review. The [November audit](security-audit-2026-11.md) re-checked these fixes.
 
 Severity is what an attacker gains, weighted by what they need first. "Server" in a client finding
@@ -34,7 +34,7 @@ means a malicious or compromised Shroud server, which the E2EE design is meant t
 | M8 | Medium | iOS | A locked phone trusts any identity key the server sends (server) | Fixed |
 | M9 | Medium | Web, iOS, Android | The contact username book is stored unsealed (iOS: also in backups) | Fixed |
 | M10 | Medium | Deploy | The operator console shares an origin and cookie path with the messenger | Fixed (opt-in `ADMIN_HOST`) |
-| L1–L19 | Low | various | See [Low](#low) | Fixed (L15, L17: checked in the simulator, iPhone check owed) |
+| L1–L19 | Low | various | See [Low](#low) | Fixed (L15: iPhone check owed; L17: not checked over NAT64) |
 | — | Deps | Rust, npm | `h2`, `rustls`, `rustls-webpki`, `webpki-roots` advisories; Vite/sharp in the web toolchain | Fixed |
 
 ## High
@@ -675,8 +675,13 @@ run (no Xcode or Android SDK where they were written).
   youtube.com (with pictures) and for `http://example.com`; `https://köln.de`, `https://www.münchen.de`
   and `https://räksmörgås.se` load too, as `URLComponents.encodedHost` hands the host over as
   `xn--…`. A checked address under another site's name is refused by the certificate check, as is
-  `https://müller.de`, whose certificate names another host (curl refuses it as well). Still to
-  check on an iPhone: IPv6 and NAT64, which the test network did not have. A server that
+  `https://müller.de`, whose certificate names another host (curl refuses it as well). `LinkPreviewNetworkTests`
+  (skipped without `TEST_RUNNER_SHROUD_LINK_CHECK=1`) ran on an iPhone 17 Pro Max the same day:
+  GitHub, Wikipedia and köln.de load over Wi-Fi and over mobile data. On mobile data a Wikipedia IPv6
+  address connects and is refused as `example.com`, and a host that only has IPv6 loads. All of that
+  passed in two runs in a row; the first run on mobile data lost contact with the phone while loading
+  köln.de (cause unknown, no crash report). Not checked: NAT64, which neither network had; the
+  address rules for it have unit tests. A server that
   sends a compressed body despite `Accept-Encoding: identity` now gets no preview either.
 - **L18 (Compose, CI):** the API container runs read-only with a tmpfs `/tmp`,
   `no-new-privileges`, and only CHOWN, FOWNER, SETUID and SETGID (for its entrypoint); Compose
