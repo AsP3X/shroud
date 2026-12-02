@@ -58,7 +58,7 @@ admin/
 | R3 | Role `shroud_admin` can `SELECT` only the columns the backend's queries use. A test asserts it cannot read `messages.body`, `devices.sealed_name`, `users.username_hash`, media paths, `push_tokens.apns_token`, `web_push_subscriptions.endpoint`. | this plan |
 | R4 | Every write is an operator-API call, idempotent, and leaves one `admin.audit_log` row. No write without a TOTP re-authentication in the last 5 minutes. | frames "Confirm it's you", "Audit log" |
 | R5 | Operator passwords as argon2id, TOTP secrets encrypted with `ADMIN_SECRET_KEY`, session ids hashed at rest. Nothing else of the operator is stored. | [[no-plaintext-unless-required]] |
-| R6 | No deprecated APIs; worktrees from an up-to-date `dev`; every visible change also lands in `design/admin.pen`; no AI attribution. | `docs/agent-rules/` |
+| R6 | No deprecated APIs; worktrees from an up-to-date `dev`; every visible change also lands in `design/admin.quill`; no AI attribution. | `docs/agent-rules/` |
 | R7 | The repository is public: no secret in code, fixtures or docs. | [[repo-is-public]] |
 | R8 | Counts over large tables come from `pg_class.reltuples` or a cache refreshed at most once a minute, never `COUNT(*)` per page view. | this plan |
 | R9 | The contract (§3) is frozen. A change is a new numbered line in §3.9 with the date, the field, and which agent asked; the other agent reads §3.9 before its next task. Fixtures change in the same commit as the contract. | `docs/android-handover.md` §2 |
@@ -585,10 +585,10 @@ happens when G1.4 is done; the second when G2.3 is done.
 ## 10. Resume prompt for Claude
 
 > You are building the frontend of the Shroud server admin console in `admin/ui`. Read
-> `docs/admin-plan.md` §2, §3, §5, §6, §7, then open `design/admin.pen` in Pen and read each frame
-> through the Pencil tools as you build its route. Build against `admin/api/fixtures` through
+> `docs/admin-plan.md` §2, §3, §5, §6, §7, then open `design/admin.pen` in Quill and read each frame
+> through the Quill tools as you build its route. Build against `admin/api/fixtures` through
 > `dev-server.ts`; never special-case a backend difference in the UI, file it in §3.9. Every visible
-> change also lands in `design/admin.pen`, and the owner saves it. Start with C0.1–C0.3, then C1.
+> change also lands in `design/admin.quill`, saved with Quill. Start with C0.1–C0.3, then C1.
 > No dependency on `web/`.
 
 ## 11. Open questions for the owner

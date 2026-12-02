@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Bottom composer — maps to `Composer` in `Conversation` (`iOS-App.pen`).
+/// Bottom composer — maps to `Composer` in `Conversation` (`iOS-App.quill`).
 ///
 /// Three states:
 /// - **Idle**: attach + field + mic (or send, once there is a draft).

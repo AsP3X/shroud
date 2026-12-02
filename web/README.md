@@ -1,6 +1,6 @@
 # Shroud web client
 
-Vite + React SPA. Tokens and layout follow `design/webclient.pen`.
+Vite + React SPA. Tokens and layout follow `design/webclient.quill`.
 
 ```bash
 npm install

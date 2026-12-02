@@ -14,8 +14,8 @@ only the request type ("no UI in v1, P18" — this plan replaced P18). Each clie
 `ios/shroud/Features/Main/DeleteAccount.swift`, `web/src/components/settings/DeleteAccountView.tsx`,
 `android/app/src/main/java/de/corespace/shroud/ui/settings/privacy/DeleteAccountScreen.kt`.
 **Split:** Grok writes every line of code: the one server change, iOS, web, Android, and their tests
-and docs. Claude does the design: every frame in `design/iOS-App.pen`, `design/iPad-App.pen`,
-`design/webclient.pen` and `design/Android-App.pen`, and checks the built screens against them at
+and docs. Claude does the design: every frame in `design/iOS-App.quill`, `design/iPad-App.quill`,
+`design/webclient.quill` and `design/Android-App.quill`, and checks the built screens against them at
 the end. Both work to the frozen contract and copy in §3; neither changes them without an entry in
 §3.4 that the other reads before its next task.
 
@@ -38,8 +38,8 @@ the end. Both work to the frozen contract and copy in §3; neither changes them 
 
 | # | Rule |
 | - | ---- |
-| R1 | `docs/agent-rules/*.md` apply: worktree from an up-to-date `dev`, no deprecated APIs, no AI attribution, every visible change also in the `.pen` files. |
-| R2 | Grok never opens or edits a `.pen` file. Claude never edits code, tests or docs outside this plan. |
+| R1 | `docs/agent-rules/*.md` apply: worktree from an up-to-date `dev`, no deprecated APIs, no AI attribution, every visible change also in the design files. |
+| R2 | Grok never opens or edits a design file. Claude never edits code, tests or docs outside this plan. |
 | R3 | The copy in §3.3 is the only copy. Code and frames use it word for word; a change goes through §3.4 first. |
 | R4 | Older app builds must keep wiping a deleted account's devices. That is why §3.1 keeps the code `DEVICE_REMOVED` and adds a `reason`, rather than introducing a new code (old builds would treat an unknown 401 as a plain sign-out streak and keep the data). |
 | R5 | The repository is public: no secret, real username or real password in code, tests, fixtures or frames. |
@@ -183,19 +183,19 @@ Work in a worktree from an up-to-date `dev`. One commit per task, plain message,
 
 ## 5. Claude backlog (design)
 
-Open each file in Pen first; edit only through the Pencil tools; reuse each file's components and
-variables. The owner saves with ⌘S; before a `.pen` commit, audit that its diff holds only this work.
+Open each file in Quill first; edit only through the Quill tools; reuse each file's components and
+variables. Save with Quill's save tool; check for unsaved edits of other work before the first one.
 
 | # | File | Frames |
 | - | ---- | ------ |
-| C1 | `design/iOS-App.pen` | Privacy and Security with the new last group (C1, C2). New: "Delete Account" (empty, button disabled), "· Filled", "· Deleting", "· Wrong password", "· Too many tries", "· Couldn't reach". Wipe screen "· Account deleted" (running) next to the existing removed-device frame. |
-| C2 | `design/iPad-App.pen` | The same, in the iPad layout, if the file has Privacy and Security; otherwise note that it has none. |
-| C3 | `design/webclient.pen` | The same set for the web settings pane and `DeviceWipeDialog`. |
-| C4 | `design/Android-App.pen` | The same set for the Android screens and wipe overlay. |
+| C1 | `design/iOS-App.quill` | Privacy and Security with the new last group (C1, C2). New: "Delete Account" (empty, button disabled), "· Filled", "· Deleting", "· Wrong password", "· Too many tries", "· Couldn't reach". Wipe screen "· Account deleted" (running) next to the existing removed-device frame. |
+| C2 | `design/iPad-App.quill` | The same, in the iPad layout, if the file has Privacy and Security; otherwise note that it has none. |
+| C3 | `design/webclient.quill` | The same set for the web settings pane and `DeviceWipeDialog`. |
+| C4 | `design/Android-App.quill` | The same set for the Android screens and wipe overlay. |
 | C5 | — | After G2–G4: compare Grok's screenshots and the running apps against the frames (copy, spacing, colours, states); file differences as §3.4 entries or as fixes for Grok. |
 
 Claude exports every new or changed frame as a PNG to `docs/account-deletion/<platform>-<frame>.png`
-and commits them with the `.pen` change, so Grok can build from them without opening Pen.
+and commits them with the design change, so Grok can build from them without opening Quill.
 
 C1–C4 run in parallel with G1. Grok's UI tasks (G2–G4) start from the frames once C1–C4 are done,
 and from §3.3 alone if they aren't yet.
@@ -274,7 +274,7 @@ F1 is right as committed. Why the test's shot lacks them was not traced; it took
   is deleted: this pass only adds the reason and the UI.
 - `DEVICE_REMOVED` as a code (R4). No new error code.
 - The admin console (`admin/`): it already deletes accounts and needs nothing here.
-- `.pen` files for Grok, code for Claude.
+- Design files for Grok, code for Claude.
 
 ## 8. Handover prompt for Grok
 
@@ -282,7 +282,7 @@ F1 is right as committed. Why the test's shot lacks them was not traced; it took
 > `docs/agent-rules/*.md`, `docs/server-plan.md` § `DELETE /auth/account`, and the files §4 names.
 > You write all code: G1 (server), G2 (iOS), G3 (web), G4 (Android), G5 (end to end), in that
 > order; G2–G4 may run in parallel after G1. Use the copy in §3.3 word for word and match Claude's
-> frames, exported as PNGs in `docs/account-deletion/` (never open or edit a `.pen` file). Keep `DEVICE_REMOVED` as the code; add
+> frames, exported as PNGs in `docs/account-deletion/` (never open or edit a design file). Keep `DEVICE_REMOVED` as the code; add
 > only `reason`. A wrong password must never count toward a session's 401 streak. Work in a
 > worktree based on an up-to-date `dev`; one commit per task, plain message, no AI attribution. If
 > the contract or copy doesn't fit, add a line to §3.4 and stop for that item. Report done tasks by
@@ -291,7 +291,7 @@ F1 is right as committed. Why the test's shot lacks them was not traced; it took
 ## 9. Resume prompt for Claude
 
 > You do the design for Delete Account. Read `docs/account-deletion-plan.md` §1, §3, §5, §6. Open
-> each `.pen` file in Pen and build C1–C4 with the file's own components, using §3.3 word for word.
-> Export each new or changed frame to `docs/account-deletion/`. Ask the owner to save with ⌘S,
-> audit each `.pen` diff against HEAD, then commit it with the PNGs. When Grok
+> each design file in Quill and build C1–C4 with the file's own components, using §3.3 word for word.
+> Export each new or changed frame to `docs/account-deletion/`. Save each with Quill's
+> save tool, then commit it with the PNGs. When Grok
 > reports G5, do C5.

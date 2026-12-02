@@ -3,7 +3,7 @@ import { encode } from "uqr";
 import { BrandMark } from "../BrandMark";
 
 /* Geometry in viewBox units, taken 1:1 from the "QR Code" component in
-   design/webclient.pen. Every styling choice here was checked with a decoder
+   design/webclient.quill. Every styling choice here was checked with a decoder
    across 15 render scales — see the notes before changing any of them. */
 const M = 6; // one module
 const QUIET = 28; // ≈4.7 modules of white — scanners need ≥4

@@ -186,7 +186,7 @@ internal class ComposerTestHost(dark: Boolean = false, content: @Composable () -
 
     /**
      * Draws the window into a PNG under `android/app/build/outputs/c11-screens/` (not committed),
-     * for the design pass to lay next to the `.pen` frames. Software rendering: glass shows its
+     * for the design pass to lay next to the `.quill` frames. Software rendering: glass shows its
      * translucent fill without the backdrop blur.
      */
     fun render(name: String): Bitmap {

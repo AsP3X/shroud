@@ -11,6 +11,7 @@ ios
 design
 docs
 **/*.pen
+**/*.quill
 web
 *.md
 .env

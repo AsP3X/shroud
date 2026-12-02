@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Welcome screen — maps to `Welcome` in `iOS-App.pen`.
+/// Welcome screen — maps to `Welcome` in `iOS-App.quill`.
 struct WelcomeView: View {
     @Bindable var router: AppRouter
 

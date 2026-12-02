@@ -5,12 +5,12 @@ import UIKit
 enum ServerSettingsContext: Equatable {
     /// Welcome gear — not signed in yet.
     case onboarding
-    /// Signed in: the lock screen gear (`iOS-App.pen` Server Settings). Warns, and an endpoint
+    /// Signed in: the lock screen gear (`iOS-App.quill` Server Settings). Warns, and an endpoint
     /// change is a full Log Out (`onSignOut`). Settings → Server has its own `ServerSettingsView`.
     case accountSettings
 }
 
-/// Modal server configuration — maps to `Server Settings` in `iOS-App.pen`.
+/// Modal server configuration — maps to `Server Settings` in `iOS-App.quill`.
 /// Official (no extra fields) vs Self-hosted (host / port / path).
 ///
 /// Human: Animates field reveal when switching modes; persists non-secret endpoint settings.
@@ -325,7 +325,7 @@ struct ServerSettingsSheet: View {
         .animation(spring, value: draft.mode)
     }
 
-    /// Copy from `Server Settings` in `iOS-App.pen`.
+    /// Copy from `Server Settings` in `iOS-App.quill`.
     private var infoCopy: String {
         switch draft.mode {
         case .official:
@@ -452,7 +452,7 @@ struct ServerSettingsSheet: View {
 // MARK: - Presentation (matches pen sheet: large card, radius 22, drag indicator)
 
 extension View {
-    /// Presents `Server Settings` as designed in `iOS-App.pen`.
+    /// Presents `Server Settings` as designed in `iOS-App.quill`.
     ///
     /// Human: Opens on the saved configuration (not the build default animating over to it),
     /// and only as a large card: at the medium detent Save and Cancel started below the fold.

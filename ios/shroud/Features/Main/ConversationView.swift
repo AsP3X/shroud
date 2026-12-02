@@ -2,7 +2,7 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-/// 1:1 chat thread — maps to `Conversation` (+ variants) in `design/iOS-App.pen`.
+/// 1:1 chat thread — maps to `Conversation` (+ variants) in `design/iOS-App.quill`.
 ///
 /// Layout notes:
 /// - Top chrome and composer are `safeAreaInset`s whose **backgrounds** extend under

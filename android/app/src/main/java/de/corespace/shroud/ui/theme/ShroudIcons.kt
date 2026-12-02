@@ -12,7 +12,7 @@ import androidx.compose.ui.unit.dp
 // hand; add icons to the script's list and run it (00-plan §1.7.12, W1-UI-THEME).
 
 /**
- * The icons `design/Android-App.pen` uses, as the design names them: Lucide (24-unit, 2-unit round
+ * The icons `design/Android-App.quill` uses, as the design names them: Lucide (24-unit, 2-unit round
  * stroke; ISC) and Phosphor (256-unit fills; MIT), the union the area specs ask for (00-plan
  * §1.7.12: shell-chats §15.2, conversation-thread §23.4, conversation-compose-media §2.5, calls
  * §13.3, contacts §7.2, settings-lock §2/§11, notifications, design-inventory §2). Generated from

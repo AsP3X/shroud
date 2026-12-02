@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Full-screen Server settings — maps to `Settings — Server` in `iOS-App.pen`.
+/// Full-screen Server settings — maps to `Settings — Server` in `iOS-App.quill`.
 /// Pushed from Settings (not a sheet). Back returns to Settings; Save may sign out if endpoint changes.
 ///
 /// Human: Official vs self-hosted endpoint while logged in.

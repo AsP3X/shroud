@@ -55,7 +55,7 @@ import java.io.File
 
 /**
  * Renders every lock-screen, wipe-overlay and onboarding state of W3-LOCK-ONBOARD to a PNG under
- * `build/outputs/c4-screens/` (not committed), for the design pass (C16) to set beside the `.pen`
+ * `build/outputs/c4-screens/` (not committed), for the design pass (C16) to set beside the `.quill`
  * frames `yGDcx`, `o5GgZ`, `LRnnR`, `p5OtXk`, `dRyqM`, `Q7aTH`, `uqmy8`, `qaRQA`, `ZFJ1m`, `oOR2X`,
  * `KZKiT`, `xM2mP`, `uUvuy`, `I7yD0G`, `daz2w` and `aNX3S`. A 412 × 915 dp phone at 2× (the design's
  * artboard), 360 × 800 for the compact frame. Each render must hold a picture, not a blank window.

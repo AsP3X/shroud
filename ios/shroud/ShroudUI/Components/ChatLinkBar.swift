@@ -9,7 +9,7 @@ enum ChatLinkBarState: Equatable {
 }
 
 /// The link preview strip above the composer (`Link Bar` / `Link Bar / Loading` in
-/// `iOS-App.pen`).
+/// `iOS-App.quill`).
 ///
 /// Human: The sibling of `ChatReplyBar` — same glyph column, same stripe, same ✕ — so a quote
 /// and a preview read as the same kind of attachment. Tapping the strip opens Telegram's link

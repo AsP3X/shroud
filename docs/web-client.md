@@ -1,6 +1,6 @@
 # Shroud web client
 
-Desktop + mobile browser client. Visual source: `design/webclient.pen`.
+Desktop + mobile browser client. Visual source: `design/webclient.quill`.
 Deploy: `./deploy.sh` / `.\deploy.ps1`.
 
 ## Key decisions
@@ -50,5 +50,5 @@ Deploy: `./deploy.sh` / `.\deploy.ps1`.
 4. **Live messaging** — send/recv text, WS, receipts, Notes.
 5. **Media** — photo / video / voice upload-download on the existing sealed blob path.
 6. **Privacy** — blocks, delete chat, safety numbers, device list/revoke, identity-change banner.
-7. **PWA polish** — service worker (no caching of `/api`), add-to-dock, responsive QA against `design/webclient.pen`.
+7. **PWA polish** — service worker (no caching of `/api`), add-to-dock, responsive QA against `design/webclient.quill`.
 8. **Notifications** — Web Push service worker, page notifications and sounds, mutes, server unread counts, Settings → Notifications and Sounds.

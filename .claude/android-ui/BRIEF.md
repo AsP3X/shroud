@@ -40,7 +40,7 @@ boundary "helpfully".
 - `AndroidManifest.xml`, `res/{raw,xml}/**`, `app/src/main/cpp/**`, every Gradle or build file;
 - `android/e2e/**`, `androidTest/.../e2e/*.kt` (engine/system e2e);
 - `server/**`, `docs/**`, `ios/**`, `web/**`;
-- `design/**`: code agents never edit `.pen` files; the design item C16 does that;
+- `design/**`: code agents never edit the design files; the design item C16 does that;
 - `.claude/**`;
 - the branches `grok/*` and `android/w3-*` (read only).
 
@@ -91,12 +91,12 @@ boundary "helpfully".
 - **Never** push, merge into `dev` or `grok/*`, rewrite history, or commit anything under `.claude/`.
 
 ## Design
-The design-sync rule (`docs/agent-rules/design-sync.md`) wants every UI change in `design/Android-App.pen`. In this run, only the separate design item C16 edits the `.pen` (the Pen app is shared and parallel agents would clobber each other). So in your final report, list every visible UI state you built or changed under **DESIGN NOTES**:
+The design-sync rule (`docs/agent-rules/design-sync.md`) wants every UI change in `design/Android-App.quill`. In this run, only the separate design item C16 edits it (the Quill app is shared and parallel agents would clobber each other). So in your final report, list every visible UI state you built or changed under **DESIGN NOTES**:
 - screen and state;
 - exact copy;
 - sizes in dp/sp;
 - colour tokens (`ui/theme`);
-- the iOS frame or `.pen` frame id it mirrors.
+- the iOS frame or design frame id it mirrors.
 
 ## Final report (plain text, this order)
 1. **SUMMARY:** what you built and what is left.

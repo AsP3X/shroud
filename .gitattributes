@@ -9,7 +9,9 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 
-# Pencil design files are written only by Pen.app; git keeps their bytes as they are.
+# Design files are written only by the design tool (Quill; .pen files are the old Pencil ones); git
+# keeps their bytes as they are.
+*.quill binary
 *.pen -text
 
 # Binary assets, named so git never treats them as text.

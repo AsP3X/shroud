@@ -5,7 +5,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
 /**
- * Colour tokens. Names and values match the variables in `design/Android-App.pen` and the iOS
+ * Colour tokens. Names and values match the variables in `design/Android-App.quill` and the iOS
  * colour assets (`ios/shroud/Assets.xcassets`, `ShroudUI/Theme/Theme.swift`), light and dark.
  * Feature code never uses raw hex (`Theme.swift:3`); fixed, always-dark surfaces use
  * [MediaColors] and [CallColors].

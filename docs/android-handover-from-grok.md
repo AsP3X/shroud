@@ -284,7 +284,7 @@ G9, G10 and G11 have not started. G9 still attaches `callsMedia.engine` and `cal
 - **C14 `CallActivity`.** Implement show-when-locked, turn-screen-on, `CallScreen`, the K8 hooks, and `acceptIncoming()` on `answer`. Keep `onCreate` from running `InterimSession.start()` / `finishInterruptedWipeIfNeeded()`. The system e2e starts this activity only to clear the package stopped flag. A `CallActivity` that composes the signed-in root will delete the session when a wipe is pending, and the reboot step will fail. Full-screen intents use extras `call_id` and `action`.
 - **C14 / C15 and G9.** The call screen can bind tracks and hooks now. A killed or backgrounded phone will not ring until G9 attaches the system. Do not call `CallController.attach` from UI.
 - **C15 Delivery.** Map `NoPushReason` to the plan's W3-PUSH copy. Notification sentences and `PushDeliveryHooks.noDeliveryReason()` stay in core. The permanent notification text is `Connected to receive messages`.
-- **C16 design.** Every new or changed screen lands in `design/Android-App.pen` through Pencil, then the owner presses ⌘S. The API 30 line `Checking this device` is the removal worker's foreground notification (§2.5). It is not a product screen. Add a frame only if the design pass decides the shade should show it on purpose.
+- **C16 design.** Every new or changed screen lands in `design/Android-App.quill` through Quill, saved with its save tool. The API 30 line `Checking this device` is the removal worker's foreground notification (§2.5). It is not a product screen. Add a frame only if the design pass decides the shade should show it on purpose.
 - **C17.** UI journeys live under `androidTest/.../e2e/ui/**`. `android/e2e/system-e2e.sh` and `SystemE2eTest` stay as they are. A `CallActivity` change that breaks the stopped-flag clear is a stop-and-report, with the script line (`am start -n de.corespace.shroud/.ui.calls.CallActivity`).
 - **Deprecated APIs.** The rule in §2.6 applies to UI code too.
 
@@ -350,7 +350,7 @@ C5 chats. C6 settings A. C7 settings B (DevicesController, not DevicesBackend).
 C8 contacts. C9 conversation. C10 bubbles. C11 composer (PhotoLibrary, not MediaStore).
 C12 photo editors (MediaEditRenderer). C13 camera, viewer, sharing (content URIs,
    MediaSharing). C14 call screen, Calls tab, CallActivity (K8 hooks, no attach).
-C15 push Delivery UI (K6). C16 Android-App.pen frames. The "Checking this device"
+C15 push Delivery UI (K6). C16 Android-App.quill frames. The "Checking this device"
    notification (id 7102, API 30 removal worker) is not a product screen.
 C17 UI journeys under androidTest/.../e2e/ui/**. Do not edit android/e2e/system-e2e.sh.
 C18 accessibility and design reconciliation.
@@ -362,9 +362,9 @@ RULES
   :app:verifyNoGoogleServices :app:assembleDebug.
 - Devices: shroud_api37 port 5560, shroud_api30 port 5562, throwaway stack
   android/e2e/stack-up.sh. Never touch emulator-5554 or shroud-postgres.
-- Every visible UI change lands in design/Android-App.pen through Pencil MCP
-  (open -a /Applications/Pen.app design/Android-App.pen first). Tell the owner the
-  .pen change is not on disk until they press ⌘S.
+- Every visible UI change lands in design/Android-App.quill through the Quill
+  MCP tools (open it in Quill first). Save it with Quill's save tool; if that fails, say
+  the change is not on disk.
 - Commits: one sentence starting "ADD: ", "TASK: " or "FIX: ". Do not push or merge
   into dev without the owner's go. Never rewrite history.
 - When C1–C17 are done, tell the owner so Grok can start G9–G11.

@@ -6,7 +6,7 @@ import { displayHost, type LinkPreview } from "../links";
 
 /**
  * Telegram's link preview block (`LinkPreviewIn` / `LinkPreviewOut` / `LinkPreviewIn · thumb` in
- * design/webclient.pen): accent stripe, tinted card, host, title, description, and either
+ * design/webclient.quill): accent stripe, tinted card, host, title, description, and either
  * a small thumbnail the text flows around or a large picture underneath.
  *
  * Everything shown was sealed into the message by the sender's phone. The small thumbnail is

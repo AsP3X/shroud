@@ -15,7 +15,7 @@ Ground rules:
 - A deletion or retention change also covers the copies: logs, Redis, backups and dead Postgres
   rows.
 - Every change that moves a field out of a server response lands in iOS, web and Android
-  together, and in the matching `.pen` file if it changes what a screen shows.
+  together, and in the matching design file if it changes what a screen shows.
 
 Priority order: **phase 1 first** (each item cuts a direct path from an account to a person or
 to their chat partners), then phase 2, then 3. Phase 4 lists what can only be reduced.

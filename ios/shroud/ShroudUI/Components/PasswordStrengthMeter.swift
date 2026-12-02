@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Password strength meter for the Sign Up identity card — maps to `Strength Row` in `iOS-App.pen`.
+/// Password strength meter for the Sign Up identity card — maps to `Strength Row` in `iOS-App.quill`.
 struct PasswordStrengthMeter: View {
     let evaluation: PasswordStrengthEvaluation
 

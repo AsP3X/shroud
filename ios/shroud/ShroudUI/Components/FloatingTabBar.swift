@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Bottom tab strip — maps to reusable `Tab Bar` in `iOS-App.pen`.
+/// Bottom tab strip — maps to reusable `Tab Bar` in `iOS-App.quill`.
 enum MainTab: Int, CaseIterable, Identifiable, Hashable {
     case chats
     case contacts

@@ -32,7 +32,7 @@ if it keeps three things:
 | R2 | The language history learns only from what the audio itself settled (`learningWeight`). A pick that the history carried never teaches the history. | same |
 | R3 | Audio and transcripts stay on the device. Only model weights are downloaded. Anything stored is sealed. | `docs/architecture.md:284`, no-plaintext rule |
 | R4 | No deprecated APIs. | `docs/agent-rules/no-deprecated-apis.md` |
-| R5 | Every visible UI change also lands in the matching `design/*.pen` file. | `docs/agent-rules/design-sync.md` |
+| R5 | Every visible UI change also lands in the matching `design/*.quill` file. | `docs/agent-rules/design-sync.md` |
 | R6 | Work in worktrees based on an up-to-date `dev`, and catch up again before testing and merging. | `docs/agent-rules/worktrees-from-dev.md` |
 | R7 | A task marked **[gated]** merges only after it passes the quality gate (G) against the baseline. | this plan |
 
@@ -139,7 +139,7 @@ for the device class where it is worse.
 | T3.4 | **Web candidates.** `whisper-small` at `q8` on WASM with threads (T2.3) and on WebGPU (T2.4), compared with base. Check the size of the browser cache. | parallel ×3 | as above |
 | T3.5 | **Choose the model at runtime.** The pick follows T3.1, from the chip, RAM and a short benchmark of the installed model: <br>• iOS: `TranscriptionSession.selectedModel`, using `WhisperKit.modelSupport(for:)`. <br>• Android: call `TranscriptionBenchmark`'s P7 gate at runtime. Today only a test calls it. <br>• Web: `session.ts`, using `navigator.deviceMemory`, the thread count and WebGPU. <br>An upgrade downloads in the background; whether only on Wi-Fi is **decision D4**. The old model stays in use until the new one is verified, then it is deleted. | after T3.1–T3.4 | Unit tests per client. Upgrade, interrupted download and rollback all tested. |
 | T3.6 | **Pin the iOS and web downloads.** <br>• Web: **done 2026-11-11** (SHRO-23, audit W3); see [T3.6 web pins](#t36-web-pins) below. <br>• iOS: download with a pinned revision through WhisperKit's `HubApi`, and check a SHA-256 manifest after the download, the way Android's `WhisperModelStore` does. | parallel | A changed file fails the check (test) |
-| T3.7 | **Settings: show the model** (iOS, iPad, Android, web). Show the model name and size in Settings › Transcription, plus an option for a more accurate model with a larger download where the device can run it. Update `iOS-App.pen`, `iPad-App.pen`, `Android-App.pen` and `webclient.pen` (rule R5). | after T3.5 | UI and designs match. The user saves the `.pen` files with ⌘S. |
+| T3.7 | **Settings: show the model** (iOS, iPad, Android, web). Show the model name and size in Settings › Transcription, plus an option for a more accurate model with a larger download where the device can run it. Update `iOS-App.quill`, `iPad-App.quill`, `Android-App.quill` and `webclient.quill` (rule R5). | after T3.5 | UI and designs match. The design files are saved with Quill. |
 
 ### T3.6 web pins
 
@@ -222,7 +222,7 @@ Phase 4 depends on phase 3, so the tuning happens on the models that actually sh
 
 | ID | Todo | Order | Done when |
 | -- | ---- | ----- | --------- |
-| T5.1 | **Web: match iOS and Android.** <br>• Settings › Transcription is marked `soon` (`SettingsHome.tsx:143`). Build it: automatic transcription toggle (off by default, honoured in `recorder.ts:407/421`), download card, language pin. <br>• Let received notes be transcribed on demand from `VoiceBubble.tsx`, shared through `shareTranscript`. <br>• Update `webclient.pen`. | anytime, parallel | Web behaves like iOS and Android in a fake-server harness run |
+| T5.1 | **Web: match iOS and Android.** <br>• Settings › Transcription is marked `soon` (`SettingsHome.tsx:143`). Build it: automatic transcription toggle (off by default, honoured in `recorder.ts:407/421`), download card, language pin. <br>• Let received notes be transcribed on demand from `VoiceBubble.tsx`, shared through `shareTranscript`. <br>• Update `webclient.quill`. | anytime, parallel | Web behaves like iOS and Android in a fake-server harness run |
 | T5.2 | **Word highlight during playback** (optional). <br>• Turn on word timestamps: iOS `wordTimestamps`, Android `token_timestamps`, web `return_timestamps: "word"`. <br>• Add optional word timings `"w"` to the transcript annotation. Older clients ignore the field. The annotation size limit is 16 KB. <br>• Highlight the current word during playback. <br>• Requires **decision D6**; a protocol change needs `docs/architecture.md:69` updated, plus the designs. | after phase 3 | Timings match the audio within 100 ms on the Tail set. Older clients unaffected (test). |
 | T5.3 | **Transcribe while recording** (optional). Decode each finished 30 s window while the recording continues, so a long note's transcript is ready at send. Detection still runs once, on the first 30 s, as now. This only helps notes over 30 s. | after phase 3 | The text is identical to transcribing after recording on the whole corpus |
 

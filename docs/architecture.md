@@ -7,7 +7,7 @@ High-level structure for the E2E encrypted messenger.
 | **[server-plan.md](./server-plan.md)** | Server decisions, milestones, locked Auth API |
 | [thought-collection.md](../thought-collection.md) | Calls, WebRTC, Compose scaling notes |
 | [file-sharing.md](./file-sharing.md) | Files: the `t:"file"` payload, SHRF1 blobs, supported types, name rules, warnings, UI |
-| **[android-plan.md](./android-plan.md)** | Android client: open decisions and workstreams (design in `design/Android-App.pen`; foundation, sign-up and log-in in `android/`) |
+| **[android-plan.md](./android-plan.md)** | Android client: open decisions and workstreams (design in `design/Android-App.quill`; foundation, sign-up and log-in in `android/`) |
 
 ## Components
 
@@ -36,7 +36,7 @@ High-level structure for the E2E encrypted messenger.
 
 | Layer | Location | Responsibility |
 | --- | --- | --- |
-| Design | `design/iOS-App.pen`, `design/webclient.pen` | Screen specs, tokens, components |
+| Design | `design/iOS-App.quill`, `design/webclient.quill` | Screen specs, tokens, components |
 | iOS UI | `ios/shroud/ShroudUI/` | Reusable SwiftUI components + `Theme` |
 | iOS features | `ios/shroud/Features/` | Screens (MVVM), 1:1 with design |
 | iOS services | `ios/shroud/Services/` | API client, crypto, persistence |
