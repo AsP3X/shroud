@@ -365,9 +365,12 @@ struct VoiceMessageBubble: View {
         }
         .padding(.horizontal, Self.horizontalPadding)
         .padding(.vertical, 8)
-        .background(isMine ? Theme.bubbleOutgoing : Theme.bubbleIncoming)
-        .clipShape(
-            UnevenRoundedRectangle(
+        // Human: The fill is drawn in the bubble's shape instead of clipping the bubble to it,
+        // and there is no drop shadow: both are offscreen effects on a scrolling row (see
+        // `PreBlurredImage`). Nothing inside reaches the edges.
+        .background(
+            isMine ? Theme.bubbleOutgoing : Theme.bubbleIncoming,
+            in: UnevenRoundedRectangle(
                 topLeadingRadius: 17.5,
                 bottomLeadingRadius: isMine ? 17.5 : 5,
                 bottomTrailingRadius: isMine ? 5 : 17.5,
@@ -375,7 +378,6 @@ struct VoiceMessageBubble: View {
                 style: .continuous
             )
         )
-        .shadow(color: Color.black.opacity(isMine ? 0 : 0.04), radius: 3, y: 1)
     }
 
     // MARK: - Play control

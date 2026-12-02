@@ -493,6 +493,10 @@ struct MessageBubbleView: View {
     }
 
     /// Telegram-like radii: large body, small “tail” corner.
+    ///
+    /// Human: Bubbles draw their fill in this shape (`background(_:in:)`) instead of clipping
+    /// to it: a clip mask is an offscreen effect on a scrolling row (see `PreBlurredImage`).
+    /// Nothing inside a text bubble reaches its edges (a link preview is inset and clips itself), so the look is the same.
     private var corners: UnevenRoundedRectangle {
         let body = MessageBubbleMetrics.bodyRadius
         let tail = MessageBubbleMetrics.tailRadius
@@ -625,8 +629,7 @@ struct MessageBubbleView: View {
         .padding(.leading, MessageBubbleMetrics.textLeadingPad)
         .padding(.trailing, MessageBubbleMetrics.metaTrailingPad)
         .padding(.vertical, 6)
-        .background(bubbleFill)
-        .clipShape(corners)
+        .background(bubbleFill, in: corners)
         .background { frameReporter }
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -656,8 +659,7 @@ struct MessageBubbleView: View {
                 .padding(.bottom, 5)
         }
         .fixedSize(horizontal: false, vertical: true)
-        .background(bubbleFill)
-        .clipShape(corners)
+        .background(bubbleFill, in: corners)
         .background { frameReporter }
     }
 
@@ -686,8 +688,7 @@ struct MessageBubbleView: View {
                 .padding(.trailing, MessageBubbleMetrics.metaTrailingPad)
                 .padding(.bottom, 5)
         }
-        .background(bubbleFill)
-        .clipShape(corners)
+        .background(bubbleFill, in: corners)
         .background { frameReporter }
     }
 
@@ -760,8 +761,7 @@ struct MessageBubbleView: View {
                     .layoutValue(key: LinkBubbleRole.self, value: .trailing)
             }
         }
-        .background(bubbleFill)
-        .clipShape(corners)
+        .background(bubbleFill, in: corners)
         .background { frameReporter }
     }
 
@@ -815,8 +815,7 @@ struct MessageBubbleView: View {
             .padding(.bottom, 6)
             .layoutValue(key: LinkBubbleRole.self, value: .footer)
         }
-        .background(bubbleFill)
-        .clipShape(corners)
+        .background(bubbleFill, in: corners)
         .background { frameReporter }
     }
 

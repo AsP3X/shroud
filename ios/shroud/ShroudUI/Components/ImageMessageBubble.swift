@@ -147,14 +147,17 @@ struct ImageMessageBubble: View {
                 ZStack {
                     Group {
                         if let ui = displayImage {
-                            Image(uiImage: ui)
-                                .resizable()
-                                .scaledToFill()
+                            // Soften un-downloaded previews so the download chip reads clearly.
+                            // Baked once (`PreBlurredImage`) rather than a live `.blur`, an
+                            // offscreen effect on a scrolling row.
+                            PreBlurredImage(
+                                image: ui,
+                                radius: needsDownload && message.imageData == nil ? 0.6 : 0,
+                                displayWidth: displaySize.width
+                            )
                                 .frame(width: displaySize.width, height: displaySize.height)
                                 .clipped()
                                 .opacity(isFailed ? 0.55 : (needsDownload ? 0.92 : 1))
-                                // Soften un-downloaded previews so the download chip reads clearly.
-                                .blur(radius: needsDownload && message.imageData == nil ? 0.6 : 0)
                                 .transition(.opacity)
                         } else {
                             emptyPlaceholder
@@ -209,7 +212,8 @@ struct ImageMessageBubble: View {
                         .stroke(Theme.danger.opacity(0.7), lineWidth: 1.5)
                 }
             }
-            .shadow(color: Color.black.opacity(0.08), radius: 3, y: 1)
+            // No drop shadow: it is an offscreen effect on a scrolling row (see
+            // `PreBlurredImage`). Text bubbles never had one; media now match them.
 
             if isFailed {
                 failedFooter
