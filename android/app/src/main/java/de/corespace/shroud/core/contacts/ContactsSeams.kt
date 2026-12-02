@@ -40,7 +40,9 @@ interface ContactsHooks {
 
     fun announceContactRequest(request: ContactRequestDto)
     fun setLastError(message: String?)
-    fun setOffline(offline: Boolean)
+
+    /** A contacts request failed with a roster on screen; messaging asks the server right away whether it is offline. */
+    fun onRequestFailed()
 }
 
 /** The roster, requests, presence and blocks; implemented by `ContactsController` (W2-CONTACTS). */

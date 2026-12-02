@@ -98,6 +98,7 @@ class DeleteEngineTest {
             reactions = { FakeReactionsEngine() },
             readState = readState,
             refreshPresence = {},
+            onRequestFailed = {},
             scope = scope,
             clock = clock,
         )

@@ -30,7 +30,7 @@ class ContactsSeamsTest {
         override suspend fun onBlocked(userId: UUID) = Unit
         override fun announceContactRequest(request: ContactRequestDto) = Unit
         override fun setLastError(message: String?) = Unit
-        override fun setOffline(offline: Boolean) = Unit
+        override fun onRequestFailed() = Unit
     }
 
     @Test

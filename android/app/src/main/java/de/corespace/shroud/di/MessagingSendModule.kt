@@ -120,7 +120,8 @@ internal class ControllerSendHost(private val controller: MessagingController) :
     override val conversations: List<ConversationItemDto> get() = controller.conversations.value
     override val activePeerId: UUID? get() = controller.activePeerId.value
     override suspend fun refreshConversations(force: Boolean) = controller.refreshConversations(force)
-    override fun setOffline(offline: Boolean) = controller.setOffline(offline)
+    override fun networkLost() = controller.networkLost()
+    override fun onRequestFailed() = controller.onRequestFailed()
     override fun isMuted(storePeer: UUID): Boolean = controller.isMuted(storePeer)
     override fun username(storePeer: UUID): String? = controller.username(storePeer)
     override fun editConversations(transform: (List<ConversationItemDto>) -> List<ConversationItemDto>) =

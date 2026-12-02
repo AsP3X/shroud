@@ -35,11 +35,12 @@ class PollingLoopTest {
     private class Host : PollingLoop.Host {
         override var isOnline = true
         override var isRealtimeConnected = false
+        override var isOffline = false
         val log = ArrayList<String>()
         override fun onConnectivityChanged(online: Boolean) {
             log += "changed:$online"
         }
-        override fun syncOffline(online: Boolean) {
+        override fun syncNetwork(online: Boolean) {
             log += "sync:$online"
         }
         override suspend fun pollWithoutSocket() {
@@ -71,6 +72,19 @@ class PollingLoopTest {
         assertEquals(listOf("sync:true", "sync:true", "sync:true", "sync:true", "safety"), host.log)
         loop.stop()
         assertFalse(loop.isRunning)
+    }
+
+    @Test
+    fun whileOfflineItPollsEveryTickEvenWithTheSocketUp() = engineTest {
+        val host = Host()
+        host.isRealtimeConnected = true
+        host.isOffline = true
+        val loop = PollingLoop(scopes.create(testScheduler), host)
+        loop.start()
+        advanceTimeBy(2 * PollingLoop.TICK_MS + 1)
+        runCurrent()
+        assertEquals(listOf("sync:true", "poll", "sync:true", "poll"), host.log)
+        loop.stop()
     }
 
     @Test

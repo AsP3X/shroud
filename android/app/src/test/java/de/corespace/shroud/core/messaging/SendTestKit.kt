@@ -665,6 +665,7 @@ class SendFakeHost : SendHost {
     override var activePeerId: UUID? = null
     var refreshes = 0
     var wentOffline = false
+    var failedRequests = 0
     val muted = HashSet<UUID>()
     val names = HashMap<UUID, String>()
 
@@ -675,8 +676,12 @@ class SendFakeHost : SendHost {
         refreshes++
     }
 
-    override fun setOffline(offline: Boolean) {
-        wentOffline = offline
+    override fun networkLost() {
+        wentOffline = true
+    }
+
+    override fun onRequestFailed() {
+        failedRequests++
     }
 
     override fun isMuted(storePeer: UUID): Boolean = storePeer in muted

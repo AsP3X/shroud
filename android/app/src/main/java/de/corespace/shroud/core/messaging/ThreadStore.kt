@@ -81,6 +81,7 @@ class ThreadStore(
     private val unreadFlow = MutableStateFlow<Map<UUID, Int>>(emptyMap())
     private val activePeerFlow = MutableStateFlow<UUID?>(null)
     private val lastErrorFlow = MutableStateFlow<String?>(null)
+    private var offlineStatus = OfflineStatus()
     private val offlineFlow = MutableStateFlow(false)
     private val listStatusFlow = MutableStateFlow(ListStatus())
     private val sinks = CopyOnWriteArrayList<MessageArtifactSinks>()
@@ -231,8 +232,17 @@ class ThreadStore(
     /** Live connectivity (`connectivity.isOnline`), not the published [isOffline] flag. */
     val isOnline: Boolean get() = onlineNow()
 
-    fun setOffline(offline: Boolean) {
-        if (offlineFlow.value != offline) offlineFlow.value = offline
+    /** The device has a usable network path, or lost it. Says nothing about the server. */
+    fun networkChanged(hasNetwork: Boolean) = publishOffline(offlineStatus.copy(hasNetwork = hasNetwork))
+
+    /** A chat list refresh ended. */
+    fun chatListRefreshed(reachedServer: Boolean) = publishOffline(offlineStatus.copy(serverUnreachable = !reachedServer))
+
+    fun resetOffline() = publishOffline(OfflineStatus())
+
+    private fun publishOffline(status: OfflineStatus) {
+        offlineStatus = status
+        offlineFlow.value = status.isOffline
     }
 
     /** The chat list, server order, Notes not included. */

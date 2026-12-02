@@ -112,8 +112,11 @@ interface SendHost {
     /** `MessagingController.refreshConversations(force)`; every successful send forces one (MC:1658, 1679, 2927, 3283, 3785). */
     suspend fun refreshConversations(force: Boolean = false)
 
-    /** iOS `isOffline = true` after a send found no network (MC:1642, 1691, 2536, 2718, 3472); `ContactsHooks.setOffline`. */
-    fun setOffline(offline: Boolean)
+    /** A send found no network (iOS `offlineStatus.networkChanged(hasNetwork: false)`). */
+    fun networkLost()
+
+    /** A send failed; the chat list then finds out whether the server is gone (iOS `checkServerAfterFailure`). */
+    fun onRequestFailed()
 
     fun isMuted(storePeer: UUID): Boolean
 
@@ -138,7 +141,8 @@ interface SendHost {
         override val conversations: List<ConversationItemDto> get() = emptyList()
         override val activePeerId: UUID? get() = null
         override suspend fun refreshConversations(force: Boolean) = Unit
-        override fun setOffline(offline: Boolean) = Unit
+        override fun networkLost() = Unit
+        override fun onRequestFailed() = Unit
         override fun isMuted(storePeer: UUID): Boolean = false
         override fun username(storePeer: UUID): String? = null
         override fun editConversations(transform: (List<ConversationItemDto>) -> List<ConversationItemDto>) = Unit
@@ -357,7 +361,7 @@ class SendPipeline(
 
         // Offline: keep the bubble; the outbox flush sends it (MC:1640-1644).
         if (!online) {
-            host().setOffline(true)
+            host().networkLost()
             return
         }
 
@@ -385,7 +389,7 @@ class SendPipeline(
             if (state.lockGeneration != generation) return
             // Keep the bubble for a later flush / retry instead of dropping the draft (MC:1681-1694).
             state.update(optimisticId) { it.copy(receipt = ReceiptStatus.Sending, pendingSync = true, sendError = null) }
-            host().setOffline(true)
+            host().onRequestFailed()
             state.persistSnapshot()
             state.setLastError(userMessage(e))
         }
@@ -713,7 +717,7 @@ class SendPipeline(
         state.persistSnapshot()
 
         if (!deps.isOnline()) {
-            host().setOffline(true)
+            host().networkLost()
             markFailed(optimisticId, WAITING_FOR_CONNECTION)
             return null
         }
@@ -991,7 +995,7 @@ class SendPipeline(
         state.persistSnapshot()
 
         if (!deps.isOnline()) {
-            host().setOffline(true)
+            host().networkLost()
             markVideoFailed(optimisticId, WAITING_FOR_CONNECTION)
             return null
         }
@@ -1300,7 +1304,7 @@ class SendPipeline(
         state.persistSnapshot()
 
         if (!deps.isOnline()) {
-            host().setOffline(true)
+            host().networkLost()
             markVideoFailed(optimisticId, WAITING_FOR_CONNECTION)
             return null
         }
@@ -1677,7 +1681,7 @@ class SendPipeline(
         state.persistSnapshot()
 
         if (!deps.isOnline()) {
-            host().setOffline(true)
+            host().networkLost()
             state.update(optimisticId) {
                 voiceBubble(it, displayText, ReceiptStatus.Failed, it.transcript ?: trimmedTranscript, WAITING_FOR_CONNECTION, pendingSync = true)
             }

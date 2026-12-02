@@ -35,7 +35,8 @@ final class MessagingController {
     private(set) var contactsError: String?
     private(set) var chatsError: String?
     private(set) var lastError: String?
-    /// Device has no usable network path (lists still show local cache).
+    /// No usable network path, or the server does not answer (lists still show local cache).
+    /// Follows `offlineStatus`; never set directly.
     private(set) var isOffline: Bool = false
 
     /// Decrypted messages by peer user id (newest last). Notes use `notesPeerID`.
@@ -112,6 +113,13 @@ final class MessagingController {
     /// `prepareCachedState()` already loaded the sealed cache; the next `start()` skips it.
     private var hydratedAheadOfStart = false
     private let connectivity = ConnectivityMonitor()
+    /// Why the app is offline, if it is. Publishes `isOffline`, and only a real change of it: the
+    /// poll updates this every 3 s, and the same value again would still redraw its readers.
+    @ObservationIgnored private var offlineStatus = OfflineStatus() {
+        didSet {
+            if isOffline != offlineStatus.isOffline { isOffline = offlineStatus.isOffline }
+        }
+    }
     private let realtime = RealtimeClient.shared
     /// True while the chats use the socket; a call may keep it open after that, and then only
     /// its `call.*` events matter (the call controller listens for those itself).
@@ -518,7 +526,7 @@ final class MessagingController {
         guard let token = sessionController?.bearerToken else { return }
         local.setHistoryKey(cryptoController?.material?.historyKey)
         connectivity.start()
-        isOffline = !connectivity.isOnline
+        offlineStatus.networkChanged(hasNetwork: connectivity.isOnline)
         // Paint cached chats/contacts immediately so offline / cold start feels instant.
         if hydratedAheadOfStart {
             hydratedAheadOfStart = false
@@ -601,7 +609,7 @@ final class MessagingController {
         contactsError = nil
         chatsError = nil
         lastError = nil
-        isOffline = false
+        offlineStatus = OfflineStatus()
         lastPresenceSweep = nil
         local.setHistoryKey(nil)
     }
@@ -673,7 +681,7 @@ final class MessagingController {
             local.setHistoryKey(key)
             hydrateFromDisk()
         }
-        isOffline = !connectivity.isOnline
+        offlineStatus.networkChanged(hasNetwork: connectivity.isOnline)
         realtimeActive = true
         NotificationsController.shared.setPushCoversBackground(false)
         realtime.noteFocus(true)
@@ -752,7 +760,7 @@ final class MessagingController {
     /// Reacts to path changes (wired from RootView / scene phase optional).
     func handleConnectivityChanged(isOnline: Bool) {
         let wasOffline = isOffline
-        isOffline = !isOnline
+        offlineStatus.networkChanged(hasNetwork: isOnline)
         guard isOnline, wasOffline else { return }
         guard sessionController?.bearerToken != nil else { return }
         Task {
@@ -793,12 +801,14 @@ final class MessagingController {
                 if online != lastOnline {
                     lastOnline = online
                     self.handleConnectivityChanged(isOnline: online)
-                } else if self.isOffline != !online {
-                    self.isOffline = !online
+                } else {
+                    self.offlineStatus.networkChanged(hasNetwork: online)
                 }
                 guard online else { continue }
                 let wsUp = self.realtime.isConnected
-                if !wsUp {
+                // Shown as offline with the socket up: ask at the fast pace too, so the banner
+                // does not stay until the next safety poll.
+                if !wsUp || self.isOffline {
                     await self.refreshConversations()
                     if let peer = self.activePeerID, !self.isNotesChat(peer) {
                         await self.loadThread(peerUserID: peer, reconcile: true)
@@ -891,7 +901,6 @@ final class MessagingController {
             if incomingRequests != requests { incomingRequests = requests }
             if contactsError != nil { contactsError = nil }
             if lastError != nil { lastError = nil }
-            isOffline = false
             // Rows are publishable now — don't hold the skeleton up for the presence fan-out.
             if !hasLoadedContacts { hasLoadedContacts = true }
             // Every tab switch and poll lands here; an unchanged roster has nothing to save.
@@ -906,7 +915,7 @@ final class MessagingController {
             // Keep showing the last good local roster when the network is gone.
             if !contacts.isEmpty || !incomingRequests.isEmpty {
                 if contactsError != nil { contactsError = nil }
-                isOffline = true
+                checkServerAfterFailure()
             } else {
                 let message = SessionController.userMessage(for: error)
                 if contactsError != message { contactsError = message }
@@ -1096,7 +1105,7 @@ final class MessagingController {
             }
             if chatsError != nil { chatsError = nil }
             if lastError != nil { lastError = nil }
-            isOffline = false
+            offlineStatus.chatListRefreshed(reachedServer: true)
             // Every tab switch lands here; an unchanged list has nothing to save.
             if changed { persistSnapshot() }
             // Something reacted to our messages while this chat is open: it is being seen.
@@ -1106,13 +1115,20 @@ final class MessagingController {
         } catch {
             if !conversations.isEmpty || (threads[Self.notesPeerID]?.isEmpty == false) {
                 if chatsError != nil { chatsError = nil }
-                isOffline = true
+                offlineStatus.chatListRefreshed(reachedServer: false)
             } else {
                 let message = SessionController.userMessage(for: error)
                 if chatsError != message { chatsError = message }
                 if lastError != message { lastError = message }
             }
         }
+    }
+
+    /// Another request than the chat list's failed. It does not decide that the server is gone
+    /// (`OfflineStatus`); it has the chat list ask right away instead of with the next poll.
+    private func checkServerAfterFailure() {
+        guard !isOffline else { return }
+        Task { await refreshConversations() }
     }
 
     /// Loads (and decrypts) a peer's thread.
@@ -1472,14 +1488,13 @@ final class MessagingController {
                 markReactionsSeen(peerUserID: storePeerID)
             }
             if lastError != nil { lastError = nil }
-            isOffline = false
             persistThread(storePeerID)
         } catch {
             if threads[storePeerID]?.isEmpty != false {
                 let message = SessionController.userMessage(for: error)
                 if lastError != message { lastError = message }
             } else {
-                isOffline = true
+                checkServerAfterFailure()
                 if lastError != nil { lastError = nil }
             }
         }
@@ -1708,7 +1723,7 @@ final class MessagingController {
 
         // Offline: keep the bubble and flush when connectivity returns.
         if !connectivity.isOnline {
-            isOffline = true
+            offlineStatus.networkChanged(hasNetwork: false)
             return
         }
 
@@ -1757,7 +1772,7 @@ final class MessagingController {
                 list[idx].sendError = nil
                 threads[peerUserID] = list
             }
-            isOffline = true
+            checkServerAfterFailure()
             persistSnapshot()
             lastError = SessionController.userMessage(for: error)
         }
@@ -2613,7 +2628,7 @@ final class MessagingController {
         persistSnapshot()
 
         if !connectivity.isOnline {
-            isOffline = true
+            offlineStatus.networkChanged(hasNetwork: false)
             markImageFailed(optimisticID: optimisticID, peerUserID: peerUserID, error: "Waiting for connection…")
             return nil
         }
@@ -2795,7 +2810,7 @@ final class MessagingController {
         persistSnapshot()
 
         if !connectivity.isOnline {
-            isOffline = true
+            offlineStatus.networkChanged(hasNetwork: false)
             markVideoFailed(optimisticID: optimisticID, peerUserID: peerUserID, error: "Waiting for connection…")
             return nil
         }
@@ -3697,7 +3712,7 @@ final class MessagingController {
         persistSnapshot()
 
         if !connectivity.isOnline {
-            isOffline = true
+            offlineStatus.networkChanged(hasNetwork: false)
             if var thread = threads[peerUserID],
                let idx = thread.firstIndex(where: { $0.id == optimisticID })
             {
@@ -4514,7 +4529,7 @@ final class MessagingController {
         persistSnapshot()
 
         if !connectivity.isOnline {
-            isOffline = true
+            offlineStatus.networkChanged(hasNetwork: false)
             markFileFailed(optimisticID: optimisticID, peerUserID: peerUserID, error: "Waiting for connection…")
             return nil
         }

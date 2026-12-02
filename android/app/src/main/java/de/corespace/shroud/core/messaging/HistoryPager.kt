@@ -50,6 +50,8 @@ data class HistoryCursor(val createdAt: Instant, val createdAtWire: String, val 
  *   it sees what earlier pages published).
  * @param refreshPresence the peer's presence after a load (`MessagingController.swift:1404-1410`;
  *   presence lives in the contacts controller, plan C6).
+ * @param onRequestFailed a shown thread did not load; the chat list then finds out whether the
+ *   server is gone ([OfflineStatus]).
  */
 class HistoryPager(
     private val state: ThreadStore,
@@ -60,6 +62,7 @@ class HistoryPager(
     private val reactions: () -> ReactionsEngine,
     private val readState: ReadStateEngine,
     private val refreshPresence: suspend (UUID) -> Unit,
+    private val onRequestFailed: () -> Unit,
     private val scope: CoroutineScope,
     private val clock: AppClock,
     private val zone: () -> ZoneId = { ZoneId.systemDefault() },
@@ -305,7 +308,6 @@ class HistoryPager(
             // Reactions to our messages in the chat on screen are being seen (`:1408-1410`).
             if (state.activePeerId == storePeer && state.hasPendingUnseenReactions(storePeer)) reactions().markSeen(storePeer)
             state.setLastError(null)
-            state.setOffline(false)
             state.persistThread(storePeer)
         } catch (e: CancellationException) {
             throw e
@@ -314,7 +316,7 @@ class HistoryPager(
             if (state.messages(storePeer).isNullOrEmpty()) {
                 state.setLastError(messagingUserMessage(e))
             } else {
-                state.setOffline(true)
+                onRequestFailed()
                 state.setLastError(null)
             }
         }

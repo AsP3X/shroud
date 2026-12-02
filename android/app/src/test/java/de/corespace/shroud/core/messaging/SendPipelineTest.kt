@@ -167,7 +167,7 @@ class SendPipelineTest {
         assertEquals(ReceiptStatus.Sending, queued.receipt)
         assertNull(queued.sendError)
         assertEquals("The request timed out.", w.state.shownError)
-        assertTrue(w.host.wentOffline)
+        assertEquals(1, w.host.failedRequests)
 
         pipeline.flushOutbox()
         assertEquals(2, w.server.requests.size)
