@@ -32,7 +32,7 @@ final class LockedPhoneKeychainTests: XCTestCase {
         defer { UIApplication.shared.endBackgroundTask(task) }
 
         print("LOCKED CHECK: lock the phone now")
-        let locked = await wait(seconds: 120) { store.pin(for: peer) != .pinned(key) }
+        let locked = await wait(seconds: 600) { store.pin(for: peer) != .pinned(key) }
         XCTAssertTrue(locked, "The pin stayed readable: was the phone locked, and has it a passcode?")
         XCTAssertEqual(store.pin(for: peer), .unavailable)
 
@@ -41,7 +41,7 @@ final class LockedPhoneKeychainTests: XCTestCase {
         XCTAssertEqual(store.pin(for: peer), .unavailable)
 
         print("LOCKED CHECK: unlock the phone now")
-        let unlocked = await wait(seconds: 120) { store.pin(for: peer) != .unavailable }
+        let unlocked = await wait(seconds: 600) { store.pin(for: peer) != .unavailable }
         XCTAssertTrue(unlocked, "The phone was not unlocked in time; run the check again.")
         XCTAssertEqual(store.pin(for: peer), .pinned(key))
         store.clear()

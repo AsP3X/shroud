@@ -7,8 +7,9 @@ so. Every finding is fixed since, except the rest of H3, which is accepted (see 
 says how under **Fixed** (the Low items under [Low: fixed](#low-fixed)). The iOS and Android changes
 were written without Xcode or an Android SDK and have been built and tested since: the iOS app
 builds with no project warnings and its unit tests pass (`19c6a0cd`, `5c988ac6`, 983 tests), and
-the full Android check passes (`728e0d5d`, 4079 tests, 0 failures). M8, L15 and L17 still need a
-check on an iPhone (L15 and L17 were checked in the simulator on 2026-12-02), and the deploy scripts' H5 changes were not run against Docker in this
+the full Android check passes (`728e0d5d`, 4079 tests, 0 failures). M8 was checked on a locked
+iPhone on 2026-12-02; L15 and L17 were checked in the simulator that day and still need an iPhone
+check. The deploy scripts' H5 changes were not run against Docker in this
 review. The [November audit](security-audit-2026-11.md) re-checked these fixes.
 
 Severity is what an attacker gains, weighted by what they need first. "Server" in a client finding
@@ -30,7 +31,7 @@ means a malicious or compromised Shroud server, which the E2EE design is meant t
 | M5 | Medium | Server | WebSocket frames have no size or rate limit; focus toggles amplify into presence fan-out | Fixed |
 | M6 | Medium | Server | A link-relay pipe outlives its lifetime and idle limits | Fixed |
 | M7 | Medium | Web, iOS, Android | History accepts messages from people outside the chat (server) | Fixed |
-| M8 | Medium | iOS | A locked phone trusts any identity key the server sends (server) | Fixed (device check owed) |
+| M8 | Medium | iOS | A locked phone trusts any identity key the server sends (server) | Fixed |
 | M9 | Medium | Web, iOS, Android | The contact username book is stored unsealed (iOS: also in backups) | Fixed |
 | M10 | Medium | Deploy | The operator console shares an origin and cookie path with the messenger | Fixed (opt-in `ADMIN_HOST`) |
 | L1–L19 | Low | various | See [Low](#low) | Fixed (L15, L17: checked in the simulator, iPhone check owed) |
@@ -435,9 +436,12 @@ nothing on an unreadable pin and checks again on the next use. Writes update the
 `isProtectedDataAvailable` is false, and `callSecret(for:)` reports an unreadable pin as
 `CallSecretError.chatsLocked`; reactions treat it as transient, so catch-up comes back for them.
 `PeerIdentityStoreTests` covers the status mapping, the update and the migration, and passes in
-the simulator (2026-12-02), which never refuses a Keychain read. Not tried on a locked iPhone yet:
-`LockedPhoneKeychainTests` does that, in a second app (`SHROUD_ID_SUFFIX`, `ios/README.md`) with
-`TEST_RUNNER_SHROUD_LOCKED_CHECK=1`; it is skipped otherwise.
+the simulator (2026-12-02), which never refuses a Keychain read. `LockedPhoneKeychainTests` covers a
+locked iPhone and passed on an iPhone 17 Pro Max on 2026-12-02: while locked the pin reads as
+`.unavailable` and saving another key changes nothing; after the unlock the original key is there.
+It checks the pin store, not a whole message or call from a malicious server. It runs in a second
+app (`SHROUD_ID_SUFFIX`, `ios/README.md`) with `TEST_RUNNER_SHROUD_LOCKED_CHECK=1` and is skipped
+otherwise.
 
 ### M9. The contact username book is stored unsealed
 
