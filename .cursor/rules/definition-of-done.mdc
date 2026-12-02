@@ -15,7 +15,7 @@ Do not claim work is complete, fixed, or passing until **every applicable item b
 4. **Tests** — the regression matrix rows for your change type pass; new behavior has tests; bug fixes have a guarding test; protocol changes have archived fixtures and passing backtests (`regression-testing.mdc`). Report counts.
 5. **Migrations** — schema changes are new forward migration files only (`api-sqlx-migrations.mdc`).
 6. **Security** — crypto review checklist passed; no plaintext/key material crosses the device boundary; no secrets in logs or error bodies (`security-crypto.mdc`, `api-error-shape.mdc`).
-7. **Design fidelity** — new/changed screens match `iOS-App.pen` and use design-system tokens/components; the `.pen` file was updated first for new screens and verified with a screenshot (`design-system.mdc`).
+7. **Design fidelity** — new/changed screens match `iOS-App.quill` and use design-system tokens/components; the design file was updated first for new screens and verified with a screenshot (`design-system.mdc`).
 8. **Docs** — inline `// Human:`/`// Agent:` comments added; public items documented; protocol/API docs updated when contracts changed (`inline-documentation.mdc`).
 9. **No data-loss side effects** — nothing destructive was run without explicit permission (`data-safety.mdc`).
 

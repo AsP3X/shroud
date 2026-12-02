@@ -11,7 +11,7 @@ the rule.
 
 | Rule | Applies to | Summary |
 | ---- | ---------- | ------- |
-| [Keep the designs in sync with the UI](docs/agent-rules/design-sync.md) | Visible UI changes in `ios/`, `web/`, `android/` | Every UI change also lands in the matching `design/*.pen`, edited only through the Pencil MCP tools. |
+| [Keep the designs in sync with the UI](docs/agent-rules/design-sync.md) | Visible UI changes in `ios/`, `web/`, `android/` | Every UI change also lands in the matching `design/*.quill`, edited only with Quill; Pencil is prohibited. |
 | [No deprecated APIs](docs/agent-rules/no-deprecated-apis.md) | Every code change | Don't call, extend or suppress deprecated APIs; replace them or implement the behavior. |
 | [No AI attribution](docs/agent-rules/no-ai-attribution.md) | Every commit and pull request | No `Co-Authored-By` trailer or "Generated with …" footer for an AI assistant. |
 | [Worktrees start from an up-to-date dev](docs/agent-rules/worktrees-from-dev.md) | Every git worktree an agent creates or works in | Base worktrees on `dev`, fast-forward to `origin/dev` before the first edit, and catch up again before testing and merging back. |
@@ -29,7 +29,7 @@ a rule above, the rule in `docs/agent-rules/` wins.
 | [Immutable sqlx migrations](.cursor/rules/api-sqlx-migrations.mdc) | `server/migrations/` | Never edit an applied migration; add a new numbered file. |
 | [Data safety](.cursor/rules/data-safety.mdc) | Every change | No destructive or data-loss action without the user's explicit permission. |
 | [Definition of done](.cursor/rules/definition-of-done.mdc) | Every change | The checklist to satisfy, with evidence, before calling work done. |
-| [Design system](.cursor/rules/design-system.mdc) | UI and `.pen` work | Tokens, typography, component recipes and screen composition. |
+| [Design system](.cursor/rules/design-system.mdc) | UI and design-file work | Tokens, typography, component recipes and screen composition. |
 | [Git commits](.cursor/rules/git-commits.mdc) | Every commit | `TASK:`, `FIX:`, `BUGFIX:`, `DOCS:` or `CHORE:` messages, and when to commit. |
 | [Inline documentation](.cursor/rules/inline-documentation.mdc) | Rust and Swift code | Required inline comments for humans, with an optional line for agents. |
 | [Project layout](.cursor/rules/project-layout.mdc) | New files and folders | Where new code belongs in the repository. |
