@@ -9,7 +9,7 @@ End-to-end encrypted messenger: a **Rust + PostgreSQL** server, and native **iOS
 | Path | Purpose |
 | --- | --- |
 | `design/iOS-App.quill` | iOS design source (Quill) |
-| `design/iPad-App.pen` | iPad design source (open in Quill; saving creates `iPad-App.quill`) |
+| `design/iPad-App.quill` | iPad design source (Quill) |
 | `design/webclient.quill` | Web client frames (desktop three-pane + mobile) |
 | `design/Android-App.quill` | Android design source (Quill) |
 | `design/admin.pen` | Operator console frames (open in Quill; saving creates `admin.quill`) |
