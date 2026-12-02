@@ -45,5 +45,6 @@ Medium, 11 Low and 1 decision. Every finding is fixed except S5, which is kept o
 - **Checking A6 on Windows.** `deploy.ps1` has no `-Calls` switch. coturn is the `calls` Compose
   profile: the setup wizard turns it on, or set `COMPOSE_PROFILES=calls` in `.env`
   (`README.md:108,131`).
-- **Still open from October.** L16 (the iOS Whisper download is unpinned; transcription plan T3.6,
-  iOS half) and the device checks M8, L15 and L17 ask for. They start only when the owner asks.
+- **Still open from October.** The iPhone checks of M8 (locked phone), L15 (paste into Notes, not
+  on another device) and L17 (IPv6 and NAT64). They start only when the owner asks. L16 was closed
+  on 2026-12-02: no Whisper model is downloaded on iOS any more; see the October audit.

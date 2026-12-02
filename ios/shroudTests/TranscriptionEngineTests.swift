@@ -300,6 +300,49 @@ struct TranscriptionEngineTests {
         }
     }
 
+    /// Security audit L16: WhisperKit's own download has no pinned revision or hash, so a Whisper
+    /// test model is only ever loaded from files already on the phone.
+    @Test func aWhisperModelIsUsedOnlyWhenAllItsFilesAreHere() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tx-local-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let model = base.appendingPathComponent("models/argmaxinc/whisperkit-coreml/openai_whisper-base")
+        let tokenizer = base.appendingPathComponent("models/openai/whisper-base")
+        #expect(WhisperKitEngine.localModel(.base, in: base) == nil)
+
+        for name in ["MelSpectrogram", "AudioEncoder", "TextDecoder"] {
+            try FileManager.default.createDirectory(
+                at: model.appendingPathComponent("\(name).mlmodelc"), withIntermediateDirectories: true
+            )
+        }
+        // WhisperKit would fetch the tokenizer it cannot find.
+        #expect(WhisperKitEngine.localModel(.base, in: base) == nil)
+
+        try FileManager.default.createDirectory(at: tokenizer, withIntermediateDirectories: true)
+        for name in ["tokenizer.json", "tokenizer_config.json"] {
+            #expect(WhisperKitEngine.localModel(.base, in: base) == nil)
+            try Data("{}".utf8).write(to: tokenizer.appendingPathComponent(name))
+        }
+        #expect(WhisperKitEngine.localModel(.base, in: base)?.path == model.path)
+        #expect(WhisperKitEngine.localModel(.small, in: base) == nil)
+        #expect(WhisperKitEngine.localModel(.qwen3_0_6b, in: base) == nil)
+
+        // A truncated file would send WhisperKit to the network as well.
+        try Data("{".utf8).write(to: tokenizer.appendingPathComponent("tokenizer.json"))
+        #expect(WhisperKitEngine.localModel(.base, in: base) == nil)
+    }
+
+    @Test func aMissingWhisperModelIsRefusedWithoutADownload() async {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tx-missing-\(UUID().uuidString)", isDirectory: true)
+        let engine = WhisperKitEngine(id: "whisperkit-test", storage: { base })
+        await #expect(throws: TranscriptionEngineError.modelUnavailable) {
+            try await engine.prepare(model: .base, progress: { _ in Issue.record("started a download") })
+        }
+        // A download would have created the folder.
+        #expect(!FileManager.default.fileExists(atPath: base.path))
+    }
+
     @Test func aTestWhisperEngineHasItsOwnReadyMarker() async throws {
         let engine = IdentifiedEngine(id: "whisperkit-test")
         #expect(WhisperKitEngine(id: "whisperkit-test").id == "whisperkit-test")
