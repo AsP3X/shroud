@@ -8,6 +8,9 @@ their full instructions, models and runtimes, the two squads (`Shroud MacBook` a
 with every handoff text, the `Shroud` project with its repository binding, and the routing the
 instructions encode.
 
+On 2026-12-02 the design-tool wording was changed from Pencil to Quill, both live and in these files.
+Nothing else here was refreshed, so other texts can be older than the live ones.
+
 The live CLI was the source of truth. Where the setup card and the CLI disagreed, these files follow
 the CLI. Texts are copied byte for byte and still contain this environment's UUIDs; the restore
 replaces them (step 5).
@@ -28,11 +31,11 @@ replaces them (step 5).
 - `jq`, `awk` and `sed` on the machine that runs the restore.
 - Five runtimes, each from a daemon on its machine (`multica setup` there):
   - **Mac Claude** — Claude Code on the Mac that builds Shroud (Xcode selected with `xcode-select`,
-    Pen.app with the Pencil MCP server, Docker, Rust, Node 24 on the default PATH, the Android SDK
+    Quill with its MCP server (`pencraft`), Docker, Rust, Node 24 on the default PATH, the Android SDK
     at `~/Library/Android/sdk`). Runs Vera, Jonas, Lena and Ida (squad `Shroud MacBook`).
   - **Mac Grok** — the Grok CLI on the same Mac. Runs Nora.
   - **Windows Claude** — Claude Code on the Windows machine (Docker, Rust, Node on PATH, the Android
-    SDK; no Xcode, no Pen.app). Runs Soren, Freja, Saga and Emil (squad `Shroud Demoncore`).
+    SDK; no Xcode, no Quill design work). Runs Soren, Freja, Saga and Emil (squad `Shroud Demoncore`).
   - **Windows Grok** — the Grok CLI on the same Windows machine. Runs Liv.
   - **Docker Grok** — the Grok CLI in a Docker runner. Runs Mika and Henrik.
 - Access to `https://github.com/AsP3X/shroud` for the Mac and Windows runtimes (`gh auth login`),
@@ -52,7 +55,7 @@ This is the rule the restored texts carry, as the live workspace has it since 20
   the member merges `master`.
 
 Mika is the superior of both squads and the leader of each. Henrik routes the board under her, one
-squad per card, and leads neither; only the Mac squad touches `ios/` or edits `design/*.pen`
+squad per card, and leads neither; only the Mac squad touches `ios/` or edits `design/*.quill`
 ([routing.md](routing.md#two-squads)). Vera and Saga run only when the member asked
 for that person or mentioned them, or when Mika assigned them because it is absolutely necessary;
 [routing.md](routing.md#when-vera-and-saga-run) spells that out. Android is built and tested on

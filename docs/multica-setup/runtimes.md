@@ -15,16 +15,16 @@ Its name, ID and version are this machine's labels and are not portable.
 | Docker Grok | Grok (Docker runner) | `grok` | Docker runner · grok 1.0.77 (50ca579fa996) | unset | `Mika`, `[Docker] Development Manager - Henrik` | `bb1e366e-6c6b-4815-af0a-18c732c93103` |
 
 - **Mac Claude** — Claude Code on the member's MacBook, for squad `Shroud MacBook`. Needs Xcode
-  (selected with `xcode-select`), Pen.app with the Pencil MCP server, Docker, the Rust toolchain,
+  (selected with `xcode-select`), Quill with its MCP server (`pencraft`), Docker, the Rust toolchain,
   Node 24 on the default PATH and the Android SDK at `~/Library/Android/sdk` (platform 37, NDK
   30.0.16248370, CMake 4.1.2); see the project description. Every agent that touches `ios/` or edits
-  `.pen` files runs here.
+  `.quill` files runs here.
 - **Mac Grok** — the Grok CLI on the same MacBook. Nora runs here to run the same suites as the Mac
-  engineers, Android included, with the same toolchain; this runtime has no Pencil tools.
+  engineers, Android included, with the same toolchain; this runtime has no Quill tools.
 - **Windows Claude** — Claude Code on the Windows machine DESKTOP-BTQHK4R, for squad
   `Shroud Demoncore`. Needs Docker (for the server's Postgres and Redis test containers), the Rust
   toolchain, Node on PATH and the Android SDK (platform 37, NDK 30.0.16248370, CMake 4.1.2; Gradle
-  through `gradlew.bat`). No Xcode and no Pen.app: these agents never build `ios/` or edit `.pen`
+  through `gradlew.bat`). No Xcode and no Quill design work: these agents never build `ios/` or edit `.quill`
   files. The verification commands are in the "verification on Demoncore" section of each
   Demoncore agent's instructions.
 - **Windows Grok** — the Grok CLI on the same Windows machine. Liv runs here to run the same suites
