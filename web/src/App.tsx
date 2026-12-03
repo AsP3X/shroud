@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
+import { forgetAwaitingPhrase, isAwaitingPhrase } from "./awaitingPhrase";
 import { hasIdentity } from "./crypto/store";
 import { isVaultOpen } from "./crypto/vault";
 import { hasPin, needsPhrase } from "./crypto/vaultAccess";
@@ -57,7 +58,9 @@ export function App() {
     const snapshot = loadSession() ?? storedSessionMeta();
     if (!snapshot) {
       // Nobody is signed in here. Data without a session (a sign-in screen reached after the
-      // removal cleared the session) goes the way an interrupted wipe does.
+      // removal cleared the session, or chats waiting for their phrase) goes the way an
+      // interrupted wipe does.
+      forgetAwaitingPhrase();
       void (finishWipeOnLoad() ?? Promise.resolve()).then(clearRemovalMarker);
       return;
     }
@@ -67,8 +70,9 @@ export function App() {
   useEffect(() => onDeviceRemoved("app", removed), [removed]);
 
   // Locked, the token is sealed: ask the server with its hash whether this browser was removed.
+  // The same goes for a signed-out browser whose sealed chats wait for the phrase.
   const inShell = Boolean(session && keyed && !locked && !needsPinSetup);
-  const probing = Boolean(session) && !inShell && !sealing && !removal;
+  const probing = (Boolean(session) || isAwaitingPhrase()) && !inShell && !sealing && !removal;
   useEffect(() => {
     if (!probing) return;
     return watchForRemoval(removed);

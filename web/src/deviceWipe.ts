@@ -1,4 +1,5 @@
 import { api, ApiError } from "./api/client";
+import { AWAITING_PHRASE_KEY, isAwaitingPhrase } from "./awaitingPhrase";
 import { closeMediaDb, MEDIA_DB_NAME } from "./crypto/mediaCache";
 import { forgetPeerKeyCache } from "./crypto/peerIdentity";
 import { closeVault } from "./crypto/vault";
@@ -122,14 +123,17 @@ export function removeKeys(store: KeyStore, match: (key: string) => boolean): nu
 
 /**
  * Account data with no session to go with it: a logout from before this code existed, or a
- * wipe that never finished. Either way it belongs to nobody who is signed in.
+ * wipe that never finished. Either way it belongs to nobody who is signed in. Sealed chats that
+ * wait for their phrase (`awaitingPhrase.ts`) are not that, unless a wipe had already started.
  */
 export function hasOrphanedAccountData(store: KeyStore): boolean {
   const keys = storageKeys(store);
   // A wipe drops the token before it writes its marker, so a session here is a newer sign-in
   // and nothing on this page belongs to anyone else.
   if (keys.includes(SESSION_KEY)) return false;
-  return keys.includes(PENDING_KEY) || keys.some((key) => hasPrefix(key, ACCOUNT_PREFIXES));
+  if (keys.includes(PENDING_KEY)) return true;
+  if (isAwaitingPhrase(store)) return false;
+  return keys.some((key) => hasPrefix(key, ACCOUNT_PREFIXES));
 }
 
 /** What `verify` found in local storage besides its own marker. */
@@ -288,6 +292,7 @@ export async function beginWipe(): Promise<WipeInventory> {
     (key) =>
       key === SESSION_KEY ||
       key === TOKEN_HASH_KEY ||
+      key === AWAITING_PHRASE_KEY ||
       key === "shroud.last-active" ||
       key.startsWith("shroud.token."),
   );
@@ -407,8 +412,9 @@ export async function findLeftovers(): Promise<Leftover[]> {
 
 /**
  * Called before the app reads anything (session, theme). Finishes a wipe that was cut off, and
- * clears account data a past logout left behind. A signed-in browser is never touched, and
- * storage is not sealed: nothing is running yet, and the next login has to be able to write.
+ * clears account data a past logout left behind. A signed-in browser is never touched, nor are
+ * sealed chats waiting for their phrase, and storage is not sealed: nothing is running yet, and
+ * the next login has to be able to write.
  */
 export function finishWipeOnLoad(): Promise<void> | null {
   try {
