@@ -233,8 +233,19 @@ pub fn apns_device_removed(account_deleted: bool) -> Value {
 
 /// Tells a browser or the Android app the account just removed it; the service worker, or the
 /// app after asking `GET /auth/me`, starts the wipe.
-pub fn web_device_removed(account_deleted: bool) -> Value {
-    let mut payload = json!({ "v": 1, "kind": "device_removed" });
+///
+/// Human: One browser can hold the data of several accounts, so the message says which account
+/// and which of its devices went. The Web Push body is encrypted to the browser, so the push
+/// service never sees either id.
+/// Agent: `user` + `device` are the removed row's ids; clients that predate them read only
+/// `kind` and `reason`. The APNs wake stays without ids.
+pub fn web_device_removed(user_id: Uuid, device_id: Uuid, account_deleted: bool) -> Value {
+    let mut payload = json!({
+        "v": 1,
+        "kind": "device_removed",
+        "user": user_id,
+        "device": device_id,
+    });
     if account_deleted {
         payload["reason"] = json!("account_deleted");
     }
@@ -533,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn a_removal_wake_names_a_deleted_account_and_only_that() {
+    fn an_iphone_removal_wake_names_a_deleted_account_and_only_that() {
         assert_eq!(
             apns_device_removed(false),
             json!({ "aps": { "content-available": 1 }, "type": "device_removed" })
@@ -546,13 +557,29 @@ mod tests {
                 "reason": "account_deleted"
             })
         );
+    }
+
+    #[test]
+    fn a_web_removal_wake_names_the_account_and_device_that_went() {
+        let (user, device) = (Uuid::from_u128(1), Uuid::from_u128(2));
         assert_eq!(
-            web_device_removed(false),
-            json!({ "v": 1, "kind": "device_removed" })
+            web_device_removed(user, device, false),
+            json!({
+                "v": 1,
+                "kind": "device_removed",
+                "user": "00000000-0000-0000-0000-000000000001",
+                "device": "00000000-0000-0000-0000-000000000002"
+            })
         );
         assert_eq!(
-            web_device_removed(true),
-            json!({ "v": 1, "kind": "device_removed", "reason": "account_deleted" })
+            web_device_removed(user, device, true),
+            json!({
+                "v": 1,
+                "kind": "device_removed",
+                "user": "00000000-0000-0000-0000-000000000001",
+                "device": "00000000-0000-0000-0000-000000000002",
+                "reason": "account_deleted"
+            })
         );
     }
 

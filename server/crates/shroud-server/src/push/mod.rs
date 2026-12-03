@@ -136,6 +136,8 @@ pub struct SentPush {
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct RemovedDeviceWake {
     pub device_id: Uuid,
+    /// The account that removed it, named in the Web Push.
+    user_id: Uuid,
     apns_token: Option<String>,
     apns_environment: Option<String>,
     endpoint: Option<String>,
@@ -157,7 +159,7 @@ impl RemovedDeviceWake {
         sqlx::query_as::<_, Self>(
             r#"
             SELECT
-                d.id AS device_id,
+                d.id AS device_id, d.user_id,
                 pt.apns_token, pt.environment AS apns_environment,
                 w.endpoint, w.p256dh, w.auth, w.client AS web_client
             FROM devices d
@@ -451,7 +453,7 @@ impl PushService {
                 self.send_web(
                     wake.device_id,
                     &subscription,
-                    &payload::web_device_removed(account_deleted),
+                    &payload::web_device_removed(wake.user_id, wake.device_id, account_deleted),
                     &options,
                 )
                 .await;

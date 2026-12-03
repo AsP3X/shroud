@@ -321,7 +321,13 @@ async function runWorker(payload: unknown, windows: number, focused = -1): Promi
   return run;
 }
 
-const REMOVED_PUSH = { v: 1, kind: "device_removed" };
+// The server names the account and device; the cases below without them are an older server's.
+const REMOVED_PUSH = {
+  v: 1,
+  kind: "device_removed",
+  user: "00000000-0000-0000-0000-000000000001",
+  device: "00000000-0000-0000-0000-000000000002",
+};
 
 {
   // No tab open: the worker deletes what it can reach and leaves the marker.

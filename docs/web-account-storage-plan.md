@@ -825,8 +825,9 @@ plus `"reason": "account_deleted"` as today. `RemovedDeviceWake` already holds t
 - Nothing new is stored. The push body is encrypted to the browser (RFC 8291), so the push service
   does not see the ids. The browser knows both ids already.
 - Old web clients ignore unknown fields (`sw.js:61-64`, `:105-106`). The Android app receives the
-  same body through UnifiedPush (`routes/push.rs:1-11`); **unverified** that its parser tolerates
-  new fields — check `android/` before shipping.
+  same body through UnifiedPush (`routes/push.rs:1-11`); its parser reads only `kind` for a removal
+  (`PushContents.isDeviceRemoval`), which `PushContentsTest` and `PushDispatcherTest` check with the
+  new fields.
 - The APNs payload is not changed.
 - Tests to update: `push/payload.rs:550-555`, `tests/api_notifications.rs:1572`, `:1834`, `:2345`.
 - Docs: `docs/server-plan.md` near line 859.
@@ -1235,7 +1236,6 @@ about 14 to 18.5 working days, plus manual browser checks. D5 is not counted.
 ## 13. Not verified
 
 - The storage name format of `shroud.boxauth.*` (nothing writes it at this commit).
-- Whether the Android app's push parser tolerates the two new fields (§7.1).
 - The real cost of claiming plaintext items in the pool (§5.4).
 - The frame names in `design/webclient.quill` (the file was not opened).
 - That every deployment serves `index.html` with `no-cache`; only the nginx template was read.

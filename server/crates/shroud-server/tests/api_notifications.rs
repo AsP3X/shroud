@@ -143,6 +143,16 @@ async fn login_again(app: &axum::Router, who: &Account) -> Account {
     account(&body, &who.username)
 }
 
+/// The Web Push that tells `removed` to wipe: which account and which of its devices went.
+fn removal_wake(removed: &Account) -> Value {
+    json!({
+        "v": 1,
+        "kind": "device_removed",
+        "user": removed.user_id,
+        "device": removed.device_id,
+    })
+}
+
 async fn become_contacts(app: &axum::Router, a: &Account, b: &Account) {
     let (status, _) = call(
         app,
@@ -1567,10 +1577,7 @@ async fn a_removed_device_is_woken_and_told_to_wipe() {
     );
     assert_eq!(
         pushes_to(&state, browser.device_id),
-        vec![(
-            PushChannel::Web,
-            json!({ "v": 1, "kind": "device_removed" })
-        )]
+        vec![(PushChannel::Web, removal_wake(&browser))]
     );
     assert!(pushes_to(&state, phone.device_id).is_empty());
 
@@ -1785,6 +1792,52 @@ async fn a_device_without_an_alert_registration_gets_no_wake() {
     }
 }
 
+/// Human: The device a login signs out to make room learns which account lost it, like one removed
+/// from the Devices list, and no other device of the account is woken.
+#[tokio::test]
+async fn a_login_replacing_a_browser_names_it_in_the_wake() {
+    let Some((app, state)) = test_state().await else {
+        eprintln!("skipping a_login_replacing_a_browser_names_it_in_the_wake: no DATABASE_URL");
+        return;
+    };
+    let phone = register(&app).await;
+    let mut browsers = Vec::new();
+    for _ in 1..shroud_server::auth::MAX_DEVICES_PER_USER {
+        let browser = login_again(&app, &phone).await;
+        let endpoint = format!(
+            "https://updates.push.services.mozilla.com/wpush/v2/{}",
+            Uuid::new_v4()
+        );
+        assert_eq!(
+            register_web(&app, &browser, &endpoint).await,
+            StatusCode::NO_CONTENT
+        );
+        browsers.push(browser);
+    }
+    let replaced = browsers.remove(1);
+
+    let body = auth(
+        &app,
+        "/api/v1/auth/login",
+        json!({
+            "username_hash": shroud_server::auth::username_hash_b64(&phone.username),
+            "password": "correct-horse-battery",
+            "replace_device_id": replaced.device_id,
+        }),
+    )
+    .await;
+    let newcomer = account(&body, &phone.username);
+
+    assert_eq!(
+        pushes_to(&state, replaced.device_id),
+        vec![(PushChannel::Web, removal_wake(&replaced))]
+    );
+    assert_ne!(newcomer.device_id, replaced.device_id);
+    for kept in browsers.iter().chain([&phone, &newcomer]) {
+        assert!(pushes_to(&state, kept.device_id).is_empty());
+    }
+}
+
 #[tokio::test]
 async fn deleting_the_account_wakes_its_other_devices() {
     let Some((app, state)) = test_state().await else {
@@ -1827,12 +1880,11 @@ async fn deleting_the_account_wakes_its_other_devices() {
     )
     .await;
     assert!(status.is_success(), "{status} {body}");
+    let mut deleted = removal_wake(&browser);
+    deleted["reason"] = json!("account_deleted");
     assert_eq!(
         pushes_to(&state, browser.device_id),
-        vec![(
-            PushChannel::Web,
-            json!({ "v": 1, "kind": "device_removed", "reason": "account_deleted" })
-        )]
+        vec![(PushChannel::Web, deleted)]
     );
     for device in [&other, &browser] {
         let (_, body) = session_status(&app, &token_hash(&device.token)).await;
@@ -2342,7 +2394,7 @@ async fn a_removed_android_app_is_woken_and_told_to_wipe() {
     let wake = sent_to(&state, android.device_id);
     assert_eq!(wake.len(), 1, "{wake:?}");
     assert_eq!(wake[0].channel, PushChannel::UnifiedPush);
-    assert_eq!(wake[0].payload, json!({ "v": 1, "kind": "device_removed" }));
+    assert_eq!(wake[0].payload, removal_wake(&android));
     assert_eq!(options_of(&wake[0]), (DAY, Urgency::High, None));
     let left: i64 =
         sqlx::query_scalar("SELECT count(*) FROM web_push_subscriptions WHERE device_id = $1")
