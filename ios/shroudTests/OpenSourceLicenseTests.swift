@@ -53,6 +53,14 @@ struct OpenSourceLicenseTests {
         #expect(qwen?.text.contains("debug-build test model") == false)
     }
 
+    /// Nothing downloads a Whisper model any more (security audit L16); one from an earlier version
+    /// may still be on the device, so its license stays listed.
+    @Test func theWhisperEntryDoesNotSayTheModelIsDownloaded() throws {
+        let whisper = try #require(licenses.first { $0.id == "whisper-model" })
+        #expect(!whisper.text.contains("Shroud downloads"))
+        #expect(whisper.text.contains("Shroud no longer downloads this model."))
+    }
+
     @Test func sortedByName() {
         let names = licenses.map { $0.name.lowercased() }
         #expect(names == names.sorted())

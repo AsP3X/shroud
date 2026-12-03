@@ -76,8 +76,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-The Core ML conversion Shroud downloads on first use comes from Argmax
-(huggingface.co/argmaxinc/whisperkit-coreml), also under the MIT License.
+Shroud no longer downloads this model. Earlier versions downloaded it on first
+use and may have left it on this device. Their Core ML conversion comes from
+Argmax (huggingface.co/argmaxinc/whisperkit-coreml), also under the MIT License.
 """
 
 # WebRTC.xcframework.zip (ios/Vendor/WebRTC) is stasel/WebRTC 153.0.0, Chromium M153. Besides
