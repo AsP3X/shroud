@@ -9,7 +9,7 @@ were written without Xcode or an Android SDK and have been built and tested sinc
 builds with no project warnings and its unit tests pass (`19c6a0cd`, `5c988ac6`, 983 tests), and
 the full Android check passes (`728e0d5d`, 4079 tests, 0 failures). M8 was checked on a locked
 iPhone on 2026-12-02; L17 was checked on one over IPv4 and IPv6 that day, not over NAT64, and
-L15 only in the simulator. The deploy scripts' H5 changes were not run against Docker in this
+L15 on one the day after, for pasting on the phone but not for staying off other devices. The deploy scripts' H5 changes were not run against Docker in this
 review. The [November audit](security-audit-2026-11.md) re-checked these fixes.
 
 Severity is what an attacker gains, weighted by what they need first. "Server" in a client finding
@@ -34,7 +34,7 @@ means a malicious or compromised Shroud server, which the E2EE design is meant t
 | M8 | Medium | iOS | A locked phone trusts any identity key the server sends (server) | Fixed |
 | M9 | Medium | Web, iOS, Android | The contact username book is stored unsealed (iOS: also in backups) | Fixed |
 | M10 | Medium | Deploy | The operator console shares an origin and cookie path with the messenger | Fixed (opt-in `ADMIN_HOST`) |
-| L1–L19 | Low | various | See [Low](#low) | Fixed (L15: iPhone check owed; L17: not checked over NAT64) |
+| L1–L19 | Low | various | See [Low](#low) | Fixed (L15: not checked against a second device; L17: not checked over NAT64) |
 | — | Deps | Rust, npm | `h2`, `rustls`, `rustls-webpki`, `webpki-roots` advisories; Vite/sharp in the web toolchain | Fixed |
 
 ## High
@@ -643,9 +643,12 @@ run (no Xcode or Android SDK where they were written).
   it, and it still clears after 60 s. The fallback write uses the same options instead of
   `pasteboard.string = …`, which synced and never expired. Checked in the simulator
   (2026-12-02, iOS 27.0): a copied phrase is read from outside the app (`simctl pbpaste`) and is
-  gone when read again 75 s later. Still to check on an iPhone: that it pastes into Notes (the comment
-  this replaces said `.localOnly` broke that, against Apple's documentation, "not available to
-  other devices") and does not reach another device.
+  gone when read again 75 s later. On an iPhone 17 Pro Max (2026-12-03) a made-up
+  phrase copied by `PhraseCopyDeviceTests` (skipped without `TEST_RUNNER_SHROUD_COPY_CHECK`) pastes
+  into Notes; the comment this replaces said `.localOnly` broke that. Not checked: that it does not
+  reach another device. Ordinary text copied on the iPhone did not arrive on the test Mac either
+  (2026-12-02), so its absence there would prove nothing; this rests on Apple's documentation of
+  `.localOnly` ("not available to other devices").
 - **L16 (iOS):** voice notes now use Qwen3-ASR, and `PinnedModelDownloader` checks the size and
   SHA-256 of every file it downloads. WhisperKit stays only as a test model on the Developer
   screen of debug builds, where a run could still fetch its Core ML folder and tokenizer from
