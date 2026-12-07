@@ -15,12 +15,15 @@ import {
   isVaultOpen,
   openVaultWithPin,
   pinVerifier,
-  sealForStorage,
   setVaultPin,
   vaultHasPin,
   vaultName,
+  vaultNames,
   vaultPinGuard,
   vaultPinLength,
+  vaultRaw,
+  vaultRemove,
+  vaultSet,
   type PinUnlock,
 } from "./vault";
 
@@ -61,7 +64,7 @@ function legacyPinKey(userId: string): string {
 
 function readLegacyPin(userId: string): LegacyPinRecord | null {
   try {
-    const raw = localStorage.getItem(legacyPinKey(userId));
+    const raw = vaultRaw(legacyPinKey(userId), userId);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as LegacyPinRecord;
     return parsed.salt && parsed.hash ? parsed : null;
@@ -190,37 +193,15 @@ export async function abandonPin(userId: string): Promise<void> {
 /** "Forgot PIN": only the phrase can open the vault until a new PIN is chosen. */
 export function clearPin(userId: string): void {
   forgetVaultPin(userId);
-  try {
-    localStorage.removeItem(legacyPinKey(userId));
-  } catch {
-    /* storage unavailable */
-  }
+  vaultRemove(legacyPinKey(userId), userId);
 }
 
-/** Every storage name in `localStorage`, read before any is changed (writes reindex). */
-function storageNames(): string[] {
-  const names: string[] = [];
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const name = localStorage.key(i);
-      if (name !== null) names.push(name);
-    }
-  } catch {
-    /* storage unavailable */
-  }
-  return names;
-}
-
-/** Seals `value` under `name`, then removes the plaintext at `from` (which may be the same name). */
-function reseal(from: string, name: string, value: string): void {
-  const sealed = sealForStorage(name, value);
-  if (sealed === null) return;
-  try {
-    localStorage.setItem(name, sealed);
-    if (from !== name) localStorage.removeItem(from);
-  } catch {
-    /* quota: the next unlock tries again */
-  }
+/**
+ * Seals `value` under `name`, then removes the plaintext at `from` (which may be the same name).
+ * A write that fails (quota) removes nothing: the next unlock tries again.
+ */
+function reseal(from: string, name: string, value: string, me: string): void {
+  if (vaultSet(name, value) && from !== name) vaultRemove(from, me);
 }
 
 /**
@@ -233,21 +214,18 @@ export async function sealLegacyStorage(userId: string): Promise<void> {
   sealSessionToken();
   const me = userId.toLowerCase();
   const inPlace = sealedInPlace(me);
-  for (const name of storageNames()) {
-    let value: string | null;
-    try {
-      value = localStorage.getItem(name);
-    } catch {
-      continue;
-    }
+  // This account's items and those whose name does not say whose they are; another account's
+  // named items wait for its own unlock.
+  for (const name of vaultNames("", me)) {
+    const value = vaultRaw(name, me);
     if (value === null) continue;
 
     if (name === legacyPinKey(userId)) {
-      localStorage.removeItem(name);
+      vaultRemove(name, me);
       continue;
     }
     if (inPlace.includes(name) && !isSealedValue(value)) {
-      reseal(name, name, value);
+      reseal(name, name, value, me);
       continue;
     }
     const prefix = LEGACY_PREFIXES.find((p) => name.startsWith(p));
@@ -262,14 +240,14 @@ export async function sealLegacyStorage(userId: string): Promise<void> {
       // The ids move into the sealed value, which is where the chat list reads them.
       try {
         const preview = JSON.parse(value) as Record<string, unknown>;
-        if (peer) reseal(name, target, JSON.stringify({ ...preview, me, peer }));
-        else localStorage.removeItem(name);
+        if (peer) reseal(name, target, JSON.stringify({ ...preview, me, peer }), me);
+        else vaultRemove(name, me);
       } catch {
-        localStorage.removeItem(name);
+        vaultRemove(name, me);
       }
       continue;
     }
-    reseal(name, target, value);
+    reseal(name, target, value, me);
   }
   await dropUnsealedMediaBlobs();
 }

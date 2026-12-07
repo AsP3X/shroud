@@ -2,6 +2,7 @@ import { gcm } from "@noble/ciphers/aes.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { accountKey, parseAccountKey } from "../accountStorage";
 import { storageSealed } from "../storageSeal";
 import { b64ToBytes, bytesToB64, bytesToHex, randomBytes, utf8, utf8decode } from "./bytes";
 
@@ -79,7 +80,7 @@ function unseal(key: Uint8Array, combined: Uint8Array, aad: string): Uint8Array 
 
 function readRecord(userId: string): VaultRecord | null {
   try {
-    const raw = localStorage.getItem(recordKey(userId));
+    const raw = localStorage.getItem(accountKey(userId, recordKey(userId)));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as VaultRecord;
     if (parsed.v !== 1 || !parsed.salt || !parsed.phrase || !parsed.iter) return null;
@@ -91,7 +92,7 @@ function readRecord(userId: string): VaultRecord | null {
 
 function writeRecord(userId: string, record: VaultRecord): void {
   if (storageSealed()) return;
-  localStorage.setItem(recordKey(userId), JSON.stringify(record));
+  localStorage.setItem(accountKey(userId, recordKey(userId)), JSON.stringify(record));
 }
 
 /** What a PIN turns into: the server's auth key, and the local half of the wrap key. */
@@ -329,13 +330,73 @@ export function isSealedValue(stored: string | null): boolean {
   return Boolean(stored?.startsWith(SEALED_TAG));
 }
 
-/** Reads and opens one sealed `localStorage` item. */
-export function vaultGet(name: string): string | null {
+/*
+ * Every read, write, listing and removal of an account item in `localStorage` goes through the
+ * functions below; the storage key comes from `accountKey`. Callers pass the logical name (the
+ * item's legacy name), which is also its AAD.
+ *
+ * `userId` names the account an item belongs to. Left out, it is the open vault's account.
+ * With no account at all (locked, none named) or `null`, an item is looked up under its legacy
+ * name, and a listing covers every account's items: what this browser has always done.
+ */
+
+type Owner = string | null | undefined;
+
+function ownerOf(userId: Owner): string | null {
+  if (userId === null) return null;
+  return userId?.toLowerCase() ?? open?.userId ?? null;
+}
+
+/** Storage key of a logical name. Throws for a bad id or a name that is no account item. */
+function storageKey(name: string, userId: Owner): string {
+  const owner = ownerOf(userId);
+  return owner ? accountKey(owner, name) : name;
+}
+
+/** The stored value as it is: sealed, or a pre-vault value in the clear. Null when absent. */
+export function vaultRaw(name: string, userId?: string | null): string | null {
   try {
-    return openFromStorage(name, localStorage.getItem(name));
+    return localStorage.getItem(storageKey(name, userId));
   } catch {
     return null;
   }
+}
+
+/** Whether the item is stored, readable or not. */
+export function vaultHas(name: string, userId?: string | null): boolean {
+  return vaultRaw(name, userId) !== null;
+}
+
+/** Reads and opens one sealed item of the open account under `aad` (the plaintext cache's own). */
+export function vaultRead(name: string, aad: string): string | null {
+  if (!open) return null;
+  try {
+    return openFromStorage(name, localStorage.getItem(storageKey(name, undefined)), aad);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Seals and writes one item of the open account under `aad`. Returns false — and writes
+ * nothing — while the vault is locked or storage is sealed: an account item is never stored in
+ * the clear.
+ */
+export function vaultWrite(name: string, value: string, aad: string): boolean {
+  if (storageSealed()) return false;
+  const sealed = sealForStorage(name, value, aad);
+  if (sealed === null) return false;
+  try {
+    localStorage.setItem(storageKey(name, undefined), sealed);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Reads and opens one sealed `localStorage` item. */
+export function vaultGet(name: string): string | null {
+  return vaultRead(name, name);
 }
 
 /**
@@ -343,15 +404,38 @@ export function vaultGet(name: string): string | null {
  * vault is locked: an account item is never stored in the clear.
  */
 export function vaultSet(name: string, value: string): boolean {
-  if (storageSealed()) return false;
-  const sealed = sealForStorage(name, value);
-  if (sealed === null) return false;
+  return vaultWrite(name, value, name);
+}
+
+/** Removes one item. Works while locked: forgetting needs no key. */
+export function vaultRemove(name: string, userId?: string | null): void {
   try {
-    localStorage.setItem(name, sealed);
-    return true;
+    localStorage.removeItem(storageKey(name, userId));
   } catch {
-    return false;
+    /* storage unavailable */
   }
+}
+
+/**
+ * Logical names that start with `prefix`, in storage order, read before any is changed (writes
+ * reindex): the account's own items and those whose legacy name does not say whose they are.
+ * `null`, or no account at all, lists every account's.
+ */
+export function vaultNames(prefix: string, userId?: string | null): string[] {
+  const owner = ownerOf(userId);
+  const names: string[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      const parsed = key === null ? null : parseAccountKey(key);
+      if (!parsed || !parsed.logicalName.startsWith(prefix)) continue;
+      if (owner && parsed.userId !== null && parsed.userId !== owner) continue;
+      names.push(parsed.logicalName);
+    }
+  } catch {
+    /* storage unavailable */
+  }
+  return names;
 }
 
 /* --- media (IndexedDB) ---------------------------------------------------------------------- */

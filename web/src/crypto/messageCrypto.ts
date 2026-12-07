@@ -12,7 +12,7 @@ import {
 } from "./ratchet";
 import { openBox, sealBox, type SealedBox } from "./sealedBox";
 import { storageSealed } from "../storageSeal";
-import { isVaultOpen, vaultGet, vaultName, vaultSet } from "./vault";
+import { isVaultOpen, vaultGet, vaultName, vaultRemove, vaultSet } from "./vault";
 
 export type RatchetEnvelope = {
   v: number;
@@ -65,12 +65,7 @@ export function saveRatchet(ourUserId: string, peerUserId: string, session: Ratc
 /** Drops the session so the next message starts from the peer's current identity key. */
 export function deleteRatchet(ourUserId: string, peerUserId: string): void {
   const name = ratchetStorageName(ourUserId, peerUserId);
-  if (!name) return;
-  try {
-    localStorage.removeItem(name);
-  } catch {
-    /* the next send finds whatever is still there */
-  }
+  if (name) vaultRemove(name);
 }
 
 function peekVersion(data: Uint8Array): number | null {

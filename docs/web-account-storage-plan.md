@@ -1,7 +1,7 @@
 # Per-account storage in the web client — implementation plan
 
 **Status:** proposed 2026-12-03. The owner accepted all seven recommendations (§11) the same day.
-Nothing here is built.
+Steps 1 and 2 are built (step 1 in `3b9a820a`); steps 3 to 10 are not.
 **Base:** `dev` at `f8f72206`. Every `file:line` below was read at that commit.
 **Scope:** `web/` and one small server change. iOS and Android are not touched.
 **Issue:** AsP3X/shroud#9 (follow-up to the fix in `f8f72206`).
@@ -941,6 +941,8 @@ Commit messages follow `.cursor/rules/git-commits.mdc`. No AI attribution.
 
 ### Step 1 — Server: removal push names account and device
 
+**Built** in `3b9a820a`.
+
 - **Files:** `server/crates/shroud-server/src/push/payload.rs` (`web_device_removed`),
   `push/mod.rs` (`RemovedDeviceWake`, `send_removal_wakes`), `routes/devices.rs`, `routes/auth.rs`
   (the callers), `docs/server-plan.md`.
@@ -956,18 +958,43 @@ Commit messages follow `.cursor/rules/git-commits.mdc`. No AI attribution.
 
 ### Step 2 — Web: one door to account storage (no behaviour change)
 
+**Built.** What was built differs from the text below in these points:
+
+- A sixth function, `vaultRaw(name, userId?)`, returns the stored value as it is (sealed, or
+  pre-vault plaintext). The pre-vault identity, the old PIN hash and `sealLegacyStorage` need it.
+- `vaultRemove`, `vaultHas`, `vaultRaw` and `vaultNames` take an optional `userId`: left out, the
+  open vault's account. While locked they still work, because today's callers remove and list
+  without a key. With no account known, or `null`, an item is looked up under its legacy name and
+  a listing covers every account's items, as before. `clearSession` passes `null` on purpose, so it
+  still removes every account's sealed token (P11) in the same order. Step 3 narrows it.
+- `parseAccountKey` reads the owner from names that end in a user id (`vault`, `identity`,
+  `token`, `contact-names`, `contact-names.published`, `pin`). For hashed names, pre-vault
+  names and `transcription.languageStats` it returns `userId: null`, because the name does not
+  say. It never guesses. It returns null for browser items and for the clear single-slot items
+  (`token-hash`, `device-anchor`, `awaiting-phrase`, `wipe-pending`), which step 3 handles.
+- `accountKey` refuses a non-UUID id and also a name that is no account item.
+- The legacy PIN hash `shroud.pin.<uid>` goes through the vault functions too. §2.1 keeps it
+  under its legacy name, so step 3's `accountKey` must return `shroud.pin.` names unchanged.
+- Still outside the vault functions, on purpose: `shroud.session`, `shroud.last-active` and
+  the browser items of §2.2; the clear single-slot items (`session.ts`, `deviceRemoval.ts`,
+  `awaitingPhrase.ts`, `deviceWipe.ts`), which step 3 moves into `accountStorage.ts`; and the
+  whole-origin wipe in `deviceWipe.ts`, which steps 3 and 4 change.
+
 - **Files:** `web/src/crypto/vault.ts` (add `vaultRemove`, `vaultHas`, `vaultRead`, `vaultWrite`,
-  `vaultNames`), and the callers that touch `localStorage` with an account name:
-  `crypto/plaintextCache.ts:99`, `:124`, `:142`, `:180`, `:188-221`; `crypto/messageCrypto.ts:70`;
-  `contactNames.ts:44`; `crypto/store.ts:20`, `:29`, `:52`, `:87`; `voice/language.ts:172-216`;
-  `crypto/vaultAccess.ts:194`, `:201-273`; `session.ts:150`, `:261-264`. New
-  `web/src/accountStorage.ts` with `accountKey` **returning the legacy name** for now.
+  `vaultNames`; the vault record at `:82`, `:94`), and the callers that touch `localStorage` with
+  an account name: `crypto/plaintextCache.ts:99`, `:124`, `:142`, `:180`, `:188-223`;
+  `crypto/messageCrypto.ts:70`; `contactNames.ts:44`; `crypto/store.ts:20`, `:29`, `:52`, `:87`;
+  `voice/language.ts:172-216`; `crypto/vaultAccess.ts:64`, `:194`, `:201-273`; `session.ts:150`,
+  `:261-264`. New `web/src/accountStorage.ts` with `accountKey` **returning the legacy name** for
+  now.
 - **Tests first:** `accountStorage.selftest.ts`: `accountKey`/`parseAccountKey` round-trip; a bad
   id is refused. `storageNames.selftest.ts`: run a scripted session (save identity, session,
   ratchet, preview, plaintext, peer key, contact names, statistics) and assert every key in
   localStorage is on an allow-list; fails when a new kind is added without a decision.
 - **Accept:** all selftests pass; storage after the scripted session is byte-for-byte what
-  `f8f72206` writes (golden snapshot of key names).
+  `f8f72206` writes (golden snapshot of key names). As built, the snapshot
+  (`storageNames.snapshot.json`, recorded at `3b9a820a`, whose web app code equals `f8f72206`; only a selftest differs) logs
+  every write and delete in order, with clear values and the AAD each sealed value opens under.
 - **Browser check:** sign in, send, lock, unlock, log out; nothing differs.
 - **Risk:** low; it is a refactor. **Rollback:** revert.
 - **Commit:** `TASK: Route every read and write of account storage in the web client through the vault module.`

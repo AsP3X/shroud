@@ -2,7 +2,7 @@ import type { Session } from "./api/client";
 import { HIDE_LOCK_MS, IDLE_MS, lockIsDue } from "./autoLockDue";
 import { awaitPhrase, endPhraseWait } from "./awaitingPhrase";
 import { forgetPeerKeyCache } from "./crypto/peerIdentity";
-import { closeVault, hasVault, isVaultOpen, onVaultOpen, vaultGet, vaultSet } from "./crypto/vault";
+import { closeVault, hasVault, isVaultOpen, onVaultOpen, vaultGet, vaultNames, vaultRemove, vaultSet } from "./crypto/vault";
 import { TOKEN_HASH_KEY, tokenHash } from "./deviceRemoval";
 import { storageSealed } from "./storageSeal";
 
@@ -147,7 +147,7 @@ export function saveSession(session: Session): void {
   const userId = session.user.id.toLowerCase();
   liveToken = { userId, token: session.token };
   // A new login supersedes whatever token the vault held; unlocking must not bring it back.
-  localStorage.removeItem(sealedTokenKey(userId));
+  vaultRemove(sealedTokenKey(userId), userId);
   localStorage.setItem(TOKEN_KEY, JSON.stringify(storedMeta(session)));
   // Only once the session is stored: a tab closed in between must not leave the chats unprotected.
   endPhraseWait(userId);
@@ -258,10 +258,8 @@ export function clearSession(): void {
   // No session here means it was cleared before; the hash is then the kept chats' own.
   if (userId && !keepsChats) localStorage.removeItem(TOKEN_HASH_KEY);
   localStorage.removeItem(LAST_ACTIVE_KEY);
-  for (let i = localStorage.length - 1; i >= 0; i--) {
-    const key = localStorage.key(i);
-    if (key?.startsWith(SEALED_TOKEN_PREFIX)) localStorage.removeItem(key);
-  }
+  // Every account's sealed token, last stored first, as before (plan P11; step 3 narrows it).
+  for (const name of vaultNames(SEALED_TOKEN_PREFIX, null).reverse()) vaultRemove(name, null);
   sessionStorage.removeItem(TOKEN_KEY);
   sessionStorage.removeItem(LOCKED_KEY);
   sessionStorage.removeItem(TAB_LIVE_KEY);
