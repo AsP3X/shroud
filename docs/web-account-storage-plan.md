@@ -1,7 +1,8 @@
 # Per-account storage in the web client — implementation plan
 
 **Status:** proposed 2026-12-03. The owner accepted all seven recommendations (§11) the same day.
-Steps 1 and 2 are built (step 1 in `3b9a820a`); steps 3 to 10 are not.
+Steps 1 and 2 are built (step 1 in `3b9a820a`, step 2 in `f52b3c49`). Step 3 is split in two:
+3a (localStorage) is built, 3b (media) is not. Steps 4 to 10 are not built.
 **Base:** `dev` at `f8f72206`. Every `file:line` below was read at that commit.
 **Scope:** `web/` and one small server change. iOS and Android are not touched.
 **Issue:** AsP3X/shroud#9 (follow-up to the fix in `f8f72206`).
@@ -1000,6 +1001,49 @@ Commit messages follow `.cursor/rules/git-commits.mdc`. No AI attribution.
 - **Commit:** `TASK: Route every read and write of account storage in the web client through the vault module.`
 
 ### Step 3 — Web: the new layout and the migration
+
+Split in two on 2026-12-07, each with its own review and commit: **3a** localStorage (built),
+**3b** the media database per account and its migration (not built; its tests use the
+`fake-indexeddb` dev dependency). As built, 3a differs from the text below in these points:
+
+- **When it runs.** `migrateOnLoad` runs from `storageBoot.ts`, the first import of `main.tsx`,
+  not from `main.tsx`'s body: `session.ts` reads storage while it is imported (14 idle days sign
+  out there), before any statement of `main.tsx` runs.
+- **No account is erased by the migration itself.** An account with named items but no vault,
+  who is not signed in, has them moved to its own namespace, not deleted (§5.2 step 5). Clear
+  `preview.<owner>.<peer>` and `ratchet.<owner>.<peer>` go to their owner's namespace, whoever it
+  is (step 7). Such a namespace is a leftover and is erased by `finishWipeOnLoad` at the moment
+  `f8f72206` would have swept it: on a load without a session. This keeps principle 1 literal.
+- **Clear `pt.<message id>`** goes to the signed-in account, else the kept one, else it stays
+  where it is (step 7 said: deleted when nobody is signed in).
+- **An older build's interrupted wipe, and old leftovers** (§5.2 steps 2 and 3): the migration
+  leaves them alone and `finishWipeOnLoad` sweeps the whole browser, as today. The wipe is still
+  whole-origin in 3a, so there is nothing per account to spare yet; step 4 makes the marker per
+  account. A stale marker beside a session is removed (today it stayed).
+- **Single slots** (§5.2 step 6): when nobody is signed in or noted as waiting, but exactly one
+  vault is stored, the token hash and device anchor go to that vault's account.
+- **The leftover rule** (`deviceWipe.ts`): with a kept account or a legacy pool present, only the
+  namespaces nobody keeps are erased, one at a time; browser items, databases and caches stay.
+  With none, the whole browser is swept, as before.
+- **Removal check:** it asks with the signed-in account's hash, else the most recently kept one's.
+  `forgetAwaitingPhrase` (`App.tsx:63`) still unmarks every kept account, as the one note did:
+  until step 5 names the account, a removal of a signed-out browser wipes everything (P3, P4).
+- **`clearSession`** removes only the signing-out account's sealed token (P11). A sign-out without
+  a vault does not remove the hash and anchor at once; the next load's leftover rule does.
+- **The legacy PIN hash** `shroud.pin.<uid>` keeps its name: `accountKey` returns it unchanged.
+- **Claiming** (`claimLegacyPool`) runs at the end of `sealLegacyStorage` (every vault opening),
+  and again from the shell once its chats and contacts are loaded. It is not sliced; its cost is
+  still unmeasured (§5.4).
+- **Not covered in 3a:** §10.3 "B logs out before A returns" and "B removed while locked" need the
+  per-account wipe of step 4. §10.4 "a media batch" belongs to 3b.
+- **Fixtures:** `web/src/storageMigration.fixtures.json`, written by
+  `web/scripts/legacyStorageFixtures.ts` running against the `f8f72206` sources.
+- **Browser check (3a), 2026-12-07:** a profile filled by the `f8f72206` build (A kept with
+  chats, C signed in with chats, both with the same peer) loaded under the new build: only
+  namespaced account keys plus the pool; C unlocked and claimed exactly its five items; C's chat
+  and a new message over the moved ratchet worked both ways; C signed out (two kept accounts, a
+  reload erased nothing); A signed in with the phrase, claimed the rest, the pool record went,
+  and A's chats were all there. Media was not part of it (3b).
 
 - **Files:** `accountStorage.ts` (real mapping), `crypto/vault.ts` (keys by open user; record under
   the namespace; `createVault` clears the namespace's sealed items), `crypto/mediaCache.ts`

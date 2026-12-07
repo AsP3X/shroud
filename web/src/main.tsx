@@ -1,3 +1,6 @@
+// First of all, before any module reads storage while it loads (session.ts does): move a browser
+// from the legacy layout to per-account names (docs/web-account-storage-plan.md §5).
+import "./storageBoot";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";

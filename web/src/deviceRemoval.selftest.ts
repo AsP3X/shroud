@@ -4,6 +4,7 @@
  * Run from web/: npx esbuild src/deviceRemoval.selftest.ts --bundle --platform=node --format=esm | node --input-type=module
  */
 import { readFileSync } from "node:fs";
+import { accountKey } from "./accountStorage";
 import {
   clearRemovalMarker,
   installRemovalMessages,
@@ -13,7 +14,6 @@ import {
   removalPending,
   removedWhileClosed,
   signalDeviceRemoved,
-  TOKEN_HASH_KEY,
   tokenHash,
   watchForRemoval,
 } from "./deviceRemoval";
@@ -27,6 +27,10 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 /* --- the page's world ---------------------------------------------------------------------- */
 
 const memory = new Map<string, string>();
+// Signed in (locked): the hash asked with is this account's own.
+const ME = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
+const TOKEN_HASH_KEY = accountKey(ME, "shroud.token-hash");
+memory.set("shroud.session", JSON.stringify({ token: "", user: { id: ME, username: "ada" }, device: { id: "d1" } }));
 const page = { hidden: false };
 const docListeners = new Map<string, Set<() => void>>();
 const winListeners = new Map<string, Set<() => void>>();
@@ -91,7 +95,7 @@ Object.defineProperty(globalThis, "fetch", {
 // SHA-256("abc"), standard Base64 with padding — the server's `token_hash`.
 check(tokenHash("abc") === "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=", "known SHA-256 vector");
 check(tokenHash("ü") !== tokenHash("u"), "hashes the UTF-8 bytes");
-check(TOKEN_HASH_KEY === "shroud.token-hash", "the key the wipe's prefixes cover");
+check(TOKEN_HASH_KEY === `shroud.a.${ME}.token-hash`, "each account keeps its own hash");
 
 /* --- asking while locked ------------------------------------------------------------------- */
 

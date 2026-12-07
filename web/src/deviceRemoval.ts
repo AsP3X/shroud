@@ -1,5 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2.js";
+import { readTokenHash as readAccountTokenHash, sessionUserId } from "./accountStorage";
 import { api } from "./api/client";
+import { keptAccounts } from "./awaitingPhrase";
 import { bytesToB64, utf8 } from "./crypto/bytes";
 
 /*
@@ -25,15 +27,22 @@ import { bytesToB64, utf8 } from "./crypto/bytes";
  * every token presented to it, so the hash cannot authenticate, and it says nothing about the
  * account beyond "a session existed".
  */
-export const TOKEN_HASH_KEY = "shroud.token-hash";
 
 export function tokenHash(token: string): string {
   return bytesToB64(sha256(utf8(token)));
 }
 
+/**
+ * The hash to ask with: the signed-in account's, or else the most recently kept account's. Until
+ * the server is asked about every account (plan step 5), that is the one a removal is looked for.
+ */
 export function readTokenHash(): string | null {
+  const userId = sessionUserId() ?? keptAccounts()[0] ?? null;
+  const own = userId ? readAccountTokenHash(userId) : null;
+  if (own) return own;
   try {
-    return localStorage.getItem(TOKEN_HASH_KEY);
+    // A legacy slot the migration could not move yet (plan §5.6); it is that same account's.
+    return localStorage.getItem("shroud.token-hash");
   } catch {
     return null;
   }

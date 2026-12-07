@@ -5,11 +5,13 @@
  * cache", "Forgot PIN" and a sign-out that keeps the chats; then a browser from before the vault
  * sealed on its first unlock.
  *
- * Every write and delete is logged and compared with `storageNames.snapshot.json`, recorded at
- * `3b9a820a` before account storage went through one door (docs/web-account-storage-plan.md,
- * step 2). Hashed names are numbered by first appearance; sealed values must still open under
- * the AAD they were sealed with. A key that matches no allow-listed kind fails the run: a new
- * kind of account item needs a decision in the plan first.
+ * Every write and delete is logged and compared with `storageNames.snapshot.json`. It was
+ * recorded at `3b9a820a`, before account storage went through one door
+ * (docs/web-account-storage-plan.md, step 2), and re-recorded when each account got its own
+ * namespace (step 3): the names changed then, the values and their AADs did not. Hashed names are
+ * numbered by first appearance; sealed values must still open under their logical (legacy) name
+ * as AAD. A key that matches no allow-listed kind fails the run: a new kind of account item needs
+ * a decision in the plan first.
  *
  * Run `node scripts/selftest.mjs storageNames`. To re-record after a deliberate change, run it
  * with `SHROUD_RECORD_SNAPSHOT=1` in the environment of the bundled script.
@@ -105,6 +107,8 @@ const { markPeerKeyVerified, peerIdentityPublic } = await import("./crypto/peerI
 const { contactName, forgetContactName, rememberContactName, syncContactNames } = await import("./contactNames");
 const { history, record } = await import("./voice/language");
 const { clearSession, loadSession, lockNow, saveSession } = await import("./session");
+const { parseAccountKey } = await import("./accountStorage");
+const { migrateOnLoad } = await import("./storageMigration");
 
 function check(ok: boolean, message: string): void {
   if (!ok) throw new Error(message);
@@ -124,7 +128,9 @@ peerIdentityKey = bytesToB64(peerIdentity.agreementPublic);
 /** Kinds whose plaintext changes from run to run (random keys inside). */
 const RANDOM_PLAINTEXT = [/^shroud\.identity\./, /^shroud\.ratchet\./];
 
-describeValue = (key, value) => {
+describeValue = (storageKey, value) => {
+  // The AAD is the logical name, whatever namespace the item is stored in.
+  const key = parseAccountKey(storageKey)?.logicalName ?? storageKey;
   if (value.startsWith("e1.")) {
     if (!isVaultOpen()) return "sealed (vault locked)";
     const random = RANDOM_PLAINTEXT.some((re) => re.test(key));
@@ -142,12 +148,23 @@ describeValue = (key, value) => {
     const parsed = JSON.parse(value) as Record<string, unknown>;
     return `vault record v=${parsed.v} iter=${parsed.iter} len=${parsed.len} guard=${parsed.guard} fields=${Object.keys(parsed).sort().join(",")}`;
   }
+  if (RANDOM_PLAINTEXT.some((re) => re.test(key))) return "clear, random content";
   if (/^\d{13}$/.test(value)) return "<time>";
+  if (/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value)) return "<iso time>";
   return value;
 };
 
 /** Every name today's code may write. Anything else is a kind nobody decided about. */
+const ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const ALLOWED: RegExp[] = [
+  // One namespace per account (plan §3.3).
+  new RegExp(`^shroud\\.a\\.${ID}\\.(vault|identity|token|contact-names|contact-names\\.published)\\.${ID}$`),
+  new RegExp(`^shroud\\.a\\.${ID}\\.(pt|preview|ratchet|peer-key)\\.[0-9a-f]{64}$`),
+  new RegExp(`^shroud\\.a\\.${ID}\\.pt\\.${ID}$`),
+  new RegExp(`^shroud\\.a\\.${ID}\\.(preview|ratchet)\\.${ID}(\\.${ID})?$`),
+  new RegExp(`^shroud\\.a\\.${ID}\\.(token-hash|device-anchor|kept|transcription\\.languageStats)$`),
+  /^shroud\.legacy-pool$/,
+  // The legacy layout: what an older build left, before the first load moves it.
   /^shroud\.vault\.[0-9a-f-]{36}$/,
   /^shroud\.identity\.[0-9a-f-]{36}$/,
   /^shroud\.token\.[0-9a-f-]{36}$/,
@@ -232,10 +249,9 @@ stage("deleted");
 /* --- 5. "Forgot PIN" and a sign-out that keeps the chats ------------------------------------ */
 
 clearPin(ME);
-// Another account's sealed token and identity: today the sign-out removes every sealed token
-// and leaves every identity (plan P11).
-memory.set(`shroud.token.${OTHER}`, "e1.AAAA");
-memory.set(`shroud.identity.${OTHER}`, "e1.BBBB");
+// Another account's sealed token and identity: the sign-out leaves both (plan P11 fixed).
+memory.set(`shroud.a.${OTHER}.token.${OTHER}`, "e1.AAAA");
+memory.set(`shroud.a.${OTHER}.identity.${OTHER}`, "e1.BBBB");
 clearSession();
 check(loadSession() === null, "signed out");
 stage("forgot PIN, then signed out with kept chats");
@@ -267,6 +283,9 @@ const seed: [string, string][] = [
 ];
 for (const [key, value] of seed) memory.set(key, value);
 stage("seeded");
+// What a page load does first.
+migrateOnLoad();
+stage("loaded");
 check((await unlockWithPin(ME, "654321")).ok, "the legacy PIN unlocks and creates the vault");
 stage("first unlock sealed it");
 

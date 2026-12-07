@@ -1,6 +1,7 @@
 import { api, ApiError } from "../api/client";
 import { loadSession, sealSessionToken } from "../session";
 import { STATS_KEY } from "../voice/language";
+import { claimLegacyPool } from "../storageMigration";
 import { storageSealed } from "../storageSeal";
 import { b64ToBytes, bytesToB64 } from "./bytes";
 import { dropUnsealedMediaBlobs } from "./mediaCache";
@@ -250,4 +251,6 @@ export async function sealLegacyStorage(userId: string): Promise<void> {
     reseal(name, target, value, me);
   }
   await dropUnsealedMediaBlobs();
+  // A browser that held two vaults left items only a key can assign; this one claims its own.
+  await claimLegacyPool(userId);
 }

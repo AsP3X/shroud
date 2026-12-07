@@ -118,6 +118,11 @@ memory.set("transcription.languageStats", JSON.stringify({ [peer]: { de: 3 }, "*
 const peerName = "bob_the_builder";
 memory.set(`shroud.contact-names.${me}`, JSON.stringify({ [peer]: peerName }));
 memory.set(`shroud.contact-names.published.${me}`, JSON.stringify({ [peer]: "published-fingerprint" }));
+// What a page load does first: the items move to the account's namespace, still in the clear.
+const { accountKey } = await import("../accountStorage");
+const { migrateOnLoad } = await import("../storageMigration");
+migrateOnLoad();
+const stored = (name: string) => memory.get(accountKey(me, name));
 
 check(hasPin(me), "the legacy PIN still unlocks");
 check(!(await unlockWithPin(me, "654321")).ok, "a wrong legacy PIN must fail");
@@ -133,7 +138,7 @@ function assertNothingReadable(): void {
     check(!value.includes(peer), `peer id left in the value of ${name}`);
     check(!name.startsWith("shroud.pin."), "the legacy PIN hash must be gone");
   }
-  check(!memory.get(`shroud.identity.${me}`)?.includes("agreementPrivate"), "identity sealed");
+  check(!stored(`shroud.identity.${me}`)?.includes("agreementPrivate"), "identity sealed");
 }
 assertNothingReadable();
 
@@ -145,10 +150,10 @@ check(loadIdentity(me)?.userId === me, "the identity opens after migration");
 check(Object.keys(history(peer)).join() === "de", "language statistics survive migration");
 check(contactName(me, peer) === peerName, "the contact name book survives migration");
 retainContactNames(me, []);
-check(!memory.has(`shroud.contact-names.published.${me}`), "the published record opens and empties after migration");
+check(!memory.has(accountKey(me, `shroud.contact-names.published.${me}`)), "the published record opens and empties after migration");
 rememberContactName(me, peer, peerName);
 check(contactName(me, peer) === peerName, "a name remembered after migration reads back");
-check(!memory.get(`shroud.contact-names.${me}`)?.includes(peer), "a name remembered later is sealed too");
+check(!stored(`shroud.contact-names.${me}`)?.includes(peer), "a name remembered later is sealed too");
 
 /* Locked: nothing reads, nothing writes. */
 closeVault();
@@ -157,11 +162,11 @@ check(loadPreview(me, peer) === null, "locked: preview unreadable");
 check(loadIdentity(me) === null, "locked: identity unreadable");
 check(contactName(me, peer) === null, "locked: contact names unreadable");
 const before = memory.size;
-const bookBefore = memory.get(`shroud.contact-names.${me}`);
+const bookBefore = stored(`shroud.contact-names.${me}`);
 savePlaintext("dddddddd-dddd-4ddd-8ddd-dddddddddddd", peer, "written while locked");
 rememberContactName(me, "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "written_while_locked");
 check(memory.size === before, "locked: nothing is written");
-check(memory.get(`shroud.contact-names.${me}`) === bookBefore, "locked: the name book is left as it was");
+check(stored(`shroud.contact-names.${me}`) === bookBefore, "locked: the name book is left as it was");
 check(![...memory.values()].some((v) => v.includes("written while locked")), "locked: no plaintext");
 check(![...memory.values()].some((v) => v.includes("written_while_locked")), "locked: no contact name");
 
@@ -185,7 +190,7 @@ check(loadUnboundPlaintext(messageId) !== null, "unlocked: body readable again")
 check(contactName(me, peer) === peerName, "unlocked: contact names readable again");
 
 /* Sealed values are bound to their names: swapping two does not open either. */
-const [nameA, nameB] = [...memory.keys()].filter((n) => n.startsWith("shroud.pt.") || n.startsWith("shroud.preview."));
+const [nameA, nameB] = [...memory.keys()].filter((n) => n.includes(".pt.") || n.includes(".preview."));
 const valueA = memory.get(nameA)!;
 memory.set(nameA, memory.get(nameB)!);
 check(loadUnboundPlaintext(messageId) === null || loadPreview(me, peer) === null, "a swapped value must not open");

@@ -1,5 +1,6 @@
+import { ACCOUNT_PREFIX, KEPT_NAME, LEGACY_POOL_KEY, parseAccountKey, storedAccounts, TOKEN_HASH_NAME } from "./accountStorage";
 import { api, ApiError } from "./api/client";
-import { AWAITING_PHRASE_KEY, isAwaitingPhrase } from "./awaitingPhrase";
+import { AWAITING_PHRASE_KEY, keptAccounts } from "./awaitingPhrase";
 import { closeMediaDb, MEDIA_DB_NAME } from "./crypto/mediaCache";
 import { forgetPeerKeyCache } from "./crypto/peerIdentity";
 import { closeVault } from "./crypto/vault";
@@ -72,7 +73,11 @@ const ACCOUNT_PREFIXES = [
   "transcription.languageStats",
 ];
 const SESSION_KEY = "shroud.session";
-const TOKEN_HASH_KEY = "shroud.token-hash";
+
+/** What a key is, whether namespaced (`shroud.a.<U>.…`) or under its legacy name. */
+function logicalOf(key: string): string {
+  return parseAccountKey(key)?.logicalName ?? key;
+}
 
 /** The wipe marker: removed last, once `verify` finds nothing else. */
 export function isPreservedStorageKey(key: string): boolean {
@@ -99,11 +104,16 @@ export function storageKeys(store: KeyStore): string[] {
 const hasPrefix = (key: string, prefixes: string[]) => prefixes.some((p) => key.startsWith(p));
 
 export function isMessageKey(key: string): boolean {
-  return hasPrefix(key, MESSAGE_PREFIXES);
+  return hasPrefix(logicalOf(key), MESSAGE_PREFIXES);
 }
 
 export function isKeyMaterialKey(key: string): boolean {
-  return hasPrefix(key, KEY_PREFIXES);
+  return hasPrefix(logicalOf(key), KEY_PREFIXES);
+}
+
+/** Any account item, namespaced or legacy, including the clear facts kept beside it. */
+function isAccountKey(key: string): boolean {
+  return parseAccountKey(key) !== null || hasPrefix(key, ACCOUNT_PREFIXES);
 }
 
 /** Removes the matching keys and returns how many there were. */
@@ -122,9 +132,11 @@ export function removeKeys(store: KeyStore, match: (key: string) => boolean): nu
 }
 
 /**
- * Account data with no session to go with it: a logout from before this code existed, or a
- * wipe that never finished. Either way it belongs to nobody who is signed in. Sealed chats that
- * wait for their phrase (`awaitingPhrase.ts`) are not that, unless a wipe had already started.
+ * Account data with no session to go with it, and nothing else in the browser to keep: a logout
+ * from before this code existed, or a wipe that never finished. Either way it belongs to nobody
+ * who is signed in, and the whole browser is swept, as it always was. Sealed chats that wait for
+ * their phrase (`awaitingPhrase.ts`), and a legacy pool waiting for its accounts, are not that,
+ * unless a wipe had already started.
  */
 export function hasOrphanedAccountData(store: KeyStore): boolean {
   const keys = storageKeys(store);
@@ -132,8 +144,21 @@ export function hasOrphanedAccountData(store: KeyStore): boolean {
   // and nothing on this page belongs to anyone else.
   if (keys.includes(SESSION_KEY)) return false;
   if (keys.includes(PENDING_KEY)) return true;
-  if (isAwaitingPhrase(store)) return false;
-  return keys.some((key) => hasPrefix(key, ACCOUNT_PREFIXES));
+  if (keptAccounts(store).length > 0 || keys.includes(LEGACY_POOL_KEY)) return false;
+  return keys.some(isAccountKey);
+}
+
+/**
+ * Accounts with no session and no mark while another account is kept: leftovers of a sign-out
+ * without a vault, or sealed items nothing can open. They are erased one account at a time; the
+ * kept accounts, the legacy pool and the browser's own items stay.
+ */
+export function leftoverAccounts(store: KeyStore): string[] {
+  const keys = storageKeys(store);
+  if (keys.includes(SESSION_KEY) || keys.includes(PENDING_KEY)) return [];
+  const kept = keptAccounts(store);
+  if (kept.length === 0 && !keys.includes(LEGACY_POOL_KEY)) return [];
+  return storedAccounts(store).filter((userId) => !kept.includes(userId));
 }
 
 /** What `verify` found in local storage besides its own marker. */
@@ -271,6 +296,13 @@ export function followWipesInOtherTabs(): void {
   ch.onmessage = (event: MessageEvent) => {
     // The tab running the wipe is sealed already and must not reload itself mid-animation.
     if (event.data !== "wipe" || storageSealed()) return;
+    // A real logout removed the session before it said so. With the session still here, the
+    // message is the migration telling tabs of an older build to leave (plan §5.7).
+    try {
+      if (localStorage.getItem(SESSION_KEY) !== null) return;
+    } catch {
+      /* unreadable: follow, as before */
+    }
     sealStorage();
     window.location.replace("/");
   };
@@ -287,15 +319,11 @@ export async function beginWipe(): Promise<WipeInventory> {
   sealStorage();
   forgetPeerKeyCache();
   closeVault();
-  removeKeys(
-    localStorage,
-    (key) =>
-      key === SESSION_KEY ||
-      key === TOKEN_HASH_KEY ||
-      key === AWAITING_PHRASE_KEY ||
-      key === "shroud.last-active" ||
-      key.startsWith("shroud.token."),
-  );
+  removeKeys(localStorage, (key) => {
+    if (key === SESSION_KEY || key === AWAITING_PHRASE_KEY || key === "shroud.last-active") return true;
+    const name = logicalOf(key);
+    return name === TOKEN_HASH_NAME || name === KEPT_NAME || name.startsWith("shroud.token.");
+  });
   try {
     sessionStorage.clear();
   } catch {
@@ -418,6 +446,11 @@ export async function findLeftovers(): Promise<Leftover[]> {
  */
 export function finishWipeOnLoad(): Promise<void> | null {
   try {
+    // Beside a kept account: only the accounts nobody keeps go. Their media stays in the shared
+    // database until it is split per account (plan step 3b).
+    for (const userId of leftoverAccounts(localStorage)) {
+      removeKeys(localStorage, (key) => key.startsWith(`${ACCOUNT_PREFIX}${userId}.`));
+    }
     if (!hasOrphanedAccountData(localStorage)) return null;
     // Synchronous, so the first render already sees an empty store.
     removeKeys(localStorage, (key) => !isPreservedStorageKey(key));
