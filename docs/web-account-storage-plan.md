@@ -2,7 +2,7 @@
 
 **Status:** proposed 2026-12-03. The owner accepted all seven recommendations (§11) the same day.
 Steps 1 and 2 are built (step 1 in `3b9a820a`, step 2 in `f52b3c49`). Step 3 is split in two:
-3a (localStorage) is built, 3b (media) is not. Steps 4 to 10 are not built.
+3a (localStorage) and 3b (media) are built. Steps 4 to 10 are not built.
 **Base:** `dev` at `f8f72206`. Every `file:line` below was read at that commit.
 **Scope:** `web/` and one small server change. iOS and Android are not touched.
 **Issue:** AsP3X/shroud#9 (follow-up to the fix in `f8f72206`).
@@ -1002,8 +1002,8 @@ Commit messages follow `.cursor/rules/git-commits.mdc`. No AI attribution.
 
 ### Step 3 — Web: the new layout and the migration
 
-Split in two on 2026-12-07, each with its own review and commit: **3a** localStorage (built),
-**3b** the media database per account and its migration (not built; its tests use the
+Split in two on 2026-12-07, each with its own review and commit: **3a** localStorage (built,
+`6c3732a3`), **3b** the media database per account and its migration (built; its tests use the
 `fake-indexeddb` dev dependency). As built, 3a differs from the text below in these points:
 
 - **When it runs.** `migrateOnLoad` runs from `storageBoot.ts`, the first import of `main.tsx`,
@@ -1044,6 +1044,51 @@ Split in two on 2026-12-07, each with its own review and commit: **3a** localSto
   and a new message over the moved ratchet worked both ways; C signed out (two kept accounts, a
   reload erased nothing); A signed in with the phrase, claimed the rest, the pool record went,
   and A's chats were all there. Media was not part of it (3b).
+
+As built, 3b differs from the text below in these points:
+
+- **Where the move lives.** The IndexedDB work is `moveLegacyMedia` in `crypto/mediaCache.ts`;
+  `storageMigration.ts` has `migrateLegacyMedia(userId)`, which picks the mode by counting vault
+  records (one, and it is this account's: `"all"`; else `"opens-with-key"`, only while its vault
+  is open), `migrateMediaOnLoad` and `claimLegacyMedia`.
+- **When it runs.** On load from `main.tsx`, after `finishWipeOnLoad` and only when no removal
+  marker was found, so it never reopens a database a wipe is deleting; only with one vault. At
+  every vault opening from `sealLegacyStorage`, not awaited: the unlock does not wait for the
+  copy. Batches of 4 entries (a sealed video is up to 25 MB).
+- **Clear pre-vault entries** stay where they are until a vault opens, then go
+  (`dropUnsealedMediaBlobs`, as before; it now looks only at the legacy database, the only place
+  they can be). The legacy database is deleted once it holds nothing.
+- **Never created by a read.** Looking for the legacy database opens it without a version and
+  aborts the open if it would create it. An empty one with no store is deleted.
+- **Writes and deletes drop the legacy twin**, as in local storage: `saveMediaBlob` and
+  `deleteMediaBlobs` also delete the entry from the legacy database, so a deleted message's media
+  cannot come back with a later move.
+- **"Clear local cache"** empties only the open account's database (P8 for media). An entry of
+  that account still unclaimed in the legacy database (two vaults, before its move) is not cleared;
+  the next unlock moves it in.
+- **The wipe** deletes every account's database: the names from `indexedDB.databases()`, plus the
+  legacy one and `shroud-media.<U>` for every account local storage names, noted before a wipe
+  empties local storage (for browsers without `databases()`). The leftover rule deletes a leftover
+  account's database with its namespace. The service worker (`sw.js`) is unchanged: without
+  `databases()` it still deletes only `shroud-media`, so on such browsers a closed-tab removal
+  leaves the account databases to the next load's wipe. Step 5 changes the worker.
+- **Connections.** One per database; when another account's vault opens, the connections to
+  other accounts' databases close. A lock does not close them (they hold nothing readable).
+- **Fixtures** now include each scenario's media database, written by the `f8f72206`
+  `saveMediaBlob` under fake-indexeddb, plus one clear pre-vault entry
+  (`web/src/storageMigration.fixtures.json`, regenerated; the localStorage dumps were regenerated
+  with it).
+- **Tests:** `storageMigration.media.selftest.ts` — one vault moved while locked; kept; two vaults
+  (each unlock takes exactly its own, reads fall through and move); delete and save drop the
+  legacy twin; clear cache per account; a run stopped after the put (§10.4 "a media batch");
+  out of space; leftover and full wipes, also without `databases()`; nothing reopens a database
+  during a wipe. Each case was checked to fail on a deliberately broken implementation.
+- **Browser check (3b), 2026-12-07:** two browsers filled by the `f8f72206` build with photos
+  sent both ways: B alone (one vault, two photos), and A kept plus C signed in (two vaults, three
+  photos). Under the new build: B's photos were in `shroud-media.<B>` before the unlock, the
+  legacy database gone, and both showed after it without a download. C's unlock took exactly its
+  one photo; C signed out (both kept, a reload erased nothing); A signed in with the phrase, took
+  its two, the legacy database and the pool went, and A's photos showed without a download.
 
 - **Files:** `accountStorage.ts` (real mapping), `crypto/vault.ts` (keys by open user; record under
   the namespace; `createVault` clears the namespace's sealed items), `crypto/mediaCache.ts`

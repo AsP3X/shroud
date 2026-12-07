@@ -43,6 +43,9 @@ export const KEPT_NAME = "shroud.kept";
 /** Browser item: who may own the items a mixed legacy browser left unassigned (plan §5.4). */
 export const LEGACY_POOL_KEY = "shroud.legacy-pool";
 const SINGLES = [TOKEN_HASH_NAME, DEVICE_ANCHOR_NAME, KEPT_NAME] as const;
+/** The media database every account shared before this layout (`crypto/mediaCache.ts`). */
+export const LEGACY_MEDIA_DB = "shroud-media";
+const MEDIA_DB_PREFIX = `${LEGACY_MEDIA_DB}.`;
 
 const LEGACY_PIN_PREFIX = "shroud.pin.";
 
@@ -144,6 +147,20 @@ export function storedAccounts(store: ReadStore = defaultStore()): string[] {
     if (parsed?.userId && !users.includes(parsed.userId)) users.push(parsed.userId);
   }
   return users;
+}
+
+/** One account's media database: same store, keys and sealed bytes as the shared one had. */
+export function mediaDbName(userId: string): string {
+  const id = userId.toLowerCase();
+  if (!isUserId(id)) throw new Error("not a user id");
+  return MEDIA_DB_PREFIX + id;
+}
+
+/** The account a media database belongs to; null for the legacy database and anything else. */
+export function mediaDbOwner(name: string): string | null {
+  if (!name.startsWith(MEDIA_DB_PREFIX)) return null;
+  const userId = name.slice(MEDIA_DB_PREFIX.length);
+  return isUserId(userId) ? userId : null;
 }
 
 /** Whether the account has a vault record, in its namespace or still under the legacy name. */

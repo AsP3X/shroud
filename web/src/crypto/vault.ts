@@ -209,6 +209,11 @@ export function isVaultOpen(userId?: string): boolean {
   return userId ? open.userId === userId.toLowerCase() : true;
 }
 
+/** The account whose vault is open, lowercase; null while locked. */
+export function openVaultUser(): string | null {
+  return open?.userId ?? null;
+}
+
 /** Runs whenever a vault opens (the app re-reads what it could not decrypt before). */
 export function onVaultOpen(listener: () => void): () => void {
   listeners.add(listener);

@@ -1,6 +1,6 @@
 /*
- * Writes `src/storageMigration.fixtures.json`: localStorage dumps made by the real code of a build
- * from before per-account storage (docs/web-account-storage-plan.md, step 3), so the migration
+ * Writes `src/storageMigration.fixtures.json`: localStorage and media database dumps made by the
+ * real code of a build from before per-account storage (docs/web-account-storage-plan.md, step 3), so the migration
  * test proves that ciphertext written by that build still opens after the move.
  *
  * It must run against that build's sources, not the current ones:
@@ -18,6 +18,8 @@
  * and then merging the four outputs into one object keyed by scenario. Each scenario runs in its
  * own process, so no module state leaks between them.
  */
+
+import "fake-indexeddb/auto";
 
 function memoryStorage(map: Map<string, string>): Storage {
   return {
@@ -92,6 +94,7 @@ const { savePlaintext, savePreview } = await import("./crypto/plaintextCache");
 const { peerIdentityPublic } = await import("./crypto/peerIdentity");
 const { rememberContactName, syncContactNames } = await import("./contactNames");
 const { record } = await import("./voice/language");
+const { saveMediaBlob } = await import("./crypto/mediaCache");
 const { clearSession, lockNow, saveSession } = await import("./session");
 
 const peer = establish(Array.from({ length: 11 }, () => "zoo").concat("wrong"), P, 1);
@@ -109,6 +112,8 @@ type Expect = {
   preview: string;
   contactName: string;
   stats: string;
+  /** Media id (as `saveMediaBlob` took it) → its bytes, as text. */
+  media: Record<string, string>;
 };
 const expect: Record<string, Expect> = {};
 
@@ -136,6 +141,11 @@ async function account(user: string, n: number): Promise<void> {
   );
   rememberContactName(user, P, `peer_of_${n}`);
   record(n === 1 ? "de" : "fr", P, 1);
+  const media: Record<string, string> = {
+    [`sealed:${fromPeer}`]: `photo ${n} from peer`,
+    [mine]: `voice ${n} of mine`,
+  };
+  for (const [id, text] of Object.entries(media)) await saveMediaBlob(id, new TextEncoder().encode(text));
   const guard = `guard-${guardCount}`;
   expect[user] = {
     pin: PIN[user],
@@ -151,7 +161,42 @@ async function account(user: string, n: number): Promise<void> {
     preview: `body ${n} of mine`,
     contactName: `peer_of_${n}`,
     stats: n === 1 ? "de" : "fr",
+    media,
   };
+}
+
+/** Every entry of the shared media database, key and sealed bytes in base64. */
+async function mediaDump(): Promise<[string, string][]> {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const req = indexedDB.open("shroud-media");
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  const store = db.transaction("blobs", "readonly").objectStore("blobs");
+  const [keys, values] = await Promise.all(
+    [store.getAllKeys(), store.getAll()].map(
+      (req) => new Promise<unknown[]>((resolve, reject) => {
+        req.onsuccess = () => resolve(req.result as unknown[]);
+        req.onerror = () => reject(req.error);
+      }),
+    ),
+  );
+  db.close();
+  return keys.map((key, i) => [String(key), b64(new Uint8Array(values[i] as ArrayBuffer))]);
+}
+
+/** An entry an even older build cached before the vault existed: in the clear, under its id. */
+async function clearEntry(): Promise<void> {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const req = indexedDB.open("shroud-media", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("blobs");
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  const tx = db.transaction("blobs", "readwrite");
+  tx.objectStore("blobs").put(new TextEncoder().encode("clear old voice").buffer, "99999999-9999-4999-8999-999999999999");
+  await new Promise((resolve) => (tx.oncomplete = resolve));
+  db.close();
 }
 
 const scenario = (globalThis as { process?: { env?: Record<string, string> } }).process?.env?.SCENARIO;
@@ -180,4 +225,5 @@ switch (scenario) {
     throw new Error(`unknown SCENARIO ${scenario}`);
 }
 
-console.log(JSON.stringify({ storage: [...memory.entries()], accounts: expect }));
+await clearEntry();
+console.log(JSON.stringify({ storage: [...memory.entries()], media: await mediaDump(), accounts: expect }));

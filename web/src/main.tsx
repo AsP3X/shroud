@@ -12,11 +12,12 @@ import { installRemovalMessages, removedWhileClosed, signalDeviceRemoved } from 
 import { finishWipeOnLoad, followWipesInOtherTabs } from "./deviceWipe";
 import { installLogo } from "./logo";
 import { installNotificationClicks } from "./notifications/push";
+import { migrateMediaOnLoad } from "./storageMigration";
 import { installTheme } from "./theme";
 
 // Before anything reads storage: an interrupted logout is finished, and what an old logout
 // left behind is cleared, so the first screen never sees another account's data.
-void finishWipeOnLoad();
+const finishing = finishWipeOnLoad();
 followWipesInOtherTabs();
 installTheme();
 installLogo();
@@ -32,6 +33,9 @@ const root = createRoot(document.getElementById("root")!);
 // can reach). Look before the first render, so the first screen is the wipe, not the account.
 void removedWhileClosed().then((removed) => {
   if (removed) signalDeviceRemoved(removed.reason);
+  // Media of a browser from before per-account storage moves into its account's database once
+  // nothing is being wiped (plan §5.5). The page does not wait for it.
+  else void Promise.resolve(finishing).catch(() => undefined).then(() => migrateMediaOnLoad());
   root.render(
     <StrictMode>
       <BrowserRouter>

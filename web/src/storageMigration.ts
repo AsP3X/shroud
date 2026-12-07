@@ -15,6 +15,7 @@ import {
   type KeyStore,
 } from "./accountStorage";
 import { AWAITING_PHRASE_KEY } from "./awaitingPhrase";
+import { dropUnsealedMediaBlobs, moveLegacyMedia } from "./crypto/mediaCache";
 import { isSealedValue, isVaultOpen, openFromStorage, vaultGet, vaultNames } from "./crypto/vault";
 import { storageSealed } from "./storageSeal";
 
@@ -346,4 +347,40 @@ export async function claimLegacyPool(
     /* storage unavailable */
   }
   return { claimed: result.moved, left: keysOf(store).filter(isPoolItem).length };
+}
+
+/**
+ * Moves `userId`'s entries from the legacy media database into its own (§5.5). With only this
+ * account's vault in the browser, every sealed entry is its own or can never be opened again,
+ * so all of them move, no key needed. With more, only what opens with its open vault moves.
+ */
+export async function migrateLegacyMedia(
+  userId: string,
+  store: KeyStore = localStorage,
+): Promise<{ moved: number; left: number }> {
+  const me = userId.toLowerCase();
+  if (storageSealed()) return { moved: 0, left: 0 };
+  const vaults = vaultUsers(store);
+  if (vaults.length === 1 && vaults[0] === me) return moveLegacyMedia(me, "all");
+  if (!isVaultOpen(me)) return { moved: 0, left: 0 };
+  return moveLegacyMedia(me, "opens-with-key");
+}
+
+/** On load, locked or not: a browser with one vault has its media moved before any unlock. */
+export async function migrateMediaOnLoad(store: KeyStore = localStorage): Promise<void> {
+  try {
+    const vaults = vaultUsers(store);
+    if (vaults.length === 1) await migrateLegacyMedia(vaults[0], store);
+  } catch {
+    /* storage unavailable: the next load tries again */
+  }
+}
+
+/**
+ * After a vault opened: its media moves, then the clear pre-vault entries go, as they did at
+ * every unlock before this layout. The page does not wait for it; reads find what has not moved.
+ */
+export async function claimLegacyMedia(userId: string, store: KeyStore = localStorage): Promise<void> {
+  await migrateLegacyMedia(userId, store);
+  await dropUnsealedMediaBlobs();
 }

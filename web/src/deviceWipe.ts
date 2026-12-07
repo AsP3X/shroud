@@ -1,4 +1,14 @@
-import { ACCOUNT_PREFIX, KEPT_NAME, LEGACY_POOL_KEY, parseAccountKey, storedAccounts, TOKEN_HASH_NAME } from "./accountStorage";
+import {
+  ACCOUNT_PREFIX,
+  KEPT_NAME,
+  LEGACY_POOL_KEY,
+  mediaDbName,
+  mediaDbOwner,
+  parseAccountKey,
+  sessionUserId,
+  storedAccounts,
+  TOKEN_HASH_NAME,
+} from "./accountStorage";
 import { api, ApiError } from "./api/client";
 import { AWAITING_PHRASE_KEY, keptAccounts } from "./awaitingPhrase";
 import { closeMediaDb, MEDIA_DB_NAME } from "./crypto/mediaCache";
@@ -186,9 +196,36 @@ async function databaseNames(): Promise<string[] | null> {
   }
 }
 
+/**
+ * Each account's media database (`shroud-media.<user id>`) and the legacy shared one. Where
+ * `indexedDB.databases()` is missing, the accounts are read from local storage, so they are noted
+ * before a wipe empties it.
+ */
+const mediaDatabases = new Set<string>([MEDIA_DB_NAME]);
+
+function noteMediaDatabases(): void {
+  try {
+    const session = sessionUserId(localStorage);
+    for (const userId of [...storedAccounts(localStorage), ...(session ? [session] : [])]) {
+      mediaDatabases.add(mediaDbName(userId));
+    }
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 async function countMediaFiles(): Promise<number> {
+  noteMediaDatabases();
   const names = await databaseNames();
-  if (names !== null && !names.includes(MEDIA_DB_NAME)) return 0;
+  const media = [...mediaDatabases].filter((name) => names === null || names.includes(name));
+  for (const name of names ?? []) {
+    if (mediaDbOwner(name) && !media.includes(name)) media.push(name);
+  }
+  const counts = await Promise.all(media.map(countFiles));
+  return counts.reduce((sum, n) => sum + n, 0);
+}
+
+function countFiles(dbName: string): Promise<number> {
   return new Promise((resolve) => {
     let db: IDBDatabase | null = null;
     const done = (count: number) => {
@@ -196,7 +233,7 @@ async function countMediaFiles(): Promise<number> {
       resolve(count);
     };
     try {
-      const req = indexedDB.open(MEDIA_DB_NAME);
+      const req = indexedDB.open(dbName);
       req.onerror = () => done(0);
       req.onsuccess = () => {
         db = req.result;
@@ -248,8 +285,8 @@ async function deleteAllDatabases(): Promise<void> {
   await closeMediaDb();
   // `databases()` is missing or blocked in some private-mode browsers and returns null.
   // `new Set(null)` throws, which used to stick the wipe on this step forever.
-  const names = new Set((await databaseNames()) ?? []);
-  names.add(MEDIA_DB_NAME);
+  noteMediaDatabases();
+  const names = new Set([...((await databaseNames()) ?? []), ...mediaDatabases]);
   await Promise.all(
     [...names].map(async (name) => {
       if (await deleteDatabase(name)) undeleted.delete(name);
@@ -316,6 +353,7 @@ export function followWipesInOtherTabs(): void {
  * The token goes first, so a tab closed from here on can never come back signed in.
  */
 export async function beginWipe(): Promise<WipeInventory> {
+  noteMediaDatabases();
   sealStorage();
   forgetPeerKeyCache();
   closeVault();
@@ -446,12 +484,14 @@ export async function findLeftovers(): Promise<Leftover[]> {
  */
 export function finishWipeOnLoad(): Promise<void> | null {
   try {
-    // Beside a kept account: only the accounts nobody keeps go. Their media stays in the shared
-    // database until it is split per account (plan step 3b).
+    // Beside a kept account: only the accounts nobody keeps go, with their media databases.
     for (const userId of leftoverAccounts(localStorage)) {
       removeKeys(localStorage, (key) => key.startsWith(`${ACCOUNT_PREFIX}${userId}.`));
+      if (typeof indexedDB !== "undefined") void deleteDatabase(mediaDbName(userId));
     }
     if (!hasOrphanedAccountData(localStorage)) return null;
+    // Read before the sweep below empties local storage: which accounts have a media database.
+    noteMediaDatabases();
     // Synchronous, so the first render already sees an empty store.
     removeKeys(localStorage, (key) => !isPreservedStorageKey(key));
     sessionStorage.clear();
