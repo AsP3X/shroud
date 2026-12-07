@@ -42,7 +42,9 @@ export const DEVICE_ANCHOR_NAME = "shroud.device-anchor";
 export const KEPT_NAME = "shroud.kept";
 /** Browser item: who may own the items a mixed legacy browser left unassigned (plan §5.4). */
 export const LEGACY_POOL_KEY = "shroud.legacy-pool";
-const SINGLES = [TOKEN_HASH_NAME, DEVICE_ANCHOR_NAME, KEPT_NAME] as const;
+/** A wipe of this account has started and is not yet verified (plan §4.3). Removed last. */
+export const WIPE_PENDING_NAME = "shroud.wipe-pending";
+const SINGLES = [TOKEN_HASH_NAME, DEVICE_ANCHOR_NAME, KEPT_NAME, WIPE_PENDING_NAME] as const;
 /** The media database every account shared before this layout (`crypto/mediaCache.ts`). */
 export const LEGACY_MEDIA_DB = "shroud-media";
 const MEDIA_DB_PREFIX = `${LEGACY_MEDIA_DB}.`;

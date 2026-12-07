@@ -127,6 +127,30 @@ function dropEmptyPool(store: KeyStore): void {
   store.removeItem(LEGACY_POOL_KEY);
 }
 
+/** Accounts that may still own items of the legacy pool. */
+export function poolCandidates(store: KeyStore = localStorage): string[] {
+  return readPool(store)?.candidates ?? [];
+}
+
+/**
+ * An account leaves the browser: it is no longer a candidate of the legacy pool. Once nobody is,
+ * the pool goes, record and items: what nobody claimed can never be opened (D4). True when it went.
+ */
+export function leaveLegacyPool(userId: string, store: KeyStore = localStorage): boolean {
+  const pool = readPool(store);
+  if (!pool) return false;
+  const me = userId.toLowerCase();
+  pool.candidates = pool.candidates.filter((id) => id !== me);
+  pool.claimed = pool.claimed.filter((id) => id !== me);
+  if (pool.candidates.length > 0) {
+    store.setItem(LEGACY_POOL_KEY, JSON.stringify(pool));
+    return false;
+  }
+  for (const key of keysOf(store)) if (isPoolItem(key)) store.removeItem(key);
+  store.removeItem(LEGACY_POOL_KEY);
+  return true;
+}
+
 /** Accounts with a vault record, legacy or namespaced. */
 function vaultUsers(store: KeyStore): string[] {
   const users = storedAccounts(store).filter((userId) => store.getItem(accountKey(userId, VAULT_PREFIX + userId)) !== null);

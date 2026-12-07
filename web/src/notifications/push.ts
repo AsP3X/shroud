@@ -358,6 +358,19 @@ export async function forgetPushRegistration(): Promise<void> {
   }
 }
 
+/** Closes the notifications on screen, keeping the worker and its subscription (another account needs them). */
+export async function closeShownNotifications(): Promise<void> {
+  pendingOpen = null;
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+  try {
+    for (const registration of await navigator.serviceWorker.getRegistrations()) {
+      for (const shown of await registration.getNotifications()) shown.close();
+    }
+  } catch {
+    /* nothing open */
+  }
+}
+
 /** This browser holds a push subscription (so pushes can reach it while Shroud is closed). */
 export async function hasPushSubscription(): Promise<boolean> {
   if (!pushSupported()) return false;

@@ -2,7 +2,8 @@
 
 **Status:** proposed 2026-12-03. The owner accepted all seven recommendations (§11) the same day.
 Steps 1 and 2 are built (step 1 in `3b9a820a`, step 2 in `f52b3c49`). Step 3 is split in two:
-3a (localStorage) and 3b (media) are built. Steps 4 to 10 are not built.
+3a (localStorage) and 3b (media) are built (`6c3732a3`, `d9eb4b55`). Step 4 is built. Steps 5 to 10
+are not built.
 **Base:** `dev` at `f8f72206`. Every `file:line` below was read at that commit.
 **Scope:** `web/` and one small server change. iOS and Android are not touched.
 **Issue:** AsP3X/shroud#9 (follow-up to the fix in `f8f72206`).
@@ -1116,6 +1117,44 @@ As built, 3b differs from the text below in these points:
 - **Commit:** `TASK: Store each web account under its own names and its own media database, and move older browsers over without re-encrypting.`
 
 ### Step 4 — Web: wipe, verify and clear one account
+
+Built on 2026-12-07. As built, it differs from the text below in these points:
+
+- **Names.** `finishWipeOnLoad` keeps its name (the plan says `finishWipesOnLoad`). The dialog
+  computes its own scope (`wipeScope(session.user.id, true)`), so `App.tsx` and `AppShell.tsx` do
+  not pass one.
+- **No `shroud.accounts` channel.** A wipe of the signed-in account posts `"wipe"` on the old
+  channel, as before: the session is gone, so every tab of the browser follows. A quiet wipe of a
+  kept account tells no tab; nothing another tab shows changes.
+- **The marker** is `shroud.a.<U>.wipe-pending` = `{at, current}`. `current` says the account was
+  signed in, so a load that finishes the wipe also removes the browser items, unless someone has
+  signed in since. A login as another account does not stop it; a login as the same account
+  does, as before. An older build's whole-browser marker still sweeps the whole browser.
+- **`last`** means no other account has anything here (items, legacy named items, a session or a
+  pool candidacy) besides a wipe marker. The last account's wipe is today's, step by step.
+- **The legacy pool.** An account that is wiped leaves the candidates; with the last candidate the
+  pool goes, record, items and legacy media database (D4).
+- **Legacy items of the account** (named legacy keys a full store left behind, the PIN hash) go
+  with it. The legacy single slots an older build left (`shroud.token-hash`,
+  `shroud.device-anchor`, the old note) are not counted as browser items: their owner is unknown.
+- **Notifications.** A wipe of the signed-in account that is not the last closes the
+  notifications on screen and keeps the worker and its subscription.
+- **Not wired yet:** `wipeAccountQuietly` is built and tested, but nothing calls it until step 5.
+  A removal found while nobody is signed in still unmarks every kept account and sweeps the whole
+  browser (`App.tsx`, `forgetAwaitingPhrase`): P3 and P4 remain until steps 5 and 6.
+- **Design:** not updated. Quill's tools were not available in this session, so
+  `design/webclient.quill` does not have the new logout and wipe-dialog copy yet. The
+  Settings › Notifications "in use by another account" state belongs to step 6.
+- **Tests:** `accountWipe.selftest.ts`, the rows of §10.6. The "two tabs" row is checked through
+  the channel messages (a signed-in wipe posts, a quiet one does not), not with two pages. Each
+  case was checked to fail on a deliberately broken implementation.
+- **Browser check, 2026-12-07** (throwaway server): A kept with a chat and a photo, C signed in
+  with a chat and a photo. C logged out through Settings: A's twelve keys were byte-for-byte as
+  before and A's media database kept its photo; nothing of C was left, nor the browser items. A
+  signed in with the phrase: chat and photo there. A logged out as the last account: local and
+  session storage, databases and caches empty. The dialog read "Clearing your account from this
+  browser", then "Your account is cleared". The dev server registers no service worker, so
+  "the worker stays" was checked only in the selftest.
 
 - **Files:** `deviceWipe.ts` (`WipeScope`, per-account steps and verify, `wipeAccountQuietly`,
   `finishWipesOnLoad`, channel `shroud.accounts`), `components/DeviceWipeDialog.tsx` (scope, copy),

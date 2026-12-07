@@ -5,9 +5,11 @@ import {
   beginWipe,
   runWipeStep,
   WIPE_STEPS,
+  wipeScope,
   type Leftover,
   type StepResult,
   type WipeInventory,
+  type WipeScope,
   type WipeStepId,
 } from "../deviceWipe";
 
@@ -91,9 +93,10 @@ function leaveForWelcome(): void {
 }
 
 /**
- * Clears this browser of the account, step by step, and says so. Every row is real work (see
- * `deviceWipe.ts`) and the last one proves the result; only then does the dialog call the
- * browser clear. It cannot be dismissed — there is no half-cleared state worth going back to.
+ * Clears the signed-in account from this browser, step by step, and says so. Every row is real
+ * work (see `deviceWipe.ts`) and the last one proves the result; only then does the dialog call
+ * the account cleared. Another account kept here is not touched, and the copy does not say
+ * whether there is one. It cannot be dismissed — there is no half-cleared state worth going back to.
  */
 export function DeviceWipeDialog({
   session,
@@ -117,6 +120,7 @@ export function DeviceWipeDialog({
   const card = useRef<HTMLDivElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
   const inventory = useRef<WipeInventory | null>(null);
+  const scope = useRef<WipeScope | null>(null);
   const finish = useRef(onFinished);
   finish.current = onFinished;
   // A forced sign-out still has the token in memory. Logout revokes it and drops the push
@@ -127,7 +131,7 @@ export function DeviceWipeDialog({
   async function runStep(step: WipeStepId, reduce: boolean): Promise<StepResult> {
     setActive(step);
     const began = performance.now();
-    const result = await runWipeStep(step, { token, inventory: inventory.current! });
+    const result = await runWipeStep(step, { scope: scope.current!, token, inventory: inventory.current! });
     const floor = reduce ? REDUCED_STEP_MS : step === "verify" ? VERIFY_MS : STEP_MS;
     await wait(floor - (performance.now() - began));
     setResults((prev) => ({ ...prev, [step]: result }));
@@ -137,7 +141,7 @@ export function DeviceWipeDialog({
   async function complete(reduce: boolean) {
     setActive(null);
     setDone(true);
-    setAnnouncement("This browser is clear. Nothing from your account is left on it.");
+    setAnnouncement("Your account is cleared. Nothing from it is left on this browser.");
     await wait(reduce ? REDUCED_DONE_HOLD_MS : DONE_HOLD_MS);
     finish.current();
   }
@@ -157,7 +161,9 @@ export function DeviceWipeDialog({
       void (async () => {
         try {
           const reduce = prefersReducedMotion();
-          inventory.current = await beginWipe();
+          // Read before anything is removed: whether another account stays in this browser.
+          scope.current = wipeScope(session.user.id, true);
+          inventory.current = await beginWipe(scope.current);
           for (const step of WIPE_STEPS) {
             const result = await runStep(step, reduce);
             if (result.leftovers?.length) return fail(result.leftovers);
@@ -230,8 +236,8 @@ export function DeviceWipeDialog({
   const title = failed
     ? "Couldn’t clear everything"
     : done
-      ? "This browser is clear"
-      : "Clearing this browser";
+      ? "Your account is cleared"
+      : "Clearing your account from this browser";
   const subtitle = failed
     ? `Still here: ${labelsOf(leftovers)}. Try again — if it keeps failing, clear this site’s data in your browser settings.`
     : done
