@@ -2,8 +2,8 @@
 
 **Status:** proposed 2026-12-03. The owner accepted all seven recommendations (§11) the same day.
 Steps 1 and 2 are built (step 1 in `3b9a820a`, step 2 in `f52b3c49`). Step 3 is split in two:
-3a (localStorage) and 3b (media) are built (`6c3732a3`, `d9eb4b55`). Steps 4 (`ca79aabe`), 5 (`ed0f4a16`)
-and 6 are built. Steps 7 to 10 are not built.
+3a (localStorage) and 3b (media) are built (`6c3732a3`, `d9eb4b55`). Steps 4 (`ca79aabe`), 5 (`ed0f4a16`),
+6 (`e2df023b`) and 7 are built. Steps 8 to 10 are not built.
 **Base:** `dev` at `f8f72206`. Every `file:line` below was read at that commit.
 **Scope:** `web/` and one small server change. iOS and Android are not touched.
 **Issue:** AsP3X/shroud#9 (follow-up to the fix in `f8f72206`).
@@ -1514,6 +1514,14 @@ over the internet; §10.8). The check therefore has two parts:
 - **Files:** `docs/web-client.md` (rows "At rest" and "Logout"), `docs/architecture.md` where it
   describes the web vault, `docs/server-plan.md` (payload), `web/README.md` if it lists storage.
 - **Commit:** `DOCS: Describe per-account storage, per-account logout and the named removal push in the web client.`
+- **As built (2026-12-08):** steps 3 to 6 had already updated `web-client.md`'s "At rest" and
+  "Logout" rows as they went. This step changed what was still stale:
+  - in `web-client.md`, the unsealed items now use the per-account names: the token hash, the
+    device anchor and the "kept" time;
+  - in `architecture.md`, the logout-wipe row now says a browser keeps each account apart;
+  - in `server-plan.md`, the removal payload now says the web worker acts on `user`, and the
+    APNs payload carries neither field.
+  `web/README.md` does not describe storage, so it is unchanged.
 
 ### Step 8 — Neutral notifications for an account that is not signed in (D6)
 
