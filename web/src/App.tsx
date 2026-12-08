@@ -72,7 +72,7 @@ export function App() {
       // removal cleared the session, or chats waiting for their phrase) goes the way an
       // interrupted wipe does.
       forgetAwaitingPhrase();
-      void (finishWipeOnLoad() ?? Promise.resolve()).then(clearRemovalMarker);
+      void (finishWipeOnLoad() ?? Promise.resolve()).then(() => clearRemovalMarker());
       return;
     }
     const accountDeleted = reason === "account_deleted";

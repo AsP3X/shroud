@@ -12,13 +12,15 @@ import {
   TOKEN_HASH_NAME,
   WIPE_PENDING_NAME,
 } from "./accountStorage";
+import { isPreservedStorageKey, othersHere } from "./accountPresence";
 import { api, ApiError } from "./api/client";
+import { clearRemovalMarker } from "./deviceRemoval";
 import { AWAITING_PHRASE_KEY, keptAccounts } from "./awaitingPhrase";
 import { closeMediaDb, MEDIA_DB_NAME } from "./crypto/mediaCache";
 import { forgetPeerKeyCache } from "./crypto/peerIdentity";
 import { closeVault } from "./crypto/vault";
 import { closeShownNotifications, forgetPushRegistration, hasPushRegistration } from "./notifications/push";
-import { leaveLegacyPool, poolCandidates } from "./storageMigration";
+import { leaveLegacyPool } from "./storageMigration";
 import { sealStorage, storageSealed } from "./storageSeal";
 
 /*
@@ -101,9 +103,7 @@ function logicalOf(key: string): string {
 }
 
 /** A wipe marker, the browser's or an account's: removed last, once `verify` finds nothing else. */
-export function isPreservedStorageKey(key: string): boolean {
-  return key === PENDING_KEY || (key.startsWith(ACCOUNT_PREFIX) && parseAccountKey(key)?.logicalName === WIPE_PENDING_NAME);
-}
+export { isPreservedStorageKey };
 /** transformers.js keeps the Whisper weights here. */
 const KEPT_CACHES = new Set(["transformers-cache"]);
 const SERVER_TIMEOUT_MS = 4000;
@@ -396,24 +396,9 @@ export type WipeScope = {
   last: boolean;
 };
 
-/** Accounts other than `userId` with anything here besides a wipe marker: items, a session, a pool claim. */
-function otherAccounts(userId: string): string[] {
-  const others = new Set<string>();
-  for (const key of storageKeys(localStorage)) {
-    if (isPreservedStorageKey(key)) continue;
-    const owner = parseAccountKey(key)?.userId ?? parseLegacyName(key)?.userId;
-    if (owner) others.add(owner);
-  }
-  for (const candidate of poolCandidates(localStorage)) others.add(candidate);
-  const session = sessionUserId(localStorage);
-  if (session) others.add(session);
-  others.delete(userId);
-  return [...others];
-}
-
 export function wipeScope(userId: string, current: boolean): WipeScope {
   const id = userId.toLowerCase();
-  return { userId: id, current, last: otherAccounts(id).length === 0 };
+  return { userId: id, current, last: othersHere(id).length === 0 };
 }
 
 /** The keys a wipe of this scope removes in its steps: all of them for the last account. */
@@ -564,6 +549,9 @@ export async function runWipeStep(
       }
       if (leftovers.length === 0) {
         removeKeys(localStorage, (key) => key === markerKey(scope.userId) || (scope.last && isPreservedStorageKey(key)));
+        // The worker's removal marker for this account has done its job (the last account's
+        // wipe deleted the whole cache in its media step).
+        if (!scope.last) await clearRemovalMarker(scope.userId);
       }
       return { removed: 0, leftovers };
     }
@@ -627,9 +615,20 @@ async function findAccountLeftovers(scope: WipeScope): Promise<Leftover[]> {
  * Wipes an account nobody is looking at: a kept account that was removed on another device. No
  * dialog, and nothing of the signed-in account or this tab is touched. Returns what is still here.
  */
-export async function wipeAccountQuietly(userId: string): Promise<Leftover[]> {
+export function wipeAccountQuietly(userId: string): Promise<Leftover[]> {
   const id = userId.toLowerCase();
-  if (sessionUserId(localStorage) === id) throw new Error("signed in here: the wipe dialog runs instead");
+  if (sessionUserId(localStorage) === id) return Promise.reject(new Error("signed in here: the wipe dialog runs instead"));
+  // One at a time per account: a load that stops waiting, and the probe after it, may both ask.
+  const running = quietWipes.get(id);
+  if (running) return running;
+  const wipe = runQuietWipe(id).finally(() => quietWipes.delete(id));
+  quietWipes.set(id, wipe);
+  return wipe;
+}
+
+const quietWipes = new Map<string, Promise<Leftover[]>>();
+
+async function runQuietWipe(id: string): Promise<Leftover[]> {
   const scope = wipeScope(id, false);
   const inventory = await beginWipe(scope);
   let leftovers: Leftover[] = [];
@@ -662,7 +661,7 @@ function resumeWipe(userId: string): Promise<void> | null {
   if (session === userId) return null;
   const marker = readMarker(userId);
   // Signed in when it began: the browser items were its own, unless someone signed in since.
-  const scope: WipeScope = { userId, current: Boolean(marker?.current) && session === null, last: otherAccounts(userId).length === 0 };
+  const scope: WipeScope = { userId, current: Boolean(marker?.current) && session === null, last: othersHere(userId).length === 0 };
   removeKeys(localStorage, (key) => inScope(scope)(key) && !isPreservedStorageKey(key));
   return (async () => {
     for (const step of ["media", "settings", "verify"] as const) {

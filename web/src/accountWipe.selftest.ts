@@ -24,6 +24,28 @@ class FakeChannel {
 }
 Object.defineProperty(globalThis, "BroadcastChannel", { value: FakeChannel, configurable: true });
 
+/** Cache Storage: the Whisper weights, and the worker's removal markers (sw.js), by path. */
+const cacheStore = new Map<string, Map<string, string>>();
+Object.defineProperty(globalThis, "caches", {
+  value: {
+    keys: async () => [...cacheStore.keys()],
+    has: async (name: string) => cacheStore.has(name),
+    delete: async (name: string) => cacheStore.delete(name),
+    open: async (name: string) => {
+      if (!cacheStore.has(name)) cacheStore.set(name, new Map());
+      const entries = cacheStore.get(name)!;
+      return {
+        keys: async () => [...entries.keys()].map((path) => ({ url: `https://shroud.test${path}` })),
+        match: async (path: string) => (entries.has(path) ? new Response(entries.get(path)) : undefined),
+        delete: async (path: string) => entries.delete(path),
+      };
+    },
+  },
+  configurable: true,
+});
+const MARKERS = "shroud.device-removed";
+const markerPaths = () => [...(cacheStore.get(MARKERS)?.keys() ?? [])].sort().join();
+
 /** The service worker registration: whether a wipe let it go, and what it closed. */
 let registered = true;
 let closedNotifications = 0;
@@ -122,6 +144,8 @@ async function reset(): Promise<void> {
   registered = true;
   closedNotifications = 0;
   posted.length = 0;
+  cacheStore.clear();
+  cacheStore.set("transformers-cache", new Map());
   for (const [key, value] of Object.entries(BROWSER)) localStorage.setItem(key, value);
 }
 
@@ -156,8 +180,16 @@ async function openVault(userId: string): Promise<void> {
   await openVault(B);
   await mediaOf(A, 2);
   savePlaintext("11111111-1111-4111-8111-111111111111", P, "B's message");
-  const leftovers = await wipe.wipeAccountQuietly(A);
+  // The worker left a marker for A, one for B, and an older one that names nobody.
+  cacheStore.set(MARKERS, new Map([[`/device-removed/${A}`, "{}"], [`/device-removed/${B}`, "{}"], ["/device-removed", "1"]]));
+  const first = wipe.wipeAccountQuietly(A);
+  check(wipe.wipeAccountQuietly(A) === first, "a second call while it runs is the same wipe");
+  const leftovers = await first;
   check(leftovers.length === 0, `A is erased and proven: ${JSON.stringify(leftovers)}`);
+  check(markerPaths() === `/device-removed,/device-removed/${B}`, `only A's marker goes: ${markerPaths()}`);
+  const again = wipe.wipeAccountQuietly(A);
+  check(again !== first, "once done, a new call is a new wipe");
+  await again;
   check(ofAccount(A) === "" && (await countIn(mediaDbName(A))) === -1, "nothing of A");
   check(!storageSealed() && vault.isVaultOpen(B), "B's tab is not sealed, and B's vault stays open");
   check(!posted.some((p) => p.data === "wipe"), "no tab is told to leave");
@@ -228,10 +260,12 @@ async function openVault(userId: string): Promise<void> {
   signIn(B);
   localStorage.setItem("shroud.pt.legacy", "left by a very old build");
   await mediaOf(B, 1);
+  cacheStore.set(MARKERS, new Map([[`/device-removed/${B}`, "{}"], ["/device-removed", "1"]]));
   const scope = wipe.wipeScope(B, true);
   check(scope.last, "nobody else is here");
   const run = await runAll(scope);
   check(run.leftovers.length === 0, `verify passes: ${JSON.stringify(run.leftovers)}`);
+  check(!cacheStore.has(MARKERS) && cacheStore.has("transformers-cache"), "the markers go with every cache but the Whisper weights");
   check(localStorage.length === 0, `local storage is empty: ${Object.keys(localStorage).join()}`);
   check((await databases()).length === 0, "every database is gone");
   check(!registered, "the worker and its subscription go with the last account");
@@ -337,6 +371,18 @@ async function openVault(userId: string): Promise<void> {
   check(run.leftovers.length === 0, "verify passes");
   check(localStorage.getItem(`shroud.identity.${B}`) === null && localStorage.getItem(`shroud.pin.${B}`) === null, "B's legacy items go");
   check(localStorage.getItem(`shroud.identity.${A}`) !== null, "A's stay");
+}
+
+/* --- who is here (accountPresence) ----------------------------------------------------------- */
+
+{
+  await reset();
+  const presence = await import("./accountPresence");
+  seed(A, { kept: true });
+  localStorage.setItem(accountKey(C, "shroud.wipe-pending"), JSON.stringify({ at: 1, current: false }));
+  signIn(B);
+  check(presence.accountsHere().sort().join() === [A, B].sort().join(), `a wipe marker alone is no account: ${presence.accountsHere().join()}`);
+  check(presence.othersHere(B).join() === A && presence.isHere(A.toUpperCase()) && !presence.isHere(C), "others and isHere");
 }
 
 console.log("account wipe selftest ok");

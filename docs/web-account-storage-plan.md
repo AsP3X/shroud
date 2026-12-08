@@ -2,8 +2,8 @@
 
 **Status:** proposed 2026-12-03. The owner accepted all seven recommendations (§11) the same day.
 Steps 1 and 2 are built (step 1 in `3b9a820a`, step 2 in `f52b3c49`). Step 3 is split in two:
-3a (localStorage) and 3b (media) are built (`6c3732a3`, `d9eb4b55`). Steps 4 (`ca79aabe`) and 5 are
-built. Steps 6 to 10 are not built.
+3a (localStorage) and 3b (media) are built (`6c3732a3`, `d9eb4b55`). Steps 4 (`ca79aabe`), 5 (`ed0f4a16`)
+and 6 are built. Steps 7 to 10 are not built.
 **Base:** `dev` at `f8f72206`. Every `file:line` below was read at that commit.
 **Scope:** `web/` and one small server change. iOS and Android are not touched.
 **Issue:** AsP3X/shroud#9 (follow-up to the fix in `f8f72206`).
@@ -906,7 +906,8 @@ meant. The wording is the same whether or not another account is kept, so it rev
 | Screen-reader announcement (`DeviceWipeDialog.tsx:140`) | "This browser is clear. Nothing from your account is left on it." | "Your account is cleared. Nothing from it is left on this browser." |
 | Failure text (`:236`) | "… clear this site’s data in your browser settings." | unchanged. Add when another account is stored: nothing (do not reveal it). |
 | Settings › Data and Storage (`PreferencesViews.tsx:100-129`) | counts for the browser | counts for this account; copy unchanged |
-| Settings › Notifications, when the endpoint is held by another account (409) | shows "open only" | "Notifications while Shroud is closed are in use by another account on this browser." (for good: step 9 only carries the removal notice, not message notifications) |
+| Settings › Notifications, when the endpoint is held by another account (409) | shows "open only" | "Notifications while Shroud is closed are in use by another account on this browser. You get them while Shroud is open." (for good: step 9 only carries the removal notice, not message notifications). Built in step 6. |
+| Worker notice for a removal push (step 6) | "This browser was signed out." | "An account was signed out of this browser." (the same words whether or not another account is kept) |
 | Worker notification for a push that is not for the signed-in account (step 8) | sender name, "New message" | title "Shroud", body "New activity in another account" |
 
 The quiet wipe of a kept account shows nothing and announces nothing. That is deliberate (§6.3).
@@ -1212,18 +1213,299 @@ Built on 2026-12-07. As built, it differs from the text below in these points:
 
 ### Step 6 — Service worker: act on the account the push names
 
-- **Files:** `web/public/sw.js` (§7.2), `deviceRemoval.ts` (markers per account, the table in
-  §7.2, worker message with `user`), `notifications/push.ts` (shared subscription rules of §7.4,
-  `registration.update()` on load), `components/settings` notification view (the 409 text).
-- **Tests first:** the worker tests in `deviceRemoval.selftest.ts` (it already loads `public/sw.js`
-  at line 312) gain: a named push with no tab deletes only that account's database and writes that
-  account's marker; a named push with a tab posts `user`; an unnamed push behaves as today.
-  Marker table of §7.2, one test per row.
-- **Accept:** P3 and P4 fixed. Needs step 1 deployed.
-- **Browser check:** A kept, B signed in, all tabs closed. Remove A elsewhere. The neutral
-  notification shows. Open Shroud: B's lock screen, B's media intact, nothing of A. Then the
-  reverse with step 9 in place.
-- **Risk:** medium; worker updates are slow to reach browsers (§5.7). **Rollback:** the old worker
+Planned in detail on 2026-12-08 against `dev` at `a6e4bfc5`. Step 1 (`3b9a820a`) already sends
+`user` and `device` in the removal push (`push/payload.rs:242-253`).
+
+**As built (2026-12-08).** It follows the plan below, with these differences:
+
+- **The not-here check lives in `signalDeviceRemoved`.** It is not in `App.tsx`, so every path
+  goes through it: the worker's message, the marker at load and the probe. A named removal of an
+  account with nothing here is ignored.
+- **`clearRemovalMarker(userId?)`.** With an id, it drops that account's entry, and the cache goes
+  once it is empty. Without one, it drops the whole cache, as before. That is the path for "nobody
+  signed in is left". `clearUnnamedMarker()` drops only the unnamed entry.
+- **No `removalMarker.ts`**, as the review in §6.2 decided.
+- **The worker posts `{ type, user, device, reason }`.** `reason` is left out when it is null,
+  and `user` and `device` are left out for an unnamed push. The marker body for a named push is
+  `{ device, reason, at }`.
+- **`accountPresence.ts`** holds `accountsHere`, `othersHere`, `isHere` and
+  `isPreservedStorageKey`. `deviceWipe.ts` re-exports the last one for its own callers.
+- **Tests:**
+  - `deviceRemoval.selftest.ts`: the named worker cases and every row of §7.2;
+  - `accountWipe.selftest.ts`: marker cleanup, the single wipe and `accountPresence`;
+  - `push.selftest.ts` (new): the shared subscription.
+  The suite has 63 files, all pass. Each of 12 deliberate breaks made a test fail:
+  1. the worker deleting every database for a named push;
+  2. the named marker written at the unnamed URL;
+  3. a stale entry kept;
+  4. offline not trusted;
+  5. unnamed treated as one account;
+  6. a live unnamed message not resolved;
+  7. an account with nothing here not ignored;
+  8. no cap on questions;
+  9. the subscription not treated as shared;
+  10. a wipe that keeps its marker;
+  11. no single wipe;
+  12. `refreshWorker` registering a worker.
+- **Design:** the frame "Desktop — Settings · Notifications · In use by another account" was added
+  in Quill. It holds the new note, and the test row is dimmed to 60 %, like
+  `.set-row-button:disabled`.
+- **Browser check, 2026-12-08** (throwaway server, database and incognito profile; A kept and B
+  signed in on `localhost`; A also signed in on `[::1]`):
+  1. **Stale named entry for A**, with A's device not removed: the entry was dropped. A's and B's
+     keys were byte-identical, and both media databases stayed.
+  2. A's `localhost` device was removed from `[::1]`. `session-status` answered `removed: true`
+     for A and `false` for B.
+  3. **Unnamed entry, server stopped:** nothing was erased. B's lock screen showed, and the entry
+     stayed. The old code would have trusted it and wiped B.
+  4. **Named entry for A**, with `shroud-media.<A>` deleted as the new worker does, and the server
+     running: before the first screen, A's keys and the entry were gone. B's keys were
+     byte-identical, B's media database kept its entry, the browser items stayed, and B unlocked
+     into the chats.
+  - **Not checked in the browser:**
+    - the worker itself, because no account had a push subscription, so no real push was sent;
+    - the unnamed case with the server running;
+    - the named offline case;
+    - the "in use" note, which needs A to hold the endpoint.
+    The self-tests cover each of these.
+
+**Goal.** A removal push or marker that names account U erases U only, and P3 and P4 are fixed.
+One browser keeps one push subscription for all its accounts (§7.4). A push or marker that names
+no account (an older server or worker) is checked against the server before anything is erased
+when more than one account is stored (D7).
+
+**What changes from §7.2 as first written:**
+
+- The page does not need the device id to decide. The two "not removed" rows of the §7.2 table
+  have the same action (drop the marker), and a push only reaches the endpoint of this browser.
+  The worker passes `device` along and the marker stores it, for logs and later use, but no
+  decision reads it.
+- A live removal message that names no account goes through the same check as an unnamed marker
+  at load. Until now, with nobody signed in, it swept the browser (`App.tsx:70-77`), and with
+  someone signed in it ran the dialog for that account. Both are P3 when the removal was for a
+  kept account.
+- The worker's notice changes from "This browser was signed out." to "An account was signed out
+  of this browser." The worker cannot know whether another account is kept, so the same words
+  are used either way. That keeps §8's rule: no text claims the whole browser, and none reveals
+  whether another account is kept.
+- A kept account's removal found at load is erased before the first render, as §7.2 says, but
+  the wait is capped at 5 s. After that the page renders, and the wipe finishes in the background
+  or, if the tab closes, on the next load through its `wipe-pending` marker (step 4).
+
+#### 6.1 Worker (`web/public/sw.js`)
+
+`deviceRemoved(data)` branches on `named = userOf(data)`. `userOf` returns the lowercased `user`
+when it is a UUID (the same regex as `isUserId`, `accountStorage.ts:54`), else null.
+
+- **Named (U):**
+  1. Marker first: cache `shroud.device-removed`, entry `/device-removed/<U>`, body
+     `{ "device": <string|null>, "reason": "account_deleted"|null, "at": <ms> }`. Other accounts'
+     entries and the unnamed entry are left alone.
+  2. One tab (the same choice as today: focused, else visible, else first, never `/admin`) gets
+     `{ type: "shroud.device-removed", user: U, device, reason }`. `reason` is left out when it
+     is null, as today.
+  3. No tab open: delete only the database `shroud-media.<U>` (the same 2.5 s timeout). No other
+     database, no cache, no `unsubscribe()`. The legacy `shroud-media` may hold pool media of
+     other accounts, so it stays; the page's wipe at the next load handles the pool (step 4).
+  4. Close every notification on screen and clear the badge, as today: the worker cannot tell
+     whose they are until step 8. Then show the neutral notice with the new body text.
+- **Unnamed** (no `user`, or a `user` that is not a UUID): exactly today's code path, including
+  the full delete with no tab open. It also shows the new body text, so there is one wording.
+- Constants: `REMOVED_MARKER_PREFIX = "/device-removed/"` next to `REMOVED_MARKER_CACHE`, with a
+  "must match `src/deviceRemoval.ts`" comment, as the other shared names have.
+
+#### 6.2 Markers on load (`deviceRemoval.ts`, `main.tsx`)
+
+- `removedWhileClosed()` keeps its 1.5 s bound and its late-answer path. It now returns a plan:
+  `{ signedIn: { reason } | null, kept: { userId, reason }[] }`, or null when nothing applies.
+  It reads every entry of the marker cache with `cache.keys()`.
+  - **Named entry U**, in this order:
+    1. U has nothing here (not in `accountsHere()`, §6.4): drop the entry.
+    2. No token hash for U: the marker is trusted (today's rule for a session from before
+       hashes existed).
+    3. Ask `session-status` with U's hash. If removed, wipe U with the server's reason. If not
+       removed, drop the entry. If there is no answer, wipe U with the marker's reason (trusted
+       offline, as today).
+    4. "Wipe U": if U is `sessionUserId()`, U goes into `signedIn`; otherwise into `kept`.
+  - **Unnamed entry** `/device-removed`: with at most one account here, today's rule applies
+    (`removalIfMarkerApplies`, for that account). With more than one, `resolveUnnamedRemoval()`
+    (§6.3) runs. The entry is dropped once every account that has a hash has answered. If any
+    account could not be asked, the entry stays, and the next load or the probe (step 5) asks
+    again (D7).
+  - Asking is capped by `MAX_HASHES_PER_ROUND` across all entries. A named entry whose account
+    was not asked this round stays for the next load.
+- `main.tsx` waits for `finishing` (`finishWipeOnLoad`), so an interrupted wipe of U is not run
+  twice at once. It then runs `wipeAccountQuietly` for each `kept` entry, one at a time, capped
+  at 5 s in total. It calls `signalDeviceRemoved(reason, U)` for `signedIn`, which starts the
+  dialog before the first render as today, and then renders. `migrateMediaOnLoad` runs only when
+  nothing was wiped, as today.
+- **Dropping an entry when the wipe is done.** The `verify` step of `runWipeStep`
+  (`deviceWipe.ts`) deletes `/device-removed/<U>` when it finds nothing left of U. That covers
+  the dialog, the quiet wipe and a resumed wipe. A wipe of the last account still deletes the
+  whole marker cache with every other cache (`deleteCaches`). `deviceWipe.ts` imports
+  `clearRemovalMarker(userId?)` from `deviceRemoval.ts`. Without `userId` it deletes the unnamed
+  entry, and with one it deletes `/device-removed/<userId>`; the cache goes when it is empty.
+  This makes no import cycle: `deviceRemoval.ts` imports `accountStorage`, `api/client`,
+  `awaitingPhrase` and `crypto/bytes`, and none of them reaches `deviceWipe.ts`.
+- **One quiet wipe per account at a time.** `wipeAccountQuietly(U)` returns the running promise
+  when a wipe of U is already under way. Otherwise a load whose wipe passes the 5 s cap, and the
+  probe that starts after the render, would run two wipes of U side by side.
+
+#### 6.3 Live messages (`deviceRemoval.ts`, `App.tsx`)
+
+- `installRemovalMessages` reads `user` (validated and lowercased) and calls
+  `signalDeviceRemoved(reason, user)`. Step 5's routing then sends a kept account to
+  `wipeAccountQuietly` and the signed-in account to the dialog.
+- **A named removal of an account that has nothing here** is dropped in `App.tsx`'s `removed`
+  before `wipeAccountQuietly`. With no other account here, `wipeScope` would otherwise call it
+  the last account and sweep the browser items.
+- **A message with no `user`:** with at most one account here, nothing changes. With more,
+  `resolveUnnamedRemoval()` asks with `hashesToAsk()` (up to 5). It returns
+  `{ removed: { userId, reason }[], complete }`, where `complete` means every account that has a
+  hash answered. The load path (§6.2) sorts `removed` into `signedIn` and `kept`. The live path
+  calls `signalDeviceRemoved(reason, userId)` for each, and does nothing for the others. Either
+  path drops the unnamed entry only when `complete`; otherwise it stays for the next load. `App.tsx`'s no-snapshot sweep (`finishWipeOnLoad` and then `clearRemovalMarker`)
+  is then reached only with at most one account here, which is today's case.
+
+#### 6.4 Who is here (`accountPresence.ts`, new)
+
+`otherAccounts` moves out of `deviceWipe.ts:400-412`, together with the marker-key test it
+needs, so that the push code can use it without importing the wipe:
+
+- `accountsHere(store?)`: namespaced owners, legacy-named owners, pool candidates and the
+  session's user, leaving out keys that are only a `wipe-pending` marker.
+- `othersHere(userId, store?)`.
+
+`deviceWipe.ts` (`wipeScope`), `deviceRemoval.ts` and `push.ts` all import it. It imports only
+`accountStorage.ts` and `storageMigration.ts`, so there is no cycle.
+
+#### 6.5 The shared subscription (`notifications/push.ts`, §7.4)
+
+- `unsubscribe(token)` (used by `turnOff`) and the disabled branch of `syncNotifications` still
+  delete this account's server row. They call the browser's `unsubscribe()` only when
+  `othersHere(sessionUserId())` is empty.
+- `subscribe(token)`: on `409 PUSH_TOKEN_IN_USE` while another account is here, keep the
+  browser subscription (that account's server row points at it), set an in-memory flag
+  `pushHeldElsewhere = true`, and return false without throwing. In every other case today's code
+  stays: on another 4xx, or on a 409 with nobody else here, unsubscribe and throw, and the next
+  unlock subscribes again with a fresh endpoint. Another 4xx refuses the endpoint itself, which
+  would refuse it for the other account too, so nothing of theirs is lost. A successful PUT
+  clears the flag.
+- `EnableOutcome` gains `"in-use"`. `enableNotifications` returns it when the flag is set.
+  `pushInUseElsewhere()` exposes the flag.
+- A changed server key (`sameKey` false) still replaces the subscription. The old one cannot
+  carry pushes for anyone anyway.
+- `refreshWorker()`: once per load from `main.tsx`, `registration.update()` on an existing
+  registration. It never registers a worker and ignores errors (§5.7).
+
+#### 6.6 Settings › Notifications (`components/settings/NotificationsView.tsx`)
+
+- When notifications are on and `pushInUseElsewhere()` is set (or the outcome was `"in-use"`):
+  - a `SettingsNote`: "Notifications while Shroud is closed are in use by another account on
+    this browser. You get them while Shroud is open.";
+  - "Send a test notification" is disabled, as it is in the open-only state;
+  - the open-only note does not show at the same time.
+- The note is text, so it does not rely on colour, and it wraps at 320 px.
+- **Design:** add one frame, "Desktop — Settings · Notifications · In use by another account",
+  copied from "Desktop — Settings · Notifications" (`c4SXpn`), with the note and the disabled
+  test row. Edit it with Quill, save it, and check it with a screenshot (the design-sync rule).
+  The worker's notice is a system notification and has no frame in the file, so no frame
+  changes for it.
+
+#### 6.7 Tests first
+
+Each case is first checked to fail against a deliberately broken implementation.
+
+- `deviceRemoval.selftest.ts`, worker:
+  - named, no tab: only `shroud-media.<U>` is deleted (not `shroud-media`, not
+    `shroud-media.<B>`, not `offline-v1`); entry `/device-removed/<U>` holds device, reason and
+    time; no unsubscribe; notifications closed; one notice with the new text;
+  - named, tab open: the message carries `user`, `device` and `reason`, and nothing is deleted;
+  - named with `account_deleted`;
+  - `user` in upper case is lowercased;
+  - `user` that is not a UUID behaves as unnamed;
+  - the unnamed cases that exist today stay, with the new notice text.
+- `deviceRemoval.selftest.ts`, page: one case per row of the §7.2 table (as amended above), and
+  the "no hash" row. Also:
+  - a named entry for the signed-in account lands in `signedIn` (the dialog), and one for a kept
+    account lands in `kept` (the quiet wipe);
+  - two named entries at once;
+  - a named and an unnamed entry together;
+  - five-question cap across entries;
+  - a live named message routes to `app:KEPT`;
+  - a live named message for an unknown account is dropped;
+  - a live unnamed message with two accounts asks both and reports only the removed one;
+  - the same message offline reports nothing and keeps the marker.
+  The fake Cache Storage gains `keys()` and `delete(request)`.
+- `accountWipe.selftest.ts`: a wipe of U removes `/device-removed/<U>` and keeps
+  `/device-removed/<A>` and the unnamed entry; a wipe of the last account removes the cache.
+  Two calls of `wipeAccountQuietly(U)` at once run one wipe. The test gains a fake `caches`.
+- `push.selftest.ts` (new):
+  - 409 with A kept: subscription kept, outcome `"in-use"`, flag set;
+  - 409 alone: unsubscribed, as today;
+  - turning off with A kept: server row deleted, subscription kept;
+  - turning off alone: both;
+  - sync with notifications off: the same two cases;
+  - a later successful PUT clears the flag;
+  - `refreshWorker` updates an existing registration and never registers one.
+- `accountPresence`: covered through the moved `wipeScope` cases, plus one direct case: a
+  `wipe-pending` marker alone does not count as an account.
+- Whole suite, typecheck and build.
+
+#### 6.8 Browser check (throwaway server, database and profile)
+
+Real push delivery to the preview browser is not certain (it needs the browser's push service
+over the internet; §10.8). The check therefore has two parts:
+
+1. **Page half, always.** A kept, with a photo cached; B signed in, with a photo cached. A is
+   also signed in on a second browser (`[::1]`), so that A's device here can be removed for real.
+   Before each case, dump localStorage and IndexedDB, so "unchanged" can be checked byte for byte.
+   - **Named:**
+     1. Close every `localhost` tab, and remove the `localhost` device from A's list on `[::1]`.
+     2. Write `/device-removed/<A>` into Cache Storage, as the worker would, and delete
+        `shroud-media.<A>`. Do it from a page on the same origin that does not load the app
+        (`/icon-192.png`), so no check runs before the entry is in place.
+     3. Open Shroud. Expected: B's lock screen; B's keys, messages and media unchanged; nothing
+        of A left; the entry gone.
+   - **Stale named:** the same, but A's device is not removed. Expected: the server says "not
+     removed", the entry is dropped, and A is unchanged.
+   - **Unnamed, two accounts:** the same as Named, with the unnamed entry instead. Expected: both
+     accounts are asked about, and only A is erased.
+   - **Unnamed, offline:** the same, with the server stopped. Expected: nothing is erased, and the
+     entry stays. Then start the server and reload: A is erased.
+   - **Named, offline:** the same, with the server stopped. Expected: A is erased (the marker is
+     trusted offline, as today), and B is unchanged.
+   - **Live:** B's tab open. Remove A on `[::1]`. Expected: the worker's message (if push
+     arrives) or the probe erases A, and B's tab does not reload.
+2. **Worker half, if the preview browser receives pushes.** Same set-up with all tabs closed;
+   remove A on another device. Expected: the notice with the new text, only `shroud-media.<A>`
+   gone, the subscription still there. If pushes do not arrive, say so in the report. The worker
+   half then rests on the self-tests.
+3. Settings › Notifications as B while A holds the endpoint: the "in use" note shows, and the
+   test button is disabled.
+
+#### 6.9 Old builds (§5.7)
+
+- New worker, old page: the old page ignores `user` and wipes the account signed in there, as
+  before. This lasts until that tab reloads.
+- Old worker, new page: the unnamed path; the D7 check protects the accounts the server did not
+  remove. Media the old worker deleted downloads again.
+- Rollback to before step 6: the old page treats the marker cache, if it exists at all, as an
+  unnamed marker. It asks with its one hash, and drops the cache on "not removed"; with no hash,
+  it wipes the browser. So a named entry left from before the rollback can make the old page wipe
+  more, never less. That is the rollback rule above. New pages always come with the new worker:
+  `index.html` and `sw.js` are served `no-cache` (§5.7), and only a tab that was already open
+  runs old page code, which never reads markers again.
+
+#### 6.10 Docs, effort, commit
+
+- **Docs:** this section becomes "as built". `docs/web-client.md`: the removal paragraph (the
+  worker erases only the account named; the "in use" state). §8: the notice row and the Settings
+  row.
+- **Effort:** 2 days (the self-tests are the bulk), plus the design frame.
+- **Accept:** P3 and P4 fixed with a step 1 server. A named removal never erases another
+  account's keys, messages or media. B's notification switch never cuts A's subscription.
+- **Risk:** medium. A worker reaches browsers late (§5.7). **Rollback:** revert. The old worker
   wipes more, never less.
 - **Commit:** `BUGFIX: Let the web service worker erase only the account a removal push names, instead of every account's media.`
 

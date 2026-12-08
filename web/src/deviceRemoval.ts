@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
-import { readTokenHash as readAccountTokenHash, sessionUserId, tokenHashes } from "./accountStorage";
+import { accountsHere, isHere } from "./accountPresence";
+import { isUserId, readTokenHash as readAccountTokenHash, sessionUserId, tokenHashes } from "./accountStorage";
 import { api } from "./api/client";
 import { keptAccounts } from "./awaitingPhrase";
 import { bytesToB64, utf8 } from "./crypto/bytes";
@@ -21,8 +22,9 @@ import { bytesToB64, utf8 } from "./crypto/bytes";
  * A browser can keep several accounts (docs/web-account-storage-plan.md): one signed in, others
  * kept for their phrase. Each has its own token hash, and the server is asked about each. A
  * removal that names an account erases that account only: the signed-in one through the wipe
- * dialog, a kept one quietly (`wipeAccountQuietly`). The worker's push and marker do not name an
- * account yet (plan step 6); they are handled as before, for the signed-in account.
+ * dialog, a kept one quietly (`wipeAccountQuietly`). The worker's push and marker name the
+ * account too; one from an older server or worker that names nobody is checked with the server
+ * for every account here before anything is erased (plan step 6, D7).
  */
 
 /**
@@ -180,12 +182,15 @@ const pendingKept = new Map<string, string | null>();
  * deleted. For the signed-in account, or when the signal names none, the chat shell runs the
  * wipe when it is mounted (it hangs up a call first and owns the dialog); otherwise the app does,
  * over whatever screen is showing. For another account kept here, the app wipes it quietly and
- * the shell is never told.
+ * the shell is never told; an account with nothing here is ignored.
  */
 export function signalDeviceRemoved(reason?: string | null, userId?: string | null): void {
   const next = accountDeletedReason(reason);
   const named = userId?.toLowerCase() ?? null;
   if (named !== null && named !== sessionUserId()) {
+    // Nothing of it here (a stale push): with no other account here, a wipe of it would count as
+    // the last one and sweep the browser.
+    if (!isHere(named)) return;
     if (handlers.app) handlers.app(next, named);
     else if (pendingKept.get(named) !== "account_deleted") pendingKept.set(named, next);
     return;
@@ -242,38 +247,64 @@ export function onDeviceRemoved(owner: Owner, handler: Handler): () => void {
 /** Must match `public/sw.js`. */
 const WORKER_MESSAGE = "shroud.device-removed";
 /**
- * Cache Storage entry the worker writes when a removal push arrives. The wipe's media step
- * deletes every cache but the Whisper weights, so it goes with the rest of the data.
- * Its body is `{ reason: "account_deleted" }` when the account was deleted, and a timestamp
- * otherwise (what a push without a reason has always written).
+ * Cache Storage the worker writes to when a removal push arrives: one entry per account it named,
+ * `/device-removed/<user id>` with `{ device, reason, at }`, and `/device-removed` for a push that
+ * named nobody (an older server or worker): `{ reason: "account_deleted" }`, or a timestamp.
+ * A wipe drops its account's entry; the wipe of the last account deletes the cache with the rest.
  */
 export const REMOVED_MARKER_CACHE = "shroud.device-removed";
-/** Must match the URL `public/sw.js` puts the marker at. */
+/** Must match the URLs `public/sw.js` puts the markers at. */
 const MARKER_URL = "/device-removed";
+const NAMED_MARKER_PREFIX = "/device-removed/";
 const MARKER_CHECK_TIMEOUT_MS = 1500;
+
+function userIdOf(value: unknown): string | null {
+  const id = typeof value === "string" ? value.toLowerCase() : "";
+  return isUserId(id) ? id : null;
+}
 
 /** Once per page: the worker's removal message starts the wipe from any screen. */
 export function installRemovalMessages(): void {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
   const container = navigator.serviceWorker;
   container.addEventListener("message", (event: MessageEvent) => {
-    const data = event.data as { type?: unknown; reason?: unknown } | null;
-    if (data?.type === WORKER_MESSAGE) signalDeviceRemoved(typeof data.reason === "string" ? data.reason : null);
+    const data = event.data as { type?: unknown; reason?: unknown; user?: unknown } | null;
+    if (data?.type !== WORKER_MESSAGE) return;
+    const reason = typeof data.reason === "string" ? data.reason : null;
+    const user = userIdOf(data.user);
+    if (user || accountsHere().length <= 1) {
+      signalDeviceRemoved(reason, user);
+      return;
+    }
+    // Named nobody, and several accounts are here: only the server can say which was removed (D7).
+    void resolveUnnamedRemoval().then(async (found) => {
+      for (const removed of found.removed) signalDeviceRemoved(removed.reason ?? reason, removed.userId);
+      if (found.complete) await clearUnnamedMarker();
+    });
   });
   container.startMessages();
 }
+
+/** What a removal found at load asks for: one signal for the dialog's path, and kept accounts to erase quietly. */
+export type LoadRemoval = {
+  /** For `signalDeviceRemoved`: the signed-in account, or (one account here) an unnamed removal. */
+  signal: { reason: string | null; userId: string | null } | null;
+  kept: { userId: string; reason: string | null }[];
+};
+
+type Marker = { userId: string | null; reason: string | null };
 
 /**
  * The worker saw a removal while no Shroud tab was open (or before this one could act). Bounded:
  * a Cache Storage that never answers must not keep the app from starting — an answer that comes
  * later still signals the removal.
  *
- * The marker is checked against the server when there is a hash to ask with: a marker left
- * behind by an earlier removal (the push landed after that wipe had finished) must not wipe a
- * newer login. Only a definite "not removed" drops it; offline, the marker is trusted.
+ * Each marker is checked against the server with its account's hash: a marker left behind by an
+ * earlier removal (the push landed after that wipe had finished) must not wipe a newer login.
+ * Only a definite "not removed" drops it; offline, a marker that names its account is trusted.
  * The reason is the server's when it answered, and the marker's when it could not.
  */
-export async function removedWhileClosed(): Promise<{ reason: string | null } | null> {
+export async function removedWhileClosed(): Promise<LoadRemoval | null> {
   if (typeof caches === "undefined") return null;
   let settled = false;
   let timer = 0;
@@ -289,20 +320,58 @@ export async function removedWhileClosed(): Promise<{ reason: string | null } | 
   if (!found) {
     void marked.then(async (late) => {
       if (!late || !settled) return;
-      const removal = await removalIfMarkerApplies();
-      if (removal) signalDeviceRemoved(removal.reason);
+      const removal = await removalsFromMarkers();
+      if (!removal) return;
+      if (removal.signal) signalDeviceRemoved(removal.signal.reason, removal.signal.userId);
+      for (const kept of removal.kept) signalDeviceRemoved(kept.reason, kept.userId);
     });
     return null;
   }
-  return removalIfMarkerApplies();
+  return removalsFromMarkers();
 }
 
-/** The marker's reason, or null when it is a plain removal or cannot be read. */
-async function readMarkerReason(): Promise<string | null> {
+function markerPath(request: Request | string): string | null {
+  try {
+    return new URL(typeof request === "string" ? request : request.url, "http://marker").pathname;
+  } catch {
+    return null;
+  }
+}
+
+async function markerCache(): Promise<Cache | null> {
   try {
     if (typeof caches.open !== "function") return null;
-    const cache = await caches.open(REMOVED_MARKER_CACHE);
-    const response = await cache.match(MARKER_URL);
+    return await caches.open(REMOVED_MARKER_CACHE);
+  } catch {
+    return null;
+  }
+}
+
+/** Every marker the worker left, oldest layout included. Unreadable: one unnamed marker, so nothing is missed. */
+async function readMarkers(): Promise<Marker[]> {
+  const cache = await markerCache();
+  if (!cache || typeof cache.keys !== "function") return [{ userId: null, reason: await readMarkerReason(cache) }];
+  try {
+    const markers: Marker[] = [];
+    for (const request of await cache.keys()) {
+      const path = markerPath(request);
+      if (path === MARKER_URL) {
+        markers.push({ userId: null, reason: await readMarkerReason(cache) });
+      } else if (path?.startsWith(NAMED_MARKER_PREFIX)) {
+        const userId = userIdOf(path.slice(NAMED_MARKER_PREFIX.length));
+        if (userId) markers.push({ userId, reason: await readMarkerReason(cache, path) });
+      }
+    }
+    return markers;
+  } catch {
+    return [{ userId: null, reason: null }];
+  }
+}
+
+/** A marker's reason, or null when it is a plain removal or cannot be read. */
+async function readMarkerReason(cache: Cache | null, path = MARKER_URL): Promise<string | null> {
+  try {
+    const response = await cache?.match(path);
     if (!response) return null;
     const parsed = JSON.parse(await response.text()) as { reason?: unknown };
     return accountDeletedReason(typeof parsed.reason === "string" ? parsed.reason : null);
@@ -311,27 +380,125 @@ async function readMarkerReason(): Promise<string | null> {
   }
 }
 
+/** The hash to ask about one account with, the legacy slot included for the account it stands for. */
+function hashFor(userId: string): string | null {
+  return readAccountTokenHash(userId) ?? (userId === defaultAccount() ? legacyHash() : null);
+}
+
+/** Sorts the markers into what must be erased, and drops those that turn out stale (plan §7.2, step 6). */
+async function removalsFromMarkers(): Promise<LoadRemoval | null> {
+  const markers = await readMarkers();
+  if (markers.length === 0) return null;
+  const session = sessionUserId();
+  const result: LoadRemoval = { signal: null, kept: [] };
+  const erase = (userId: string, reason: string | null) => {
+    if (userId === session) result.signal = { reason, userId };
+    else if (!result.kept.some((k) => k.userId === userId)) result.kept.push({ userId, reason });
+  };
+  let asked = 0;
+  for (const marker of markers) {
+    if (marker.userId === null) {
+      if (accountsHere().length <= 1) {
+        const removal = await removalIfMarkerApplies(marker.reason);
+        asked++;
+        if (removal) result.signal = { reason: removal.reason, userId: null };
+        continue;
+      }
+      const found = await resolveUnnamedRemoval();
+      asked += MAX_HASHES_PER_ROUND;
+      for (const removed of found.removed) erase(removed.userId, removed.reason ?? marker.reason);
+      if (found.complete) await clearUnnamedMarker();
+      continue;
+    }
+    const userId = marker.userId;
+    if (!isHere(userId)) {
+      await clearRemovalMarker(userId);
+      continue;
+    }
+    const hash = hashFor(userId);
+    if (!hash) {
+      erase(userId, marker.reason);
+      continue;
+    }
+    // Over the server's limit this round: the marker waits for the next load.
+    if (asked >= MAX_HASHES_PER_ROUND) continue;
+    asked++;
+    const status = await askSessionRemoved(hash);
+    if (status?.removed === false) await clearRemovalMarker(userId);
+    else erase(userId, status?.removed === true ? accountDeletedReason(status.reason) : marker.reason);
+  }
+  return result.signal || result.kept.length > 0 ? result : null;
+}
+
 /**
- * Null when the marker must not wipe. A definite session-status answer owns the reason:
- * `account_deleted` wipes as the account deleted, and `removed: true` without one stays a
- * plain removal. Offline, the marker's own reason is what the next load uses.
+ * Null when the unnamed marker must not wipe (one account here, as before accounts were kept
+ * apart). A definite session-status answer owns the reason: `account_deleted` wipes as the account
+ * deleted, and `removed: true` without one stays a plain removal. Offline, the marker's own reason
+ * is what the next load uses.
  */
-async function removalIfMarkerApplies(): Promise<{ reason: string | null } | null> {
-  const markedReason = await readMarkerReason();
+async function removalIfMarkerApplies(markedReason: string | null): Promise<{ reason: string | null } | null> {
   const hash = readTokenHash();
   if (!hash) return { reason: markedReason };
   const status = await askSessionRemoved(hash);
   if (status?.removed === false) {
-    await clearRemovalMarker();
+    await clearUnnamedMarker();
     return null;
   }
   if (status?.removed === true) return { reason: accountDeletedReason(status.reason) };
   return { reason: markedReason };
 }
 
-/** Nothing signed in to wipe: the marker has done its job. */
-export async function clearRemovalMarker(): Promise<void> {
+/**
+ * A removal that named nobody, with several accounts here: asks the server about each (up to five)
+ * and returns those it says were removed. `complete` when every account with a hash answered;
+ * until then the unnamed marker stays, and nothing is erased on a guess (D7).
+ */
+export async function resolveUnnamedRemoval(): Promise<{
+  removed: { userId: string; reason: string | null }[];
+  complete: boolean;
+}> {
+  const targets = hashesToAsk();
+  const removed: { userId: string; reason: string | null }[] = [];
+  let complete = tokenHashes().length + (legacyHash() ? 1 : 0) <= MAX_HASHES_PER_ROUND;
+  for (const target of targets) {
+    const status = await askSessionRemoved(target.hash);
+    if (!status) complete = false;
+    else if (status.removed && target.userId) removed.push({ userId: target.userId, reason: accountDeletedReason(status.reason) });
+  }
+  return { removed, complete };
+}
+
+async function dropEntry(path: string): Promise<void> {
+  const cache = await markerCache();
+  if (!cache) return;
+  try {
+    await cache.delete(path);
+    if (typeof cache.keys === "function" && (await cache.keys()).length === 0) await caches.delete(REMOVED_MARKER_CACHE);
+  } catch {
+    /* the next load looks again */
+  }
+}
+
+/** Drops the marker that named nobody, and the cache with it once it is empty. */
+export async function clearUnnamedMarker(): Promise<void> {
   if (typeof caches === "undefined") return;
+  if (!(await markerCache())?.keys) {
+    await clearRemovalMarker();
+    return;
+  }
+  await dropEntry(MARKER_URL);
+}
+
+/**
+ * With `userId`: that account's marker is done with (its wipe finished, or it was stale). Without:
+ * every marker — nothing signed in is left to wipe.
+ */
+export async function clearRemovalMarker(userId?: string): Promise<void> {
+  if (typeof caches === "undefined") return;
+  if (userId) {
+    await dropEntry(NAMED_MARKER_PREFIX + userId.toLowerCase());
+    return;
+  }
   try {
     await caches.delete(REMOVED_MARKER_CACHE);
   } catch {
