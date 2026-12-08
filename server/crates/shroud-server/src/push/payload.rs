@@ -255,11 +255,13 @@ pub fn web_device_removed(user_id: Uuid, device_id: Uuid, account_deleted: bool)
 /// Tells the Android app a chat was read on another device: it closes that chat's
 /// notifications (the socket's `conversation.read`, for an app that is not running). `badge`
 /// is the new unread total when the device shows one. Encrypted like every Web Push, and
-/// never sent to a browser, which would have to show it.
-pub fn web_read(conversation_id: Uuid, badge: Option<i64>) -> Value {
+/// never sent to a browser, which would have to show it. `user` is the receiving account, as in
+/// every Web Push ([`web`]).
+pub fn web_read(user_id: Uuid, conversation_id: Uuid, badge: Option<i64>) -> Value {
     let mut payload = json!({
         "v": 1,
         "kind": "read",
+        "user": user_id,
         "tag": conversation_id,
         "conversation_id": conversation_id,
     });
@@ -271,10 +273,15 @@ pub fn web_read(conversation_id: Uuid, badge: Option<i64>) -> Value {
 
 /// The Web Push payload, before RFC 8291 encryption. The service worker writes the text;
 /// `silent` is the device's "no sound" (a service worker cannot read the page's settings).
-pub fn web(notification: &Notification, silent: bool) -> Value {
+///
+/// Human: `user` is the account the push is for. One browser can keep several accounts, and
+/// only one is signed in: for any other, the service worker shows a neutral line instead of
+/// the sender, so whoever uses the browser does not learn who wrote to the kept account.
+pub fn web(user_id: Uuid, notification: &Notification, silent: bool) -> Value {
     let mut payload = json!({
         "v": 1,
         "kind": notification.kind.as_str(),
+        "user": user_id,
         "tag": notification.web_tag(),
         "silent": silent,
     });
@@ -712,8 +719,9 @@ mod tests {
 
     #[test]
     fn web_payload_names_the_sender_when_asked() {
-        let payload = web(&message(Some("alice"), Some(2)), false);
+        let payload = web(Uuid::from_u128(77), &message(Some("alice"), Some(2)), false);
         assert_eq!(payload["kind"], "message");
+        assert_eq!(payload["user"], Uuid::from_u128(77).to_string());
         assert_eq!(payload["silent"], false);
         assert_eq!(payload["sender"], "alice");
         assert_eq!(payload["badge"], 2);
@@ -721,10 +729,10 @@ mod tests {
         let mut reaction = message(None, None);
         reaction.kind = NotificationKind::Reaction;
         assert_eq!(
-            web(&reaction, false)["tag"],
+            web(Uuid::nil(), &reaction, false)["tag"],
             format!("{}:reaction", Uuid::nil())
         );
-        let anonymous = web(&message(None, None), true);
+        let anonymous = web(Uuid::nil(), &message(None, None), true);
         assert_eq!(anonymous["silent"], true);
         assert!(anonymous.get("sender").is_none());
         assert!(anonymous.get("badge").is_none());
@@ -733,17 +741,19 @@ mod tests {
     #[test]
     fn a_read_names_the_chat_and_nothing_else() {
         let chat = Uuid::from_u128(0x0123);
+        let user = Uuid::from_u128(0x0456);
         assert_eq!(
-            web_read(chat, Some(3)),
+            web_read(user, chat, Some(3)),
             json!({
                 "v": 1,
                 "kind": "read",
+                "user": user.to_string(),
                 "tag": chat.to_string(),
                 "conversation_id": chat.to_string(),
                 "badge": 3,
             })
         );
-        assert!(web_read(chat, None).get("badge").is_none());
+        assert!(web_read(user, chat, None).get("badge").is_none());
     }
 
     #[test]
@@ -757,7 +767,8 @@ mod tests {
             sender_name: Some("erin".into()),
             badge: None,
         };
-        let payload = web(&ended, false);
+        let payload = web(Uuid::from_u128(33), &ended, false);
+        assert_eq!(payload["user"], Uuid::from_u128(33).to_string());
         assert_eq!(payload["kind"], "call_ended");
         assert_eq!(payload["tag"], "calls");
         assert_eq!(payload["call_id"], Uuid::from_u128(31).to_string());

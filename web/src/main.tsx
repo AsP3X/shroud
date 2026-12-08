@@ -12,12 +12,17 @@ import { installRemovalMessages, removedWhileClosed, signalDeviceRemoved } from 
 import { finishWipeOnLoad, followWipesInOtherTabs, wipeAccountQuietly } from "./deviceWipe";
 import { installLogo } from "./logo";
 import { installNotificationClicks, refreshWorker } from "./notifications/push";
+import { mirrorSignedIn } from "./notifications/workerState";
 import { migrateMediaOnLoad } from "./storageMigration";
 import { installTheme } from "./theme";
 
 // Before anything reads storage: an interrupted logout is finished, and what an old logout
 // left behind is cleared, so the first screen never sees another account's data.
 const finishing = finishWipeOnLoad();
+// The worker learns who is signed in once storage has settled (a finished wipe signs out).
+void Promise.resolve(finishing)
+  .catch(() => undefined)
+  .then(() => mirrorSignedIn());
 followWipesInOtherTabs();
 installTheme();
 installLogo();

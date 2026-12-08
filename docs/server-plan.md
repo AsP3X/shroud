@@ -1547,13 +1547,15 @@ For each device that should hear about an event ([Milestone 11](#milestone-11--n
    while the push service never sees the conversation id and cannot link the two participants'
    devices (reactions get none: one must not replace an unseen message).
    The encrypted JSON:
-   `{ "v": 1, "kind", "tag", "silent", "conversation_id", "peer_user_id", "message_id", "call_id", "sender", "badge" }`
-   — `tag` is the conversation id, `<id>:reaction` for a reaction. The service worker writes the text.
+   `{ "v": 1, "kind", "user", "tag", "silent", "conversation_id", "peer_user_id", "message_id", "call_id", "sender", "badge" }`
+   — `user` is the receiving account (one browser can keep several; for any account but the one
+   signed in there, the service worker shows only "New activity in another account"), `tag` is
+   the conversation id, `<id>:reaction` for a reaction. The service worker writes the text.
    For an Android subscription (`client: "android"`, through its UnifiedPush distributor) the
    same JSON, plus: rings (`call` / `video_call`) and `call_ended` with `TTL` 60 s (the ring
    time) at `high`, the rings' and `missed_call`'s `Topic` keyed from the call id the same way (a
    "Missed call" replaces its queued ring; `call_ended` has none, so it never replaces one); and
-   `read` (`{ "v": 1, "kind": "read", "tag", "conversation_id", "badge"? }`, `normal`, `Topic`
+   `read` (`{ "v": 1, "kind": "read", "user", "tag", "conversation_id", "badge"? }`, `normal`, `Topic`
    keyed from the conversation id like a message push) when the chat was read on another device.
 3. Relay not configured → log only. A badge that could not be counted is left out, never sent as 0.
 

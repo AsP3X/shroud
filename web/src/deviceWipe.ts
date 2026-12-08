@@ -20,6 +20,7 @@ import { closeMediaDb, MEDIA_DB_NAME } from "./crypto/mediaCache";
 import { forgetPeerKeyCache } from "./crypto/peerIdentity";
 import { closeVault } from "./crypto/vault";
 import { closeShownNotifications, forgetPushRegistration, hasPushRegistration } from "./notifications/push";
+import { mirrorSignedIn } from "./notifications/workerState";
 import { leaveLegacyPool } from "./storageMigration";
 import { sealStorage, storageSealed } from "./storageSeal";
 
@@ -535,8 +536,10 @@ export async function runWipeStep(
         // The server forgot the subscription at logout; this browser forgets it too.
         await forgetPushRegistration();
       } else if (scope.current) {
-        // Another account keeps the worker and its subscription; only what is on screen goes.
+        // Another account keeps the worker and its subscription; only what is on screen goes,
+        // and the worker no longer counts this account as signed in.
         await closeShownNotifications();
+        await mirrorSignedIn();
       }
       return { removed: opts.inventory.settings };
     case "verify": {

@@ -12,6 +12,7 @@ import { awaitPhrase, endPhraseWait } from "./awaitingPhrase";
 import { forgetPeerKeyCache } from "./crypto/peerIdentity";
 import { closeVault, hasVault, isVaultOpen, onVaultOpen, vaultGet, vaultRemove, vaultSet } from "./crypto/vault";
 import { tokenHash } from "./deviceRemoval";
+import { mirrorSignedIn } from "./notifications/workerState";
 import { storageSealed } from "./storageSeal";
 
 const TOKEN_KEY = "shroud.session";
@@ -165,6 +166,8 @@ export function saveSession(session: Session): void {
   touchLastActive(true);
   saveDeviceAnchor(userId, { username: session.user.username, deviceId: session.device.id });
   setLocked(false);
+  // The worker shows this account's pushes with their sender, and any other account's neutrally.
+  void mirrorSignedIn();
 }
 
 /**
@@ -270,6 +273,8 @@ export function clearSession(): void {
   sessionStorage.removeItem(TOKEN_KEY);
   sessionStorage.removeItem(LOCKED_KEY);
   sessionStorage.removeItem(TAB_LIVE_KEY);
+  // Nobody is signed in: the kept account's pushes no longer name their sender.
+  void mirrorSignedIn();
 }
 
 /**

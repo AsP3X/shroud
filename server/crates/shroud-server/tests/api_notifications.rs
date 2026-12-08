@@ -658,6 +658,8 @@ async fn a_message_pushes_to_the_recipients_closed_devices() {
     let (channel, payload) = &browser[0];
     assert_eq!(*channel, PushChannel::Web);
     assert_eq!(payload["kind"], "message");
+    // The receiving account, so a browser that keeps several can tell whose it is.
+    assert_eq!(payload["user"], b.user_id);
     // The server does not know the sender's name, so the push does not carry one.
     assert!(payload.get("sender").is_none());
     assert_eq!(payload["badge"], 1);
@@ -2281,6 +2283,7 @@ async fn reading_elsewhere_closes_the_chat_on_android() {
         json!({
             "v": 1,
             "kind": "read",
+            "user": b.user_id,
             "tag": conversation,
             "conversation_id": conversation,
             "badge": 0,

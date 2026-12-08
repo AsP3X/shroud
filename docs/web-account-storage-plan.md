@@ -3,7 +3,7 @@
 **Status:** proposed 2026-12-03. The owner accepted all seven recommendations (§11) the same day.
 Steps 1 and 2 are built (step 1 in `3b9a820a`, step 2 in `f52b3c49`). Step 3 is split in two:
 3a (localStorage) and 3b (media) are built (`6c3732a3`, `d9eb4b55`). Steps 4 (`ca79aabe`), 5 (`ed0f4a16`),
-6 (`e2df023b`) and 7 are built. Steps 8 to 10 are not built.
+6 (`e2df023b`), 7 (`e146d5ac`) and 8 are built. Steps 9 and 10 are not built.
 **Base:** `dev` at `f8f72206`. Every `file:line` below was read at that commit.
 **Scope:** `web/` and one small server change. iOS and Android are not touched.
 **Issue:** AsP3X/shroud#9 (follow-up to the fix in `f8f72206`).
@@ -1532,6 +1532,42 @@ over the internet; §10.8). The check therefore has two parts:
 - **Tests first:** worker test: push for the signed-in user shows the sender; for another user,
   or with no entry, the neutral line and `peer: null`. Server payload tests for `user`.
 - **Risk:** low. **Commit:** `TASK: Show a neutral notification for a web account that is not the one signed in.`
+- **As built (2026-12-08).** It follows the plan, with these details:
+  - **Server:** `web()` and `web_read()` take the receiving account (`Target.user_id`, now loaded
+    with the device). The Android app's parser reads field by field, so it ignores `user`.
+  - **The note for the worker** lives in `notifications/workerState.ts`
+    (`mirrorSignedIn`). It is written:
+    - after a login (`saveSession`);
+    - after signing out with the chats kept (`clearSession`);
+    - on every load, once an interrupted wipe has finished;
+    - by the wipe of the signed-in account when another account stays.
+    Writes run one at a time, and each reads the session when it runs, so the last state wins.
+    Clearing deletes the cache without opening it, so a wipe's final check never finds a cache
+    recreated empty.
+  - **The neutral line:**
+    - It reads "Shroud — New activity in another account", with tag `other_account`, so it
+      replaces itself.
+    - It keeps the push's "silent".
+    - It carries no peer, sets no badge and does not ring; a kept account's call shows as the
+      same line.
+    - A click opens Shroud without a chat.
+    - With no note, or no Cache Storage, every push that names an account is neutral (the safe
+      side).
+    - A push that names no account (an older server) is shown as before.
+  - **Tests:**
+    - the worker cases in `deviceRemoval.selftest.ts`: the signed-in account's push names the
+      sender and sets the badge; the id is compared without case; a kept account's push is the
+      neutral line; nobody signed in, a kept account's call and an older server's push; a click
+      opens no chat;
+    - `accountWipe.selftest.ts`: the note follows the session and the wipes, and is never
+      recreated;
+    - `notifications/workerState.selftest.ts` (new): login and sign-out through `session.ts`;
+    - the server's payload tests and `api_notifications.rs`.
+    The web suite has 64 files, all pass, and the server has 409 tests, all pass. Each of
+    8 deliberate breaks made a test fail.
+  - **Not checked in a browser:** a real push. No throwaway setup here can deliver one (§10.8).
+  - **No design change:** the line is a system notification, which the design file does not
+    draw.
 
 ### Step 9 — Wake-only push registration (D1)
 

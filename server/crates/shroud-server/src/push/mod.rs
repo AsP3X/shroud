@@ -243,6 +243,8 @@ struct PushInner {
 #[derive(sqlx::FromRow)]
 struct Target {
     device_id: Uuid,
+    /// The device's account: named in every Web Push, since one browser can hold several.
+    user_id: Uuid,
     enabled: Option<bool>,
     show_sender: Option<bool>,
     reactions: Option<bool>,
@@ -692,7 +694,7 @@ impl PushService {
         self.send_web(
             target.device_id,
             &subscription,
-            &payload::web_read(conversation_id, badge),
+            &payload::web_read(target.user_id, conversation_id, badge),
             &options,
         )
         .await;
@@ -978,7 +980,7 @@ impl PushService {
         let Some(subscription) = target.web_subscription() else {
             return (PushChannel::Web, Delivery::Failed("no subscription".into()));
         };
-        let payload = payload::web(notification, settings.sound == "none");
+        let payload = payload::web(target.user_id, notification, settings.sound == "none");
         let options = web_options(notification, &subscription);
         let delivery = self
             .send_web(target.device_id, &subscription, &payload, &options)
@@ -1131,7 +1133,7 @@ impl PushService {
         let rows = sqlx::query_as::<_, Target>(
             r#"
             SELECT
-                d.id AS device_id,
+                d.id AS device_id, d.user_id,
                 s.enabled, s.show_sender, s.reactions, s.contact_requests, s.sound, s.badge,
                 s.badge_includes_muted,
                 pt.apns_token, pt.environment AS apns_environment, pt.payload_key,

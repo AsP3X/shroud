@@ -25,6 +25,20 @@ const LINES = {
 const RINGS = ["call", "video_call"];
 
 /*
+ * A push for an account that is not the one signed in here — another account kept in this
+ * browser for its phrase, or anyone while nobody is signed in — names nothing: no sender, no
+ * chat, no badge. Whoever uses the browser learns only that something arrived for some account
+ * (docs/web-account-storage-plan.md step 8). The page mirrors who is signed in into this cache
+ * (src/notifications/workerState.ts); a push that names no account (an older server) is shown
+ * as before.
+ */
+const OTHER_ACCOUNT = "other_account";
+const OTHER_ACCOUNT_LINE = "New activity in another account";
+/** Must match src/notifications/workerState.ts. */
+const WORKER_STATE_CACHE = "shroud.worker-state";
+const SIGNED_IN_URL = "/signed-in";
+
+/*
  * "This browser was removed from your account" (another device's Devices list). One browser can
  * hold several accounts (docs/web-account-storage-plan.md): the push names the account and the
  * device, and only that account is erased. One open tab is told and erases it
@@ -77,7 +91,7 @@ function removalReason(data) {
 }
 
 /** The account the push names, or null for an older server's push (or one that is not an id). */
-function removedUser(data) {
+function namedUser(data) {
   const user = data && typeof data.user === "string" ? data.user.toLowerCase() : "";
   return USER_ID.test(user) ? user : null;
 }
@@ -92,7 +106,19 @@ function payloadOf(event) {
   return { kind: "message" };
 }
 
+/** The account signed in here, as the page last said; null when nobody is, or it cannot be read. */
+async function signedInUser() {
+  try {
+    const response = await (await caches.open(WORKER_STATE_CACHE)).match(SIGNED_IN_URL);
+    return response ? (await response.text()).trim().toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 async function show(data) {
+  const user = namedUser(data);
+  if (user && user !== (await signedInUser())) return showForOtherAccount(data);
   const kind = typeof data.kind === "string" && LINES[data.kind] ? data.kind : "message";
   await setBadge(data.badge);
   const tag = typeof data.tag === "string" && data.tag ? data.tag : kind;
@@ -121,9 +147,22 @@ async function show(data) {
   });
 }
 
+/** One neutral line for every push of accounts not signed in here; it replaces itself. */
+async function showForOtherAccount(data) {
+  await self.registration.showNotification("Shroud", {
+    body: OTHER_ACCOUNT_LINE,
+    tag: OTHER_ACCOUNT,
+    renotify: true,
+    silent: data.silent === true,
+    icon: "/icon-192.png",
+    timestamp: Date.now(),
+    data: { kind: OTHER_ACCOUNT, peer: null, count: 1 },
+  });
+}
+
 async function deviceRemoved(data) {
   const reason = removalReason(data);
-  const user = removedUser(data);
+  const user = namedUser(data);
   const device = user && typeof data.device === "string" ? data.device : null;
   // First: a worker stopped halfway still leaves the next page load the whole job.
   await leaveRemovalMarker(reason, user, device);
@@ -255,8 +294,9 @@ self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   // A test notification opens Shroud and nothing in it. So does a ringing call: once unlocked,
   // the socket hands the page the ring if it still rings. So does a removal: the page wipes.
+  // So does another account's line: it names no chat, and that account is not signed in.
   const open =
-    data.kind === "test" || data.kind === REMOVED || RINGS.includes(data.kind)
+    data.kind === "test" || data.kind === REMOVED || data.kind === OTHER_ACCOUNT || RINGS.includes(data.kind)
       ? null
       : { type: "shroud.open-chat", kind: data.kind || "message", peer: data.peer || null };
   event.waitUntil(openApp(open));

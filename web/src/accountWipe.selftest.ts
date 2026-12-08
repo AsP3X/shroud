@@ -38,12 +38,15 @@ Object.defineProperty(globalThis, "caches", {
         keys: async () => [...entries.keys()].map((path) => ({ url: `https://shroud.test${path}` })),
         match: async (path: string) => (entries.has(path) ? new Response(entries.get(path)) : undefined),
         delete: async (path: string) => entries.delete(path),
+        put: async (path: string, response: Response) => void entries.set(path, await response.text()),
       };
     },
   },
   configurable: true,
 });
 const MARKERS = "shroud.device-removed";
+const WORKER_STATE = "shroud.worker-state";
+const signedInEntry = () => cacheStore.get(WORKER_STATE)?.get("/signed-in") ?? null;
 const markerPaths = () => [...(cacheStore.get(MARKERS)?.keys() ?? [])].sort().join();
 
 /** The service worker registration: whether a wipe let it go, and what it closed. */
@@ -69,6 +72,7 @@ const media = await import("./crypto/mediaCache");
 const vault = await import("./crypto/vault");
 const wipe = await import("./deviceWipe");
 const { storageSealed } = await import("./storageSeal");
+const workerState = await import("./notifications/workerState");
 
 function check(ok: boolean, message: string): void {
   if (!ok) throw new Error(message);
@@ -235,12 +239,15 @@ async function openVault(userId: string): Promise<void> {
   await mediaOf(B, 3);
   const aBefore = ofAccount(A);
 
+  await workerState.mirrorSignedIn();
+  check(signedInEntry() === B, `the worker is told B is signed in: ${signedInEntry()}`);
   const scope = wipe.wipeScope(B, true);
   check(scope.current && !scope.last, "B is signed in, and A stays");
   const run = await runAll(scope);
   check(run.inventory.media === 3 && run.inventory.messages === 2, `B's own counts (${JSON.stringify(run.inventory)})`);
   check(run.leftovers.length === 0, `verify finds nothing of B: ${JSON.stringify(run.leftovers)}`);
   check(ofAccount(B) === "", "no key of B");
+  check(signedInEntry() === null, "the worker no longer counts B as signed in: A's pushes stay neutral");
   check(ofAccount(A) === aBefore, "A's keys, hash, anchor and kept mark untouched");
   check((await countIn(mediaDbName(A))) === 2 && (await countIn(mediaDbName(B))) === -1, "A's database stays, B's goes");
   check(keptAccounts().join() === A, "A is still kept");
@@ -261,11 +268,13 @@ async function openVault(userId: string): Promise<void> {
   localStorage.setItem("shroud.pt.legacy", "left by a very old build");
   await mediaOf(B, 1);
   cacheStore.set(MARKERS, new Map([[`/device-removed/${B}`, "{}"], ["/device-removed", "1"]]));
+  await workerState.mirrorSignedIn();
   const scope = wipe.wipeScope(B, true);
   check(scope.last, "nobody else is here");
   const run = await runAll(scope);
   check(run.leftovers.length === 0, `verify passes: ${JSON.stringify(run.leftovers)}`);
   check(!cacheStore.has(MARKERS) && cacheStore.has("transformers-cache"), "the markers go with every cache but the Whisper weights");
+  check(!cacheStore.has(WORKER_STATE), "so does the worker's note of who is signed in, and nothing recreates it");
   check(localStorage.length === 0, `local storage is empty: ${Object.keys(localStorage).join()}`);
   check((await databases()).length === 0, "every database is gone");
   check(!registered, "the worker and its subscription go with the last account");
@@ -383,6 +392,26 @@ async function openVault(userId: string): Promise<void> {
   signIn(B);
   check(presence.accountsHere().sort().join() === [A, B].sort().join(), `a wipe marker alone is no account: ${presence.accountsHere().join()}`);
   check(presence.othersHere(B).join() === A && presence.isHere(A.toUpperCase()) && !presence.isHere(C), "others and isHere");
+}
+
+/* --- who is signed in, for the worker (step 8) ------------------------------------------------- */
+
+{
+  await reset();
+  signIn(B);
+  await workerState.mirrorSignedIn();
+  check(signedInEntry() === B, "mirrored");
+  // Several changes in a row: each write reads the session when it runs, so the last state wins.
+  localStorage.removeItem("shroud.session");
+  const cleared = workerState.mirrorSignedIn();
+  signIn(A);
+  await Promise.all([cleared, workerState.mirrorSignedIn()]);
+  check(signedInEntry() === A, `the last state wins: ${signedInEntry()}`);
+  localStorage.removeItem("shroud.session");
+  await workerState.mirrorSignedIn();
+  check(!cacheStore.has(WORKER_STATE), "nobody signed in: the cache goes");
+  await workerState.mirrorSignedIn();
+  check(!cacheStore.has(WORKER_STATE), "and clearing again does not create it");
 }
 
 console.log("account wipe selftest ok");

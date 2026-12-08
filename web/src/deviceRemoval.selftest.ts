@@ -234,6 +234,9 @@ function fakeCaches(names: string[]): { api: CacheStorage; stored: Stored } {
         async put(request: string, response: Response) {
           entries.set(request, await response.text());
         },
+        async match(request: string) {
+          return entries.has(request) ? new Response(entries.get(request)) : undefined;
+        },
       };
     },
     async keys() {
@@ -255,9 +258,13 @@ type WorkerRun = {
   postedTo: number[];
   deletedDbs: string[];
   stored: Stored;
-  shown: { title: string; body?: string; tag?: string }[];
+  shown: { title: string; body?: string; tag?: string; data?: { kind?: string; peer?: string | null } }[];
   closed: number;
   unsubscribed: boolean;
+  /** App badge values set, in order (0 = cleared). */
+  badges: number[];
+  /** The worker's listeners, to fire a click. */
+  listeners: Record<string, (event: unknown) => void>;
 };
 
 /** What the worker's browser holds: the legacy media database, two accounts' own, and something else. */
@@ -265,7 +272,9 @@ const WORKER_KEPT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const DATABASES = ["shroud-media", `shroud-media.${WORKER_KEPT}`, `shroud-media.${"6ba7b810-9dad-11d1-80b4-00c04fd430c8"}`, "shroud-other"];
 const NOTICE = "An account was signed out of this browser.";
 
-async function runWorker(payload: unknown, windows: number, focused = -1): Promise<WorkerRun> {
+/** `signedIn`: the account the page last told the worker is signed in (step 8). */
+async function runWorker(payload: unknown, windows: number, focused = -1, signedIn?: string): Promise<WorkerRun> {
+  const listeners: Record<string, (event: unknown) => void> = {};
   const run: WorkerRun = {
     posted: [],
     postedTo: [],
@@ -274,16 +283,21 @@ async function runWorker(payload: unknown, windows: number, focused = -1): Promi
     shown: [],
     closed: 0,
     unsubscribed: false,
+    badges: [],
+    listeners,
   };
   const { api: cachesApi, stored } = fakeCaches(["transformers-cache", "offline-v1"]);
+  if (signedIn) stored.set("shroud.worker-state", new Map([["/signed-in", signedIn]]));
   run.stored = stored;
-  const listeners: Record<string, (event: unknown) => void> = {};
   const self = {
     addEventListener: (type: string, fn: (event: unknown) => void) => {
       listeners[type] = fn;
     },
     skipWaiting() {},
-    navigator: {},
+    navigator: {
+      setAppBadge: async (n: number) => void run.badges.push(n),
+      clearAppBadge: async () => void run.badges.push(0),
+    },
     clients: {
       claim: async () => undefined,
       matchAll: async () =>
@@ -301,7 +315,7 @@ async function runWorker(payload: unknown, windows: number, focused = -1): Promi
       getNotifications: async (filter?: { tag?: string }) =>
         filter?.tag ? [] : [{ data: { kind: "message" }, close: () => run.closed++ }],
       showNotification: async (title: string, options: NotificationOptions) => {
-        run.shown.push({ title, body: options.body, tag: options.tag });
+        run.shown.push({ title, body: options.body, tag: options.tag, data: options.data });
       },
       pushManager: {
         getSubscription: async () => ({
@@ -659,6 +673,65 @@ const REMOVED_PUSH = { v: 1, kind: "device_removed" };
   const run = await runWorker({ v: 1, kind: "device_removed", user: "../../etc" }, 0);
   check(run.deletedDbs.length === DATABASES.length && run.unsubscribed, "handled as a push that names nobody");
   check([...(run.stored.get(REMOVED_MARKER_CACHE)?.keys() ?? [])].join() === "/device-removed", "with the unnamed marker");
+}
+
+{
+  // Step 8 (D6): a push for an account that is not the one signed in here names nothing.
+  const ME_ID = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
+  const message = (user?: string) => ({
+    v: 1,
+    kind: "message",
+    ...(user ? { user } : {}),
+    tag: "c1",
+    peer_user_id: "p1",
+    sender: "carol",
+    badge: 4,
+  });
+
+  let run = await runWorker(message(ME_ID), 0, -1, ME_ID);
+  check(
+    run.shown.length === 1 && run.shown[0].title === "carol" && run.shown[0].data?.peer === "p1",
+    `the signed-in account's push names its sender: ${JSON.stringify(run.shown)}`,
+  );
+  check(run.badges.join() === "4", `and sets the badge: ${run.badges.join()}`);
+
+  run = await runWorker(message(ME_ID.toUpperCase()), 0, -1, ME_ID);
+  check(run.shown[0]?.title === "carol", "the account id is compared without case");
+
+  run = await runWorker(message(WORKER_KEPT), 0, -1, ME_ID);
+  const neutral = run.shown[0];
+  check(
+    run.shown.length === 1 &&
+      neutral.title === "Shroud" &&
+      neutral.body === "New activity in another account" &&
+      neutral.tag === "other_account" &&
+      neutral.data?.peer === null &&
+      neutral.data?.kind === "other_account",
+    `a kept account's push is one neutral line: ${JSON.stringify(run.shown)}`,
+  );
+  check(!JSON.stringify(run.shown).includes("carol") && !JSON.stringify(run.shown).includes("c1"), "no sender, no chat");
+  check(run.badges.length === 0, "the badge is the signed-in account's: untouched");
+
+  run = await runWorker(message(ME_ID), 0);
+  check(run.shown[0]?.body === "New activity in another account", "nobody signed in: neutral too");
+
+  run = await runWorker({ v: 1, kind: "call", user: WORKER_KEPT, tag: "calls", sender: "carol" }, 0, -1, ME_ID);
+  check(run.shown[0]?.body === "New activity in another account", "a kept account's call rings as the neutral line");
+
+  run = await runWorker(message(), 0, -1, ME_ID);
+  check(run.shown[0]?.title === "carol", "a push that names no account (an older server) shows as before");
+
+  // A click on the neutral line opens Shroud and asks for no chat.
+  run = await runWorker(message(WORKER_KEPT), 1, 0, ME_ID);
+  let work: Promise<unknown> = Promise.resolve();
+  run.listeners.notificationclick({
+    notification: { data: run.shown[0].data, close() {} },
+    waitUntil: (promise: Promise<unknown>) => {
+      work = promise;
+    },
+  });
+  await work;
+  check(!run.posted.some((m) => (m as { type?: string }).type === "shroud.open-chat"), `no chat is opened: ${JSON.stringify(run.posted)}`);
 }
 
 /** A marker cache the page reads entry by entry, as Cache Storage does. */
