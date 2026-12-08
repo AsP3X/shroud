@@ -1142,9 +1142,10 @@ Built on 2026-12-07. As built, it differs from the text below in these points:
 - **Not wired yet:** `wipeAccountQuietly` is built and tested, but nothing calls it until step 5.
   A removal found while nobody is signed in still unmarks every kept account and sweeps the whole
   browser (`App.tsx`, `forgetAwaitingPhrase`): P3 and P4 remain until steps 5 and 6.
-- **Design:** not updated. Quill's tools were not available in this session, so
-  `design/webclient.quill` does not have the new logout and wipe-dialog copy yet. The
-  Settings › Notifications "in use by another account" state belongs to step 6.
+- **Design:** updated in Quill on 2026-12-08, after the step 5 commit. The frames "Desktop — Log
+  out · Confirm", "· Clearing", "· Done" and "Desktop — Account deleted · Clearing" carry the new
+  logout and wipe-dialog copy; the new titles fit the modal on one line. The Settings ›
+  Notifications "in use by another account" state belongs to step 6.
 - **Tests:** `accountWipe.selftest.ts`, the rows of §10.6. The "two tabs" row is checked through
   the channel messages (a signed-in wipe posts, a quiet one does not), not with two pages. Each
   case was checked to fail on a deliberately broken implementation.
@@ -1370,7 +1371,6 @@ tab is not sealed.
 - A database delete blocked by another tab (`deviceWipe.ts:209-211`).
 - Real quota limits per browser.
 - The three manual rows of §10.5.
-- The design check of the changed dialogs against `design/webclient.quill`.
 
 ---
 
@@ -1416,7 +1416,6 @@ about 14 to 18.5 working days, plus manual browser checks. D5 is not counted.
 
 - The storage name format of `shroud.boxauth.*` (nothing writes it at this commit).
 - The real cost of claiming plaintext items in the pool (§5.4).
-- The frame names in `design/webclient.quill` (the file was not opened).
 - That every deployment serves `index.html` with `no-cache`; only the nginx template was read.
 - What the shell does with a notification click that names a peer the signed-in account does not
   know (`AppShell.tsx:984`).
