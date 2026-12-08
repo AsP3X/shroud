@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Delete, KeyRound, Lock, LockOpen, ShieldCheck } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
+import { sessionUserId } from "../accountStorage";
 import { askSessionRemoved, readTokenHash, signalDeviceRemoved } from "../deviceRemoval";
 import { Avatar } from "../components/Avatar";
 import { BrandMark } from "../components/BrandMark";
@@ -25,7 +26,7 @@ async function removedFromAccount(): Promise<boolean> {
   if (!hash) return false;
   const status = await askSessionRemoved(hash);
   if (!status?.removed) return false;
-  signalDeviceRemoved(status.reason);
+  signalDeviceRemoved(status.reason, sessionUserId());
   return true;
 }
 

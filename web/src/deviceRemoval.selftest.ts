@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { accountKey } from "./accountStorage";
 import {
   clearRemovalMarker,
+  hashesToAsk,
   installRemovalMessages,
   onDeviceRemoved,
   pendingRemovalReason,
@@ -50,6 +51,10 @@ Object.defineProperty(globalThis, "localStorage", {
     getItem: (key: string) => memory.get(key) ?? null,
     setItem: (key: string, value: string) => void memory.set(key, value),
     removeItem: (key: string) => void memory.delete(key),
+    key: (index: number) => [...memory.keys()][index] ?? null,
+    get length() {
+      return memory.size;
+    },
   },
   configurable: true,
 });
@@ -558,6 +563,65 @@ const REMOVED_PUSH = {
   };
   const offline = await removedWhileClosed();
   check(offline?.reason === "account_deleted", "offline, the marker's reason is trusted");
+}
+
+/* --- several accounts in one browser (plan step 5, §7.3, §10.7) ------------------------------ */
+
+{
+  // ME is signed in; KEPT signed out earlier and waits for its phrase; both have their hash.
+  const KEPT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const keptHash = tokenHash("token-kept");
+  const myHash = tokenHash("token-me");
+  memory.set(TOKEN_HASH_KEY, myHash);
+  memory.set(accountKey(KEPT, "shroud.token-hash"), keptHash);
+  memory.set(accountKey(KEPT, `shroud.vault.${KEPT}`), "{}");
+  memory.set(accountKey(KEPT, "shroud.kept"), "2026-12-01T00:00:00.000Z");
+
+  check(hashesToAsk().map((h) => h.userId).join() === `${ME},${KEPT}`, "every account's hash, the signed-in one first");
+  check(hashesToAsk(ME).map((h) => h.userId).join() === KEPT, "the shell's own account is left to the shell");
+
+  // The server says the kept account was removed; the signed-in one was not.
+  answer = async () => Response.json({ removed: (asked.at(-1)?.body as { token_hash?: string }).token_hash === keptHash });
+  asked.length = 0;
+  const heard: [string | null, string | null][] = [];
+  const stop = watchForRemoval((reason, userId) => heard.push([reason, userId]));
+  await flush();
+  await flush();
+  check(asked.length === 2, `asks about both: ${asked.length}`);
+  check(heard.length === 1 && heard[0][1] === KEPT, `only the kept account is reported: ${JSON.stringify(heard)}`);
+  for (const tick of intervals.values()) tick();
+  await flush();
+  await flush();
+  check(heard.length === 1 && asked.length === 3, "it is reported once; the signed-in one is still asked about");
+  stop();
+
+  // Who runs it: the kept account's removal goes to the app, never to the shell's dialog.
+  const log: string[] = [];
+  const offShell = onDeviceRemoved("shell", (_, userId) => log.push(`shell:${userId}`));
+  const offApp = onDeviceRemoved("app", (_, userId) => log.push(`app:${userId}`));
+  signalDeviceRemoved(null, KEPT);
+  signalDeviceRemoved(null, ME);
+  signalDeviceRemoved(null);
+  check(log.join() === `app:${KEPT},shell:${ME},shell:null`, `routed by account: ${log.join()}`);
+  offShell();
+  offApp();
+
+  // Before the app listens, a kept account's removal waits for it, and does not hold the dialog.
+  signalDeviceRemoved("account_deleted", KEPT);
+  check(!removalPending(), "it is not the signed-in account's removal");
+  const later: string[] = [];
+  const offLater = onDeviceRemoved("app", (reason, userId) => later.push(`${reason}:${userId}`));
+  await flush();
+  check(later.join() === `account_deleted:${KEPT}`, `delivered when the app listens: ${later.join()}`);
+  offLater();
+
+  // No more than five questions a round.
+  for (let i = 0; i < 7; i++) {
+    const id = `bbbbbbb${i}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`;
+    memory.set(accountKey(id, "shroud.token-hash"), tokenHash(`t${i}`));
+  }
+  check(hashesToAsk().length === 5, "at most five hashes per round");
+  answer = async () => Response.json({ removed: false });
 }
 
 console.log("device removal selftest ok");

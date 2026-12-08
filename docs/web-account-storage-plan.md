@@ -2,8 +2,8 @@
 
 **Status:** proposed 2026-12-03. The owner accepted all seven recommendations (§11) the same day.
 Steps 1 and 2 are built (step 1 in `3b9a820a`, step 2 in `f52b3c49`). Step 3 is split in two:
-3a (localStorage) and 3b (media) are built (`6c3732a3`, `d9eb4b55`). Step 4 is built. Steps 5 to 10
-are not built.
+3a (localStorage) and 3b (media) are built (`6c3732a3`, `d9eb4b55`). Steps 4 (`ca79aabe`) and 5 are
+built. Steps 6 to 10 are not built.
 **Base:** `dev` at `f8f72206`. Every `file:line` below was read at that commit.
 **Scope:** `web/` and one small server change. iOS and Android are not touched.
 **Issue:** AsP3X/shroud#9 (follow-up to the fix in `f8f72206`).
@@ -1173,6 +1173,30 @@ Built on 2026-12-07. As built, it differs from the text below in these points:
 - **Commit:** `BUGFIX: Log out, end a session and clear the cache for one web account, so another account's kept chats on the same browser survive (#9).`
 
 ### Step 5 — Web: ask about every account, wipe the one that was removed
+
+Built on 2026-12-07. As built, it differs from the text below in these points:
+
+- **No `Removal` object yet.** `signalDeviceRemoved(reason, userId?)` and the handlers take the
+  account as a second argument; `deviceId` comes with step 6, which is the first to have one.
+- **Routing** lives in `signalDeviceRemoved`: a removal that names an account other than the
+  signed-in one goes to the app, never to the shell, and is wiped with `wipeAccountQuietly`; one
+  that names the signed-in account, or none, runs the dialog as before. A kept account's removal
+  that arrives before the app listens waits for it and does not hold the dialog.
+- **The probe** (`watchForRemoval`) runs in every state of the page except during a wipe, the
+  shell included, and skips the account unlocked in the shell. It asks for up to five hashes a
+  round, the signed-in account's first, then the kept ones, most recently kept first, and reports
+  each removed account once. A hash a legacy slot still holds is asked for the signed-in or most
+  recently kept account, as before.
+- **Unchanged until step 6:** the worker's push and its marker name no account. A removal through
+  them is the signed-in account's, or, with nobody signed in, still unmarks every kept account and
+  sweeps the browser (P3, P4).
+- **Tests:** `deviceRemoval.selftest.ts` gains the two-account cases (every hash asked, the shell's
+  own skipped, only the removed one reported and only once, routing by account, the waiting kept
+  removal, five per round). Each was checked to fail on a deliberately broken implementation. The
+  quiet wipe itself is covered by `accountWipe.selftest.ts`.
+- **Browser check, 2026-12-07** (throwaway server): A kept, B unlocked in the shell. A removed
+  this browser from A's other device; two seconds later B's tab had asked and A's keys were gone.
+  B's tab did not reload, stayed in the chat, and a new message from B reached A's other device.
 
 - **Files:** `deviceRemoval.ts` (`Removal` type, `watchForRemoval` for all hashes,
   `signalDeviceRemoved(removal)`), `App.tsx:51-79` (run the watcher in the shell too; route a

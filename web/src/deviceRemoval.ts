@@ -1,5 +1,5 @@
 import { sha256 } from "@noble/hashes/sha2.js";
-import { readTokenHash as readAccountTokenHash, sessionUserId } from "./accountStorage";
+import { readTokenHash as readAccountTokenHash, sessionUserId, tokenHashes } from "./accountStorage";
 import { api } from "./api/client";
 import { keptAccounts } from "./awaitingPhrase";
 import { bytesToB64, utf8 } from "./crypto/bytes";
@@ -17,6 +17,12 @@ import { bytesToB64, utf8 } from "./crypto/bytes";
  *   worker (`public/sw.js`) tells every open tab, and with none open deletes what it can reach
  *   itself and leaves a marker (a Cache Storage entry, since a worker has no localStorage) that
  *   the next page load acts on before it shows anything.
+ *
+ * A browser can keep several accounts (docs/web-account-storage-plan.md): one signed in, others
+ * kept for their phrase. Each has its own token hash, and the server is asked about each. A
+ * removal that names an account erases that account only: the signed-in one through the wipe
+ * dialog, a kept one quietly (`wipeAccountQuietly`). The worker's push and marker do not name an
+ * account yet (plan step 6); they are handled as before, for the signed-in account.
  */
 
 /**
@@ -32,20 +38,43 @@ export function tokenHash(token: string): string {
   return bytesToB64(sha256(utf8(token)));
 }
 
-/**
- * The hash to ask with: the signed-in account's, or else the most recently kept account's. Until
- * the server is asked about every account (plan step 5), that is the one a removal is looked for.
- */
-export function readTokenHash(): string | null {
-  const userId = sessionUserId() ?? keptAccounts()[0] ?? null;
-  const own = userId ? readAccountTokenHash(userId) : null;
-  if (own) return own;
+/** The account a legacy hash slot belongs to: the signed-in one, else the most recently kept. */
+function defaultAccount(): string | null {
+  return sessionUserId() ?? keptAccounts()[0] ?? null;
+}
+
+function legacyHash(): string | null {
   try {
-    // A legacy slot the migration could not move yet (plan §5.6); it is that same account's.
+    // A legacy slot the migration could not move yet (plan §5.6).
     return localStorage.getItem("shroud.token-hash");
   } catch {
     return null;
   }
+}
+
+/** The hash to ask with for the signed-in account, or else the most recently kept account. */
+export function readTokenHash(): string | null {
+  const userId = defaultAccount();
+  return (userId ? readAccountTokenHash(userId) : null) ?? legacyHash();
+}
+
+/** At most this many hashes per round: `session-status` allows 60 a minute per address. */
+const MAX_HASHES_PER_ROUND = 5;
+
+/**
+ * Every account's hash to ask with, the signed-in account's first, then the kept ones, most
+ * recently kept first. `skipUserId`: an account unlocked in the shell, which hears of its own
+ * removal from the server directly. `userId` null: a legacy slot with no account to name.
+ */
+export function hashesToAsk(skipUserId?: string | null): { userId: string | null; hash: string }[] {
+  const skip = skipUserId?.toLowerCase() ?? null;
+  const order = [sessionUserId(), ...keptAccounts()];
+  const rank = (userId: string) => (order.includes(userId) ? order.indexOf(userId) : order.length);
+  const found: { userId: string | null; hash: string }[] = tokenHashes().sort((a, b) => rank(a.userId) - rank(b.userId));
+  const legacy = legacyHash();
+  const owner = defaultAccount();
+  if (legacy && !found.some((entry) => entry.userId === owner)) found.push({ userId: owner, hash: legacy });
+  return found.filter((entry) => entry.userId === null || entry.userId !== skip).slice(0, MAX_HASHES_PER_ROUND);
 }
 
 /* --- asking the server while locked -------------------------------------------------------- */
@@ -78,30 +107,40 @@ function accountDeletedReason(reason: string | null | undefined): string | null 
 }
 
 /**
- * While locked: asks on start, whenever the tab is shown or focused, and every 30 s while it is
- * visible. A hidden tab does not ask — its timers stall anyway, and the push covers it.
- * Calls `onRemoved` once, with `account_deleted` when that is why. Returns a disposer.
+ * Asks about every account this browser keeps (`hashesToAsk`): on start, whenever the tab is
+ * shown or focused, and every 30 s while it is visible. A hidden tab does not ask — its timers
+ * stall anyway, and the push covers it. Calls `onRemoved` once per removed account, with
+ * `account_deleted` when that is why, and the account's id. Returns a disposer.
  */
-export function watchForRemoval(onRemoved: (reason: string | null) => void): () => void {
+export function watchForRemoval(
+  onRemoved: (reason: string | null, userId: string | null) => void,
+  skipUserId?: string | null,
+): () => void {
   let stopped = false;
   let inflight = false;
   let lastAsked = 0;
+  /** Hashes already reported: each removal is reported once. */
+  const reported = new Set<string>();
 
   async function ask(force: boolean) {
     if (stopped || inflight || document.hidden) return;
     if (!force && Date.now() - lastAsked < PROBE_GAP_MS) return;
-    const hash = readTokenHash();
-    // A session from before this hash existed: the next unlock stores it (session.ts).
-    if (!hash) return;
+    // A session from before its hash existed has none: the next unlock stores it (session.ts).
+    const targets = hashesToAsk(skipUserId).filter((target) => !reported.has(target.hash));
+    if (targets.length === 0) return;
     inflight = true;
     lastAsked = Date.now();
     try {
-      // A login meanwhile (this tab or another) replaced the hash: the answer was about the
-      // old session, which the new one supersedes anyway.
-      const status = await askSessionRemoved(hash);
-      if (status?.removed === true && !stopped && readTokenHash() === hash) {
-        stopped = true;
-        onRemoved(accountDeletedReason(status.reason));
+      for (const target of targets) {
+        const status = await askSessionRemoved(target.hash);
+        if (stopped) return;
+        // A login meanwhile (this tab or another) replaced the hash: the answer was about the
+        // old session, which the new one supersedes anyway.
+        const still = hashesToAsk(skipUserId).some((entry) => entry.userId === target.userId && entry.hash === target.hash);
+        if (status?.removed === true && still) {
+          reported.add(target.hash);
+          onRemoved(accountDeletedReason(status.reason), target.userId);
+        }
       }
     } finally {
       inflight = false;
@@ -126,23 +165,34 @@ export function watchForRemoval(onRemoved: (reason: string | null) => void): () 
 /* --- who runs the wipe --------------------------------------------------------------------- */
 
 type Owner = "shell" | "app";
-type Handler = (reason: string | null) => void;
+/** `userId` null: the signal did not say which account (the worker's push, for now). */
+type Handler = (reason: string | null, userId: string | null) => void;
 const handlers: Record<Owner, Handler | null> = { shell: null, app: null };
 /** Signalled before anything was listening (the worker's marker at startup, an early message). */
 let pending = false;
 /** `account_deleted` when that signal said so; a later plain removal must not downgrade it. */
 let pendingReason: string | null = null;
+/** Removals of accounts that are not signed in, waiting for the app: user id → reason. */
+const pendingKept = new Map<string, string | null>();
 
 /**
- * This browser was removed. `reason` `account_deleted` means the account was deleted.
- * The chat shell runs the wipe when it is mounted (it hangs up a call first and owns the
- * dialog); otherwise the app does, over whatever screen is showing.
+ * This browser was removed from an account. `reason` `account_deleted` means the account was
+ * deleted. For the signed-in account, or when the signal names none, the chat shell runs the
+ * wipe when it is mounted (it hangs up a call first and owns the dialog); otherwise the app does,
+ * over whatever screen is showing. For another account kept here, the app wipes it quietly and
+ * the shell is never told.
  */
-export function signalDeviceRemoved(reason?: string | null): void {
+export function signalDeviceRemoved(reason?: string | null, userId?: string | null): void {
   const next = accountDeletedReason(reason);
+  const named = userId?.toLowerCase() ?? null;
+  if (named !== null && named !== sessionUserId()) {
+    if (handlers.app) handlers.app(next, named);
+    else if (pendingKept.get(named) !== "account_deleted") pendingKept.set(named, next);
+    return;
+  }
   const handler = handlers.shell ?? handlers.app;
   if (handler) {
-    handler(next);
+    handler(next, named);
     return;
   }
   if (!(pending && pendingReason === "account_deleted")) pendingReason = next;
@@ -161,6 +211,13 @@ export function pendingRemovalReason(): string | null {
 
 export function onDeviceRemoved(owner: Owner, handler: Handler): () => void {
   handlers[owner] = handler;
+  if (owner === "app" && pendingKept.size > 0) {
+    const waiting = [...pendingKept];
+    pendingKept.clear();
+    queueMicrotask(() => {
+      for (const [userId, reason] of waiting) signalDeviceRemoved(reason, userId);
+    });
+  }
   if (pending) {
     const reason = pendingReason;
     pending = false;
@@ -168,7 +225,7 @@ export function onDeviceRemoved(owner: Owner, handler: Handler): () => void {
     // Whoever is registered by then runs it (a remount may have replaced this handler).
     queueMicrotask(() => {
       const current = handlers.shell ?? handlers.app;
-      if (current) current(reason);
+      if (current) current(reason, null);
       else {
         pending = true;
         pendingReason = reason;

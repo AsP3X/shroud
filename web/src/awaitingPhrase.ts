@@ -67,8 +67,9 @@ export function endPhraseWait(userId: string): void {
 }
 
 /**
- * The data must go after all: this browser was removed. Until a removal names its account
- * (plan step 5), every kept account is unmarked, as the one note was before.
+ * The data must go after all: this browser was removed, and nobody is signed in. Only a removal
+ * that names no account (the worker's push, until plan step 6) comes here: every kept account is
+ * unmarked, as the one note was before. A named removal wipes only its account.
  */
 export function forgetAwaitingPhrase(): void {
   try {

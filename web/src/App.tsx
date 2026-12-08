@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
-import { forgetAwaitingPhrase, isAwaitingPhrase } from "./awaitingPhrase";
+import { forgetAwaitingPhrase } from "./awaitingPhrase";
 import { hasIdentity } from "./crypto/store";
 import { isVaultOpen } from "./crypto/vault";
 import { hasPin, needsPhrase } from "./crypto/vaultAccess";
@@ -13,7 +13,7 @@ import {
   removalPending,
   watchForRemoval,
 } from "./deviceRemoval";
-import { finishWipeOnLoad } from "./deviceWipe";
+import { finishWipeOnLoad, wipeAccountQuietly } from "./deviceWipe";
 import { AppShell } from "./screens/AppShell";
 import { Auth } from "./screens/Auth";
 import { SignUp } from "./screens/SignUp";
@@ -47,6 +47,8 @@ export function App() {
    * itself while it is mounted; anywhere else — locked, choosing a PIN, entering the phrase,
    * or a load that found the worker's marker — the wipe runs here, in place of every screen.
    * The snapshot names the account (the token, if this page has one, ends the server session).
+   * A removal of another account kept in this browser erases that account quietly: no dialog,
+   * and the screen stays as it is.
    */
   const [removal, setRemoval] = useState<{ session: Session; accountDeleted: boolean } | null>(() => {
     if (!removalPending()) return null;
@@ -54,8 +56,17 @@ export function App() {
     if (!session) return null;
     return { session, accountDeleted: pendingRemovalReason() === "account_deleted" };
   });
-  const removed = useCallback((reason?: string | null) => {
+  const [, setQuietWipes] = useState(0);
+  const removed = useCallback((reason?: string | null, userId?: string | null) => {
     const snapshot = loadSession() ?? storedSessionMeta();
+    const named = userId?.toLowerCase() ?? null;
+    if (named !== null && named !== snapshot?.user.id.toLowerCase()) {
+      // What a quiet wipe cannot finish now, the next load's leftover rule does.
+      void wipeAccountQuietly(named)
+        .catch(() => [])
+        .then(() => setQuietWipes((n) => n + 1));
+      return;
+    }
     if (!snapshot) {
       // Nobody is signed in here. Data without a session (a sign-in screen reached after the
       // removal cleared the session, or chats waiting for their phrase) goes the way an
@@ -69,14 +80,16 @@ export function App() {
   }, []);
   useEffect(() => onDeviceRemoved("app", removed), [removed]);
 
-  // Locked, the token is sealed: ask the server with its hash whether this browser was removed.
-  // The same goes for a signed-out browser whose sealed chats wait for the phrase.
+  // Ask the server, with each stored token hash, whether this browser was removed from that
+  // account: locked, the token is sealed; kept accounts have no session in this page at all.
+  // Unlocked in the shell, the signed-in account hears of its own removal from the server.
   const inShell = Boolean(session && keyed && !locked && !needsPinSetup);
-  const probing = (Boolean(session) || isAwaitingPhrase()) && !inShell && !sealing && !removal;
+  const probing = !sealing && !removal;
+  const skipUserId = inShell && session ? session.user.id : null;
   useEffect(() => {
     if (!probing) return;
-    return watchForRemoval(removed);
-  }, [probing, removed]);
+    return watchForRemoval(removed, skipUserId);
+  }, [probing, skipUserId, removed]);
 
   useEffect(() => {
     if (!sessionToken || !keyed || needsPinSetup || removal) return;
