@@ -1608,6 +1608,15 @@ over the internet; §10.8). The check therefore has two parts:
     through, because the test's wake-up and subscription shared one endpoint; the Android case
     was added to tell them apart.
   - **Not checked in a browser:** real push delivery (§10.8).
+- **Owner's check on shroud-app.com, 2026-12-08** (steps 6, 8 and 9 deployed; the live `sw.js`
+  and bundle were confirmed to carry them). On one browser, A was kept and B signed in, and all
+  of these worked as planned:
+  - Settings showed the "in use by another account" note.
+  - A message to A arrived as "Shroud — New activity in another account".
+  - With every tab closed, B was removed on another device. The notice "An account was signed
+    out of this browser." showed.
+  - The next load erased B only, and A's chats opened with A's phrase.
+  This was the real push delivery that no test here could cover.
 
 ### Step 10 — Remove the old-layout code
 
