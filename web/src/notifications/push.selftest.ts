@@ -121,6 +121,7 @@ let outcome = await push.enableNotifications("t");
 check(outcome === "in-use", `the outcome says so: ${outcome}`);
 check(subscribed && unsubscribed === 0, "the subscription stays: the kept account's wake-up needs it");
 check(push.pushInUseElsewhere(), "Settings can tell");
+check(calls.includes("PUT /push/web/wake-subscription"), `the endpoint is registered for this account's removal push: ${calls.join()}`);
 
 // A later sync that the server accepts (A's session ended meanwhile) clears it.
 putAnswer = () => new Response(null, { status: 204 });
@@ -132,6 +133,7 @@ world({ kept: false });
 putAnswer = inUse;
 outcome = await push.enableNotifications("t");
 check(outcome === "open-only" && !subscribed && !push.pushInUseElsewhere(), `alone: unsubscribed, open only (${outcome})`);
+check(!calls.includes("PUT /push/web/wake-subscription"), "alone, no wake-up: the next unlock subscribes afresh");
 
 // Another refusal (a push service the server does not send to) is the endpoint's, for everybody.
 world({ kept: true });

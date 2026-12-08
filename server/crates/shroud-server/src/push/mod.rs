@@ -148,10 +148,12 @@ pub struct RemovedDeviceWake {
 
 impl RemovedDeviceWake {
     /// The device's alert token and Web Push subscription (a browser's, or an Android app's
-    /// through UnifiedPush); `None` when it registered neither.
+    /// through UnifiedPush), or its browser's wake-up when another account holds that
+    /// browser's subscription (`web_push_wake_subscriptions`, plan step 9); `None` when it
+    /// registered none of them. The subscription wins over the wake-up: one push, not two.
     ///
-    /// Agent: DB SELECT push_tokens (kind 'alert') + web_push_subscriptions for one device,
-    /// inside the removing transaction.
+    /// Agent: DB SELECT push_tokens (kind 'alert') + web_push_subscriptions, else
+    /// web_push_wake_subscriptions, for one device, inside the removing transaction.
     pub async fn load(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         device_id: Uuid,
@@ -161,11 +163,17 @@ impl RemovedDeviceWake {
             SELECT
                 d.id AS device_id, d.user_id,
                 pt.apns_token, pt.environment AS apns_environment,
-                w.endpoint, w.p256dh, w.auth, w.client AS web_client
+                CASE WHEN w.device_id IS NOT NULL THEN w.endpoint ELSE ww.endpoint END AS endpoint,
+                CASE WHEN w.device_id IS NOT NULL THEN w.p256dh ELSE ww.p256dh END AS p256dh,
+                CASE WHEN w.device_id IS NOT NULL THEN w.auth ELSE ww.auth END AS auth,
+                -- A wake-up is always a browser's.
+                CASE WHEN w.device_id IS NOT NULL THEN w.client ELSE 'browser' END AS web_client
             FROM devices d
             LEFT JOIN push_tokens pt ON pt.device_id = d.id AND pt.kind = 'alert'
             LEFT JOIN web_push_subscriptions w ON w.device_id = d.id
-            WHERE d.id = $1 AND (pt.device_id IS NOT NULL OR w.device_id IS NOT NULL)
+            LEFT JOIN web_push_wake_subscriptions ww ON ww.device_id = d.id
+            WHERE d.id = $1
+              AND (pt.device_id IS NOT NULL OR w.device_id IS NOT NULL OR ww.device_id IS NOT NULL)
             "#,
         )
         .bind(device_id)

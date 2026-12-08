@@ -482,6 +482,7 @@ async fn clear_signed_out_device(
     for table in [
         "push_tokens",
         "web_push_subscriptions",
+        "web_push_wake_subscriptions",
         "device_notification_settings",
     ] {
         sqlx::query(&format!("DELETE FROM {table} WHERE device_id = $1"))
@@ -1224,7 +1225,8 @@ async fn reset_reclaimed_device(
 /// device's client left on the server.
 ///
 /// Agent: DELETE FROM key tables, push_tokens, web_push_subscriptions,
-/// device_notification_settings, device_pin_guards WHERE device_id; the device row and
+/// web_push_wake_subscriptions, device_notification_settings, device_pin_guards WHERE
+/// device_id; the device row and
 /// everything it sent stay.
 pub(crate) async fn purge_device_secrets(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -1236,6 +1238,7 @@ pub(crate) async fn purge_device_secrets(
         "device_one_time_prekeys",
         "push_tokens",
         "web_push_subscriptions",
+        "web_push_wake_subscriptions",
         "device_notification_settings",
         "device_pin_guards",
     ] {

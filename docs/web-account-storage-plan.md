@@ -3,7 +3,7 @@
 **Status:** proposed 2026-12-03. The owner accepted all seven recommendations (§11) the same day.
 Steps 1 and 2 are built (step 1 in `3b9a820a`, step 2 in `f52b3c49`). Step 3 is split in two:
 3a (localStorage) and 3b (media) are built (`6c3732a3`, `d9eb4b55`). Steps 4 (`ca79aabe`), 5 (`ed0f4a16`),
-6 (`e2df023b`), 7 (`e146d5ac`) and 8 are built. Steps 9 and 10 are not built.
+6 (`e2df023b`), 7 (`e146d5ac`), 8 (`1a810b23`) and 9 are built. Step 10 is not built (§5.8).
 **Base:** `dev` at `f8f72206`. Every `file:line` below was read at that commit.
 **Scope:** `web/` and one small server change. iOS and Android are not touched.
 **Issue:** AsP3X/shroud#9 (follow-up to the fix in `f8f72206`).
@@ -201,7 +201,7 @@ removes it too. Target: unchanged behaviour.
 | ---- | ----- | ----- | ------ |
 | Worker registration `/sw.js`, scope `/` | `notifications/push.ts:50-60` | unregistered by every wipe (`push.ts:334-359`) | stays while any account is left in the browser; goes with the last one |
 | Push subscription (one per browser) | `push.ts:80-106` | unsubscribed by every wipe and by the worker (`sw.js:198-205`) | same rule as the registration |
-| Server row `web_push_subscriptions` (one endpoint, one device) | `routes/push.rs:288-345` | see P10 | unchanged in the main steps; step 9 adds a wake-only registration (D1) |
+| Server row `web_push_subscriptions` (one endpoint, one device) | `routes/push.rs:288-345` | see P10 | unchanged; step 9 added `web_push_wake_subscriptions`, a wake-only registration (D1) |
 | Notifications on screen | `sw.js:76-103`, `push.ts:213-252` | closed by every wipe | closed by every wipe (they may name a contact; the worker cannot tell whose they are) |
 | App badge | `sw.js:207-215`, `push.ts:354-358` | cleared | cleared when the signed-in account is wiped |
 | `pendingOpen` in the worker | `sw.js:45`, `:268-280` | memory, 2 minutes | unchanged |
@@ -1578,6 +1578,36 @@ over the internet; §10.8). The check therefore has two parts:
 - **Tests first:** two accounts register the same endpoint for wake-ups; removing either sends one
   push naming it; logout deletes its row; the main subscription's uniqueness is unchanged.
 - **Risk:** medium (new endpoint, new table). **Commit:** `TASK: Let a second account on one browser be woken when it is removed.`
+- **As built (2026-12-08):**
+  - **Migration `034_web_push_wake_subscriptions.sql`:** one row per device, with the same key
+    length checks as the main table and no unique index on the endpoint.
+  - **Routes:** `PUT` and `DELETE /push/web/wake-subscription`. They are for browsers only and
+    run the same endpoint and key checks as the main subscription.
+  - **Removal push:** `RemovedDeviceWake::load` takes the device's own subscription, else the
+    wake-up, so a removal pushes once.
+  - **Clean-up:** `clear_signed_out_device` (logout) and `purge_device_secrets` (removal,
+    account deletion, the device-limit replacement) delete the row. `revoke_device` needed no
+    change of its own.
+  - **Web:** on `409 PUSH_TOKEN_IN_USE` while another account is here, `subscribe` registers the
+    same endpoint as this account's wake-up. This is best effort, because the probe and the
+    next load also catch a removal. The row stays while notifications are off, since the
+    removal push is not a notification; logout and removal delete it.
+  - **Tests:**
+    - `api_notifications.rs::a_second_account_on_one_browser_is_woken_when_it_is_removed`:
+      the main subscription is still one account's per endpoint (409); two accounts hold the
+      same endpoint as a wake-up; an invalid endpoint gets 400; a message never goes to a
+      wake-up; each removal sends one push naming its account; a device's own subscription
+      wins (an Android app is woken through UnifiedPush, not the browser's wake-up); logout
+      deletes the row;
+    - `migrations_backtest.rs`: the migration count and the table;
+    - `push.selftest.ts`: the wake-up is registered on the 409 with another account here, and
+      not without one.
+    The server suite has 410 tests and the web suite 64 files, all pass. Each of 4 deliberate
+    breaks made a test fail: the removal ignoring the wake-up, logout keeping it, the wake-up
+    winning over the subscription, and the web client not registering it. The third first got
+    through, because the test's wake-up and subscription shared one endpoint; the Android case
+    was added to tell them apart.
+  - **Not checked in a browser:** real push delivery (§10.8).
 
 ### Step 10 — Remove the old-layout code
 

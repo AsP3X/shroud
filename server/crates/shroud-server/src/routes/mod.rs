@@ -164,6 +164,10 @@ pub fn router() -> Router<AppState> {
                 "/push/web/subscription",
                 put(push::put_web_subscription).delete(push::delete_web_subscription),
             )
+            .route(
+                "/push/web/wake-subscription",
+                put(push::put_web_wake_subscription).delete(push::delete_web_wake_subscription),
+            )
             .route("/push/test", post(push::test_push)),
     )
 }

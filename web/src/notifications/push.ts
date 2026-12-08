@@ -119,8 +119,12 @@ async function subscribe(token: string): Promise<boolean> {
     await api.putWebPushSubscription(token, subscription.toJSON());
   } catch (err) {
     // Another account here holds it: its server row points at this subscription, so it stays.
+    // This account still has to hear at once that it was removed: it registers the endpoint
+    // for that push alone (plan step 9). Best effort: the probe and the next load catch a
+    // removal too.
     if (err instanceof ApiError && err.code === "PUSH_TOKEN_IN_USE" && shared()) {
       heldElsewhere = true;
+      await api.putWebPushWakeSubscription(token, subscription.toJSON()).catch(() => undefined);
       return false;
     }
     // Refused (a push service this server does not send to): a subscription only the browser
