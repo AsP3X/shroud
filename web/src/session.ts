@@ -1,21 +1,30 @@
+import {
+  deviceAnchorFor,
+  readTokenHash,
+  removeTokenHash,
+  writeDeviceAnchor,
+  writeTokenHash,
+  type DeviceAnchor,
+} from "./accountStorage";
 import type { Session } from "./api/client";
 import { HIDE_LOCK_MS, IDLE_MS, lockIsDue } from "./autoLockDue";
+import { awaitPhrase, endPhraseWait } from "./awaitingPhrase";
 import { forgetPeerKeyCache } from "./crypto/peerIdentity";
-import { closeVault, hasVault, isVaultOpen, onVaultOpen, vaultGet, vaultSet } from "./crypto/vault";
-import { TOKEN_HASH_KEY, tokenHash } from "./deviceRemoval";
+import { closeVault, hasVault, isVaultOpen, onVaultOpen, vaultGet, vaultRemove, vaultSet } from "./crypto/vault";
+import { tokenHash } from "./deviceRemoval";
+import { mirrorSignedIn } from "./notifications/workerState";
 import { storageSealed } from "./storageSeal";
 
 const TOKEN_KEY = "shroud.session";
 /** The bearer token, sealed in the vault; `shroud.session` keeps only who is signed in. */
 export const SEALED_TOKEN_PREFIX = "shroud.token.";
-const DEVICE_KEY = "shroud.device-anchor";
 const LOCKED_KEY = "shroud.locked";
 const TAB_LIVE_KEY = "shroud.tab-live";
 const LAST_ACTIVE_KEY = "shroud.last-active";
 const LOCK_HIDDEN_KEY = "shroud.lock-on-hidden";
 /** Away this long → PIN on the next visit (not a full login). */
 const PIN_AFTER_MS = 12 * 60 * 60 * 1000;
-/** No activity this long → drop the token; next visit is a full login. */
+/** No activity this long → drop the token; next visit is a full login. The sealed chats stay. */
 const LOGOUT_AFTER_MS = 14 * 24 * 60 * 60 * 1000;
 
 /**
@@ -25,7 +34,7 @@ const LOGOUT_AFTER_MS = 14 * 24 * 60 * 60 * 1000;
  * in again.
  * Session metadata lives in localStorage (survives tab close).
  * Closing a tab is not a logout. A reload asks for the PIN: the vault key lived only in that page.
- * Returning after 12h asks for the PIN. 14 days idle clears the session.
+ * Returning after 12h asks for the PIN. 14 days idle clears the session and keeps the sealed chats.
  */
 function expireIfStale(): boolean {
   if (!localStorage.getItem(TOKEN_KEY)) return false;
@@ -89,7 +98,7 @@ export function touchLastActive(force = false): void {
 
 gateSessionLock();
 
-export type DeviceAnchor = { username: string; deviceId: string };
+export type { DeviceAnchor };
 
 /** The token this page holds in memory: from a login, or read out of the vault. */
 let liveToken: { userId: string; token: string } | null = null;
@@ -146,15 +155,19 @@ export function saveSession(session: Session): void {
   const userId = session.user.id.toLowerCase();
   liveToken = { userId, token: session.token };
   // A new login supersedes whatever token the vault held; unlocking must not bring it back.
-  localStorage.removeItem(sealedTokenKey(userId));
+  vaultRemove(sealedTokenKey(userId), userId);
   localStorage.setItem(TOKEN_KEY, JSON.stringify(storedMeta(session)));
+  // Only once the session is stored: a tab closed in between must not leave the chats unprotected.
+  endPhraseWait(userId);
   // Readable while locked, so the lock screen can ask whether this browser was removed.
-  localStorage.setItem(TOKEN_HASH_KEY, tokenHash(session.token));
+  writeTokenHash(userId, tokenHash(session.token));
   sealSessionToken();
   sessionStorage.setItem(TAB_LIVE_KEY, "1");
   touchLastActive(true);
-  saveDeviceAnchor({ username: session.user.username, deviceId: session.device.id });
+  saveDeviceAnchor(userId, { username: session.user.username, deviceId: session.device.id });
   setLocked(false);
+  // The worker shows this account's pushes with their sender, and any other account's neutrally.
+  void mirrorSignedIn();
 }
 
 /**
@@ -210,9 +223,9 @@ export function storedSessionMeta(): Session | null {
 function backfillTokenHash(): void {
   if (storageSealed()) return;
   try {
-    if (localStorage.getItem(TOKEN_HASH_KEY)) return;
-    const token = loadSession()?.token;
-    if (token) localStorage.setItem(TOKEN_HASH_KEY, tokenHash(token));
+    const session = loadSession();
+    if (!session?.token || readTokenHash(session.user.id)) return;
+    writeTokenHash(session.user.id, tokenHash(session.token));
   } catch {
     /* storage unavailable: the next unlock tries again */
   }
@@ -237,41 +250,44 @@ export function lockNow(): void {
   setLocked(true);
 }
 
+/**
+ * Signs this browser out and keeps its sealed chats, which the phrase opens again after the next
+ * login. The note that protects them comes before the session goes, so a page closed in between
+ * loses nothing. The token's hash stays with them: it is how a removal on another device is
+ * still noticed. Without a vault nothing is sealed, and the next load sweeps as it always did.
+ * Log Out does not come through here; it wipes (`deviceWipe.ts`).
+ */
 export function clearSession(): void {
+  const userId = storedSessionMeta()?.user.id;
+  const keepsChats = Boolean(userId && hasVault(userId));
+  if (userId && keepsChats) awaitPhrase(userId);
+  forgetPeerKeyCache();
+  closeVault();
   liveToken = null;
   localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(TOKEN_HASH_KEY);
+  // The hash stays with kept chats: it is how a removal elsewhere is still noticed.
+  if (userId && !keepsChats) removeTokenHash(userId);
   localStorage.removeItem(LAST_ACTIVE_KEY);
-  for (let i = localStorage.length - 1; i >= 0; i--) {
-    const key = localStorage.key(i);
-    if (key?.startsWith(SEALED_TOKEN_PREFIX)) localStorage.removeItem(key);
-  }
+  // Only this account's sealed token; another kept account's is its own (plan P11).
+  if (userId) vaultRemove(sealedTokenKey(userId), userId);
   sessionStorage.removeItem(TOKEN_KEY);
   sessionStorage.removeItem(LOCKED_KEY);
   sessionStorage.removeItem(TAB_LIVE_KEY);
+  // Nobody is signed in: the kept account's pushes no longer name their sender.
+  void mirrorSignedIn();
 }
 
+/**
+ * The device this browser used for `username` last, whichever account signed in since: each
+ * account keeps its own, so a login reuses its device instead of taking a new slot (plan P6).
+ */
 export function loadDeviceAnchor(username: string): string | null {
-  try {
-    const raw = localStorage.getItem(DEVICE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as DeviceAnchor;
-    if (parsed.username.toLowerCase() === username.trim().toLowerCase()) return parsed.deviceId;
-    return null;
-  } catch {
-    return null;
-  }
+  return deviceAnchorFor(username)?.deviceId ?? null;
 }
 
-export function saveDeviceAnchor(anchor: DeviceAnchor): void {
+export function saveDeviceAnchor(userId: string, anchor: DeviceAnchor): void {
   if (storageSealed()) return;
-  localStorage.setItem(
-    DEVICE_KEY,
-    JSON.stringify({
-      username: anchor.username.trim().toLowerCase(),
-      deviceId: anchor.deviceId,
-    }),
-  );
+  writeDeviceAnchor(userId, anchor);
 }
 
 /** iOS calls this "Lock chats in background". Defaults on. */

@@ -1,11 +1,11 @@
 ---
-description: Shroud design system—tokens, typography, component recipes, and screen composition for Pencil and SwiftUI work
+description: Shroud design system—tokens, typography, component recipes, and screen composition for Quill and SwiftUI work
 alwaysApply: true
 ---
 
 # Shroud design system
 
-`iOS-App.pen` is the design source of truth (edit via Pencil MCP tools only; design new screens there **before** implementing them in SwiftUI). Everything below is binding for both `.pen` edits and SwiftUI code so the app looks like one product, not a collection of screens.
+`iOS-App.quill` is the design source of truth (edit with Quill only; design new screens there **before** implementing them in SwiftUI). Everything below is binding for both design edits and SwiftUI code so the app looks like one product, not a collection of screens.
 
 ## Design language
 
@@ -72,12 +72,12 @@ In SwiftUI these become a single `Theme` (asset catalog colors named after the t
 
 - Build `ShroudUI` as a small component library mirroring the recipes above (`PrimaryButton`, `GroupedCard`, `SettingsRow`, `Avatar`, `MessageBubble`, `WaveformView`, `FloatingTabBar`, `GlassBar…`). Feature screens compose these — **no bespoke one-off styling in feature views**.
 - Bars: a root tab screen uses `MainScrollScreen`; a pushed settings screen uses the system navigation bar (`navigationTitle` + `toolbar`); a screen with a custom centre (the chat) builds a `GlassBarRow`. Never hide the system bar to draw a plain row with a chevron.
-- Any new visual pattern gets designed in `iOS-App.pen` (and screenshot-verified via MCP) first, then added to `ShroudUI`, then used.
-- Support dark mode by re-mapping tokens (not per-view overrides) when dark palette is added to the `.pen` file.
+- Any new visual pattern gets designed in `iOS-App.quill` (and screenshot-verified via MCP) first, then added to `ShroudUI`, then used.
+- Support dark mode by re-mapping tokens (not per-view overrides) when dark palette is added to the design file.
 
 ## Quality gate (before "done" on UI work)
 
-1. Screenshot the `.pen` screen (MCP) or SwiftUI preview and compare against these recipes: paddings, radii, fonts, colors from tokens only.
+1. Screenshot the design screen (Quill MCP) or SwiftUI preview and compare against these recipes: paddings, radii, fonts, colors from tokens only.
 2. No clipped/overflowing content; layout verified at 390×844 and with longer text.
 3. Interactive elements ≥ 44 pt hit targets; contrast ≥ 4.5:1 for text.
-4. Screen names and structure match between `.pen` and code.
+4. Screen names and structure match between the design file and code.

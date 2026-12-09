@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings list row with tinted icon tile — maps to Settings rows in `iOS-App.pen`.
+/// Settings list row with tinted icon tile — maps to Settings rows in `iOS-App.quill`.
 struct SettingsRowView: View {
     let title: String
     let systemImage: String

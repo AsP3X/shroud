@@ -53,6 +53,19 @@ object MessageBubbleMetrics {
     /** Clear space between the end of the last line and the time (`:161-162`). */
     val metaGap: Dp = 8.dp
 
+    // The plain text bubble's paddings (`PlainCore`, `MessageBubbleView.swift:570-622`), shared with
+    // the send morph's flying copy so its last frame is the bubble's.
+    /** The wrapping body's top and bottom padding. */
+    val textTopPad: Dp = 7.dp
+    val textBottomPad: Dp = 6.dp
+
+    /** The compact row: text and meta 7 apart, 6 above and below. */
+    val compactMetaSpacing: Dp = 7.dp
+    val compactVerticalPad: Dp = 6.dp
+
+    /** The meta's bottom inset on the last line of a wrapping bubble. */
+    val wrapMetaBottomPad: Dp = 5.dp
+
     /** The bubble corner radius; the tail corner is [TAIL_RADIUS] (`MessageBubbleView.swift:457-476`). */
     const val CORNER_RADIUS = 17.5f
     const val TAIL_RADIUS = 5f

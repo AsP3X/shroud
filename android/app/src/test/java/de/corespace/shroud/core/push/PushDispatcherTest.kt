@@ -37,7 +37,7 @@ class PushDispatcherTest {
         fx.dispatcher.dispatchPlaintext(payload(NotificationKind.CallEnded.wire, "\"call_id\":\"$callId\",\"peer_user_id\":\"$peer\",\"sender\":\"Ada\""))
         fx.dispatcher.dispatchPlaintext(payload(NotificationKind.MissedCall.wire, "\"call_id\":\"$callId\",\"peer_user_id\":\"$peer\",\"sender\":\"Ada\""))
         fx.dispatcher.dispatchPlaintext(payload(PushContents.KIND_READ, "\"conversation_id\":\"$conv\""))
-        fx.dispatcher.dispatchPlaintext("""{"v":1,"kind":"device_removed"}""".toByteArray())
+        fx.dispatcher.dispatchPlaintext("""{"v":1,"kind":"device_removed","user":"$peer","device":"$callId"}""".toByteArray())
 
         assertEquals(
             listOf(NotificationKind.Message, NotificationKind.Reaction, NotificationKind.ContactRequest, NotificationKind.Test),

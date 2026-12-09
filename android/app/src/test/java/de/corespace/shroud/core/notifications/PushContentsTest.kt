@@ -96,6 +96,10 @@ class PushContentsTest {
         val withReason = json("""{"v":1,"kind":"device_removed","reason":"account_deleted"}""")
         assertNull(PushContents.fromWebPushJson(withReason))
         assertTrue(PushContents.isDeviceRemoval(withReason))
+        // The account and device it names are for browsers, which can hold several accounts.
+        val named = json("""{"v":1,"kind":"device_removed","user":"$peer","device":"$message"}""")
+        assertNull(PushContents.fromWebPushJson(named))
+        assertTrue(PushContents.isDeviceRemoval(named))
         assertFalse(PushContents.isDeviceRemoval(json("""{"v":1,"kind":"message"}""")))
         assertFalse(PushContents.isDeviceRemoval(json("""{"type":"message"}""")))
     }

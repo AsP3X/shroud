@@ -21,7 +21,7 @@ import kotlin.coroutines.resumeWithException
  *   biometric, e.g. weak face unlock only).
  * - [UnlockMethod.PasscodeOnly] → `DEVICE_CREDENTIAL`: the screen lock only.
  * - No negative button: not allowed together with `DEVICE_CREDENTIAL`.
- * - Copy (design frame *Locked — System Biometric Prompt*, `Android-App.pen` `p5OtXk`): title
+ * - Copy (design frame *Locked — System Biometric Prompt*, `Android-App.quill` `p5OtXk`): title
  *   [TITLE], subtitle [SUBTITLE]; the sensor hint, app name and "Use PIN" are system-owned. iOS's
  *   reason string "Unlock your encrypted chats" (`:179`) is not used.
  *

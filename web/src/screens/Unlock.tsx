@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Delete, KeyRound, Lock, LockOpen, ShieldCheck } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
+import { sessionUserId } from "../accountStorage";
 import { askSessionRemoved, readTokenHash, signalDeviceRemoved } from "../deviceRemoval";
 import { Avatar } from "../components/Avatar";
 import { BrandMark } from "../components/BrandMark";
@@ -11,7 +12,7 @@ import { clearSession, loadSession, setLocked, touchLastActive } from "../sessio
 const PIN_LEN = 6;
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "del"] as const;
 
-/* The unlock choreography from `Locked — Unlock Animation` in the Pencil files:
+/* The unlock choreography from `Locked — Unlock Animation` in the design files:
    Verified (badge opens, chips decrypt, dots go green) → Release (rings ripple out, the
    mark lifts, copy and card settle away) → the shell takes over. */
 const VERIFIED_MS = 300;
@@ -25,7 +26,7 @@ async function removedFromAccount(): Promise<boolean> {
   if (!hash) return false;
   const status = await askSessionRemoved(hash);
   if (!status?.removed) return false;
-  signalDeviceRemoved(status.reason);
+  signalDeviceRemoved(status.reason, sessionUserId());
   return true;
 }
 

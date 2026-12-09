@@ -102,6 +102,16 @@ pub async fn register(
         .rate_limiter
         .check_budget("auth_ip", &ip, budgets::AUTH_IP)
         .await?;
+    // Human: Counted before any hashing, and for every attempt (a taken name too), so a burst of
+    // sign-ups from one address costs neither Argon2 time nor new rows (security audit A1).
+    state
+        .rate_limiter
+        .check_budget("register_ip", &ip, budgets::REGISTER_IP)
+        .await?;
+    state
+        .rate_limiter
+        .check_budget("register_ip_day", &ip, budgets::REGISTER_IP_DAY)
+        .await?;
 
     let username_hash = decode_username_hash(&body.username_hash)?;
     // Argon2id of a reserved name under this server's salt. The list is warmed at boot;
@@ -482,6 +492,7 @@ async fn clear_signed_out_device(
     for table in [
         "push_tokens",
         "web_push_subscriptions",
+        "web_push_wake_subscriptions",
         "device_notification_settings",
     ] {
         sqlx::query(&format!("DELETE FROM {table} WHERE device_id = $1"))
@@ -1224,7 +1235,8 @@ async fn reset_reclaimed_device(
 /// device's client left on the server.
 ///
 /// Agent: DELETE FROM key tables, push_tokens, web_push_subscriptions,
-/// device_notification_settings, device_pin_guards WHERE device_id; the device row and
+/// web_push_wake_subscriptions, device_notification_settings, device_pin_guards WHERE
+/// device_id; the device row and
 /// everything it sent stay.
 pub(crate) async fn purge_device_secrets(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -1236,6 +1248,7 @@ pub(crate) async fn purge_device_secrets(
         "device_one_time_prekeys",
         "push_tokens",
         "web_push_subscriptions",
+        "web_push_wake_subscriptions",
         "device_notification_settings",
         "device_pin_guards",
     ] {

@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Sign Up screen — maps to `Sign Up` in `iOS-App.pen`.
+/// Sign Up screen — maps to `Sign Up` in `iOS-App.quill`.
 struct SignUpView: View {
     let router: AppRouter
 

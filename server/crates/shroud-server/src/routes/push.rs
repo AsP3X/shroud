@@ -7,8 +7,13 @@
 //! notifications never ring on someone else's screen. Another account's signed-in device
 //! keeps it, and the registration is refused (`409 PUSH_TOKEN_IN_USE`): knowing a token must
 //! not be enough to take someone's notifications. Signing out frees it.
-//! Agent: DB push_tokens (PK device_id + kind), web_push_subscriptions (+ `client`); CALLS
-//! PushService.
+//!
+//! A browser can keep several accounts, so a second account may register the same endpoint as
+//! a wake-up (`web_push_wake_subscriptions`): it carries only the push that tells the device it
+//! was removed, never a notification, so it takes nothing from the account that holds the
+//! endpoint.
+//! Agent: DB push_tokens (PK device_id + kind), web_push_subscriptions (+ `client`),
+//! web_push_wake_subscriptions (PK device_id, endpoint not unique); CALLS PushService.
 
 use axum::{
     Json,
@@ -346,6 +351,72 @@ pub async fn put_web_subscription(
 
     // Never the endpoint: its path is the subscription's secret push token.
     tracing::debug!(device_id = %auth.device_id, client = client.as_str(), "push.web subscribed");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /push/web/wake-subscription` — this browser's endpoint, for the push that tells this
+/// device it was removed and nothing else (plan step 9, D1).
+///
+/// Human: The browser's notifications may belong to another account kept on it, which holds
+/// the endpoint (`409 PUSH_TOKEN_IN_USE` above). This account still has to learn at once that
+/// it was removed, so it registers the same endpoint here. Several accounts may: nothing but a
+/// removal is ever sent to it, so whoever registers someone else's endpoint can only cause
+/// their own removal notice there, which that browser shows as a neutral line and ignores.
+/// Browsers only: the Android app has an endpoint of its own.
+/// Agent: same checks as `put_web_subscription` (VAPID key, browser endpoint, keys); UPSERT
+/// web_push_wake_subscriptions by device_id.
+pub async fn put_web_wake_subscription(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(body): Json<WebSubscriptionRequest>,
+) -> Result<StatusCode, AppError> {
+    if state.push.web_public_key().is_none() {
+        return Err(AppError::not_found(
+            "Web Push is not available on this server.",
+        ));
+    }
+    let endpoint = state
+        .push
+        .accept_web_endpoint(body.endpoint.trim(), SubscriptionClient::Browser)
+        .await
+        .ok_or_else(|| {
+            AppError::validation("endpoint must be an https URL of a browser push service.")
+        })?;
+    let (p256dh, auth_secret) = parse_subscription_keys(&body.keys.p256dh, &body.keys.auth)
+        .ok_or_else(|| AppError::validation("keys must be a P-256 point and a 16-byte secret."))?;
+    sqlx::query(
+        r#"
+        INSERT INTO web_push_wake_subscriptions (device_id, endpoint, p256dh, auth, updated_at)
+        VALUES ($1, $2, $3, $4, now())
+        ON CONFLICT (device_id) DO UPDATE SET
+            endpoint = EXCLUDED.endpoint,
+            p256dh = EXCLUDED.p256dh,
+            auth = EXCLUDED.auth,
+            updated_at = now()
+        "#,
+    )
+    .bind(auth.device_id)
+    .bind(endpoint.as_str())
+    .bind(p256dh)
+    .bind(auth_secret)
+    .execute(&state.pool)
+    .await
+    .map_err(|err| AppError::Internal(format!("save web push wake-up failed: {err}")))?;
+    // Never the endpoint: its path is the subscription's secret push token.
+    tracing::debug!(device_id = %auth.device_id, "push.web wake-up registered");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /push/web/wake-subscription` — no removal push through this browser's endpoint.
+pub async fn delete_web_wake_subscription(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<StatusCode, AppError> {
+    sqlx::query(r#"DELETE FROM web_push_wake_subscriptions WHERE device_id = $1"#)
+        .bind(auth.device_id)
+        .execute(&state.pool)
+        .await
+        .map_err(|err| AppError::Internal(format!("delete web push wake-up failed: {err}")))?;
     Ok(StatusCode::NO_CONTENT)
 }
 

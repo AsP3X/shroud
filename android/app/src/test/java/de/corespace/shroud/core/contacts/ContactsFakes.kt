@@ -100,7 +100,7 @@ internal class RecordingHooks : ContactsHooks {
 
     /** Messaging's `lastError`; starts non-null so a test sees a success clear it. */
     var error: String? = "stale"
-    var offline: Boolean? = null
+    var failedRequests = 0
 
     override fun persistRoster() {
         persisted++
@@ -122,8 +122,8 @@ internal class RecordingHooks : ContactsHooks {
         error = message
     }
 
-    override fun setOffline(offline: Boolean) {
-        this.offline = offline
+    override fun onRequestFailed() {
+        failedRequests++
     }
 }
 

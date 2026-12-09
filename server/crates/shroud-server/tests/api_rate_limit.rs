@@ -142,6 +142,29 @@ fn fresh_ip() -> String {
     )
 }
 
+/// One `POST /auth/register` of a fresh name from `ip`; returns the response.
+async fn register_from(app: &axum::Router, ip: &str) -> axum::response::Response {
+    let username = format!("rg_{}", &Uuid::new_v4().simple().to_string()[..12]);
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", ip)
+                .body(Body::from(
+                    json!({
+                        "username_hash": shroud_server::auth::username_hash_b64(&username),
+                        "password": "correct-horse-battery",
+                    })
+                    .to_string(),
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("oneshot")
+}
+
 #[tokio::test]
 async fn registrations_from_one_ipv6_64_share_the_ip_budget() {
     let Some(app) = test_app(RateLimiter::new()).await else {
@@ -153,38 +176,66 @@ async fn registrations_from_one_ipv6_64_share_the_ip_budget() {
     // Human: One /64 is one subscriber; rotating the low 64 bits must not open a fresh budget.
     let n = Uuid::new_v4().as_u128();
     let prefix = format!("2001:db8:{:x}:{:x}", (n >> 16) as u16, n as u16);
+    let allowed = shroud_server::rate_limit::budgets::REGISTER_IP.0;
     let mut statuses = Vec::new();
-    for host in 1..=11 {
-        let username = format!("v6_{}", &Uuid::new_v4().simple().to_string()[..12]);
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/v1/auth/register")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .header("x-forwarded-for", format!("{prefix}::{host:x}"))
-                    .body(Body::from(
-                        json!({
-                            "username_hash": shroud_server::auth::username_hash_b64(&username),
-                            "password": "correct-horse-battery",
-                            "device_name": "RL"
-                        })
-                        .to_string(),
-                    ))
-                    .expect("request"),
-            )
-            .await
-            .expect("oneshot");
+    for host in 1..=allowed + 1 {
+        let response = register_from(&app, &format!("{prefix}::{host:x}")).await;
         statuses.push(response.status());
     }
+    let (within, over) = statuses.split_at(allowed as usize);
     assert!(
-        statuses[..10]
-            .iter()
-            .all(|status| *status == StatusCode::CREATED),
+        within.iter().all(|status| *status == StatusCode::CREATED),
         "{statuses:?}"
     );
-    assert_eq!(statuses[10], StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(over, [StatusCode::TOO_MANY_REQUESTS]);
+}
+
+/// Security audit A1: open registration let one address create accounts without limit.
+#[tokio::test]
+async fn registration_is_rate_limited_per_ip_and_leaves_other_ips_alone() {
+    let Some(app) = test_app(RateLimiter::new()).await else {
+        eprintln!(
+            "skipping registration_is_rate_limited_per_ip_and_leaves_other_ips_alone: \
+             DATABASE_URL unavailable"
+        );
+        return;
+    };
+    let ip = fresh_ip();
+    let allowed = shroud_server::rate_limit::budgets::REGISTER_IP.0;
+    for i in 0..allowed {
+        let status = register_from(&app, &ip).await.status();
+        assert_eq!(status, StatusCode::CREATED, "registration {} of {allowed}", i + 1);
+    }
+
+    let limited = register_from(&app, &ip).await;
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry = limited
+        .headers()
+        .get(header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .expect("Retry-After")
+        .to_string();
+    assert_eq!(retry, "3600");
+    assert_eq!(json_body(limited).await["error"]["code"], "RATE_LIMITED");
+
+    // Another address still signs up.
+    let mut other = fresh_ip();
+    while other == ip {
+        other = fresh_ip();
+    }
+    assert_eq!(
+        register_from(&app, &other).await.status(),
+        StatusCode::CREATED
+    );
+}
+
+/// The daily budget stops an address that paces itself under the hourly one.
+#[test]
+fn the_daily_registration_budget_is_wider_than_one_hour_and_still_small() {
+    use shroud_server::rate_limit::budgets::{REGISTER_IP, REGISTER_IP_DAY};
+    assert!(REGISTER_IP_DAY.0 > REGISTER_IP.0);
+    assert!(REGISTER_IP_DAY.1 > REGISTER_IP.1);
+    assert!(REGISTER_IP_DAY.0 <= 24);
 }
 
 #[tokio::test]

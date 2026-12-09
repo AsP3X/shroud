@@ -1,0 +1,23 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "web",
+      "runtimeExecutable": "/bin/sh",
+      "runtimeArgs": [
+        "-c",
+        "cd web && exec '/Users/niklas/Library/Application Support/Zed/node/node-v24.22.1-darwin-arm64/bin/node' node_modules/vite/bin/vite.js --port 5173 --strictPort"
+      ],
+      "port": 5173
+    },
+    {
+      "name": "send-morph-mock",
+      "runtimeExecutable": "/bin/sh",
+      "runtimeArgs": [
+        "-c",
+        "cd '/private/tmp/claude-501/-Users-niklas--claude-spares-spare-FJekYC/2d9a884a-369a-48ac-835c-153bd7edcee3/scratchpad' && exec /usr/bin/python3 -m http.server 8765 --bind 127.0.0.1"
+      ],
+      "port": 8765
+    }
+  ]
+}

@@ -82,6 +82,7 @@ class HistoryPagerTest {
     private val reactions = FakeReactionsEngine()
     private val notifier = FakeNotifier()
     private val presence = ArrayList<UUID>()
+    private var failedRequests = 0
     private val clock = FakeAppClock()
 
     /** Scripted pages, served in order; then an empty first page. */
@@ -117,6 +118,7 @@ class HistoryPagerTest {
             reactions = { reactions },
             readState = readState,
             refreshPresence = { presence += it },
+            onRequestFailed = { failedRequests++ },
             scope = scope,
             clock = clock,
         )
@@ -550,17 +552,17 @@ class HistoryPagerTest {
     // --- Failures, locks, older pages --------------------------------------------------------------
 
     @Test
-    fun aFailedLoadOfAnEmptyThreadSaysWhyAndOfAShownOneGoesOffline() = engineTest { // MessagingController.swift:1414-1422
+    fun aFailedLoadOfAnEmptyThreadSaysWhyAndOfAShownOneIsReported() = engineTest { // MessagingController.swift:1414-1422
         val pager = pager()
         backend.pagesError = FakeBackend.offline()
         pager.loadThread(peer, activate = false)
         assertTrue(state.lastError.value != null)
-        assertFalse(state.isOffline)
+        assertEquals(0, failedRequests)
 
         state.setThread(peer, listOf(held(theirs(0), "t0")))
         pager.loadThread(peer, activate = false)
         assertNull(state.lastError.value)
-        assertTrue(state.isOffline)
+        assertEquals(1, failedRequests)
     }
 
     @Test

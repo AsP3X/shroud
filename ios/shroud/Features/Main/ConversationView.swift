@@ -2,7 +2,7 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-/// 1:1 chat thread — maps to `Conversation` (+ variants) in `design/iOS-App.pen`.
+/// 1:1 chat thread — maps to `Conversation` (+ variants) in `design/iOS-App.quill`.
 ///
 /// Layout notes:
 /// - Top chrome and composer are `safeAreaInset`s whose **backgrounds** extend under
@@ -32,6 +32,10 @@ struct ConversationView: View {
     @State private var showNotesDeleteConfirm = false
     /// A reaction on its way from the bar or a double tap to its chip (`ReactionFlight`).
     @State private var reactionFlight: ReactionFlight?
+    /// The draft just sent, on its way from the field to its bubble (`SendMorph`).
+    @State private var sendMorph: SendMorph?
+    /// Where the composer's field capsule sits (global), reported by the composer.
+    @State private var composerFieldFrame: CGRect = .zero
     /// Active long-press focus session.
     @State private var focusedMenu: FocusedMessageMenu?
     /// 0 = list slot, 1 = focus stack. Single source of truth for open+close motion.
@@ -232,6 +236,8 @@ struct ConversationView: View {
                     messageMenuOverlay(session: focusedMenu)
                 }
             }
+            // Over the thread and the composer's glass: the sent draft flying to its bubble.
+            .overlay { SendMorphLayer(morph: sendMorph) }
             // Above the menu: a pick leaves the bar while the menu is still fading out.
             .overlay { ReactionFlightLayer(flight: reactionFlight) }
             .overlay { mediaViewerLayer }
@@ -410,7 +416,8 @@ struct ConversationView: View {
                         onRemoveLinkPreview: {
                             Haptics.impact(.light)
                             linkComposer.dismiss()
-                        }
+                        },
+                        onFieldFrameChange: { composerFieldFrame = $0 }
                     )
                 }
                 // The toast overlay sits outside this bar's inset; it lifts itself by this much.
@@ -1021,13 +1028,17 @@ struct ConversationView: View {
                                     startReply(to: message)
                                 }
                                 // Arriving bubbles grow out of the corner they were "spoken" from;
-                                // under Reduce Motion they fade in where they sit.
+                                // under Reduce Motion they fade in where they sit. Our own text
+                                // send arrives as the field flying in (`SendMorph`): that row is
+                                // laid out with no entrance of its own.
                                 .transition(
-                                    reduceMotion ? AnyTransition.opacity : Motion.bubbleIn(isMine: message.isMine)
+                                    morphingMessageID == message.id ? AnyTransition.identity
+                                        : reduceMotion ? AnyTransition.opacity : Motion.bubbleIn(isMine: message.isMine)
                                 )
                                 // Keep layout space while focused so the list doesn’t jump.
                                 // Hero sits on this slot at progress 0, so handoff is seamless.
-                                .opacity(focusedMenu?.message.id == message.id ? 0 : 1)
+                                // The same for a row a send morph is still flying toward.
+                                .opacity(focusedMenu?.message.id == message.id || morphingMessageID == message.id ? 0 : 1)
                                 // UIKit long-press (0.25s). SwiftUI long-press in ScrollView is unreliable.
                                 .messageContextLongPress(
                                     minimumDuration: 0.25,
@@ -1098,6 +1109,10 @@ struct ConversationView: View {
                 }
                 .onPreferenceChange(MessageBubbleFrameKey.self) { frames in
                     bubbleFrames.frames.merge(frames, uniquingKeysWith: { $1 })
+                    // The row a send is flying toward has laid out (or moved): aim there.
+                    if let id = sendMorph?.messageID ?? morphingMessageID, let frame = frames[id] {
+                        landSendMorph(at: frame)
+                    }
                 }
             }
             // Open chats pre-scrolled to newest, like Telegram/Signal/WhatsApp, and sit a short
@@ -1172,6 +1187,7 @@ struct ConversationView: View {
                 revealOlder()
             }
             .onChange(of: newestMessageID) { old, _ in
+                adoptSendMorphMessage()
                 // The first messages shown are already at the bottom; later ones scroll only for a
                 // reader already there (the geometry follow covers that too) or for our own send.
                 // Someone reading history stays where they are.
@@ -1455,11 +1471,111 @@ struct ConversationView: View {
         let reference = outgoingReplyReference
         // Only a preview that finished loading, for a link still in the text, goes along.
         let preview = linkComposer.takeAttachment(for: text)
+        // Before the field empties: the flight starts from the capsule as it was just typed in.
+        beginSendMorph(text: text, reference: reference, preview: preview)
         draft = ""
         clearReply()
         messaging.setTyping(peerUserID: peerUserID, isTyping: false)
         Haptics.impact(.light)
         Task { await messaging.sendText(text, to: peerUserID, replyTo: reference, linkPreview: preview) }
+    }
+
+    // MARK: - Send morph
+
+    /// The row the flying draft becomes: the id adopted once it appeared, or, in the very render
+    /// that inserts it, the newest message when it is our own text just sent. Decided in the body
+    /// so that row never shows its usual entrance for a frame before `onChange` can hide it.
+    ///
+    /// Human: The server's reply re-keys the optimistic row to the server's id, and on a fast
+    /// network that lands mid-flight. The old row goes and a new one comes in under a new id, so
+    /// the flight follows the message by content, not by id: the newest own text with the sent
+    /// draft's words is the target, whatever id it carries right now.
+    private var morphingMessageID: UUID? {
+        guard let sendMorph else { return nil }
+        if let id = sendMorph.messageID, messages.contains(where: { $0.id == id }) { return id }
+        guard let last = messages.last, last.isMine, last.presentedKind == .text,
+              last.text == sendMorph.text
+        else { return nil }
+        return last.id
+    }
+
+    /// Starts the field-to-bubble flight for a plain text send (`SendMorph`).
+    ///
+    /// Human: A reply, a link preview or Reduce Motion keep the ordinary bubble entrance: the
+    /// copy is the plain text bubble, nothing else. A field not measured yet (nothing to lift off
+    /// from) sends the plain way too.
+    /// Agent: WRITES `sendMorph`; the message id, the target frame and the landing come from
+    /// `adoptSendMorphMessage` / `landSendMorph`. If no row claims the flight within 0.6 s (the send
+    /// was refused before the optimistic row), the copy fades out where it is.
+    private func beginSendMorph(text: String, reference: MessageReplyReference?, preview: LinkPreviewAttachment?) {
+        guard !reduceMotion, reference == nil, preview == nil, !composerFieldFrame.isEmpty else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let time = messaging.clockTimeLabel(for: Date())
+        let morph = SendMorph(
+            text: trimmed,
+            time: time,
+            receipt: isNotes ? .sent : .sending,
+            layout: SendMorphTiming.layout(
+                text: trimmed,
+                time: time,
+                showsReceipt: true,
+                maxBubbleWidth: MessageBubbleMetrics.maxBubbleWidth(
+                    rowWidth: max(0, threadWidth - Self.threadHorizontalInset * 2)
+                )
+            ),
+            from: composerFieldFrame
+        )
+        sendMorph = morph
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(0.6))
+            guard sendMorph?.id == morph.id, sendMorph?.to == nil else { return }
+            withAnimation(Motion.fade) { sendMorph = nil }
+        }
+    }
+
+    /// The row for the flight showed up, or came back under the server's id: bind the flight to
+    /// it, with the time and receipt it draws, so the copy and the row agree at hand-off.
+    private func adoptSendMorphMessage() {
+        guard sendMorph != nil, let id = morphingMessageID, sendMorph?.messageID != id,
+              let message = messages.first(where: { $0.id == id })
+        else { return }
+        sendMorph?.messageID = id
+        sendMorph?.time = messaging.clockTimeLabel(for: message.createdAt)
+        sendMorph?.receipt = isNotes ? .sent : message.receipt
+    }
+
+    /// The bound row reported where it sits: fly there, and hand over once the spring has settled.
+    ///
+    /// Human: The hand-off is a single frame — the copy goes and the row shows in one
+    /// transaction with animations off. A cross-fade would leave two half-transparent layers over
+    /// the thread for a few frames, which dips and reads as a blink.
+    /// Agent: Aims at where the row comes to rest, not where it is: the thread is still scrolling
+    /// it up (`followAnimation`), so the reported frame is lowered by the distance left to the
+    /// bottom. Re-aims without animation when that target moves (a late metrics update, a
+    /// re-key); the copy's frame is interpolated toward the live target, so a small change is smooth.
+    private func landSendMorph(at frame: CGRect) {
+        guard let morph = sendMorph else { return }
+        adoptSendMorphMessage()
+        let metrics = scrollState.metrics
+        let remainingScroll = max(
+            0,
+            metrics.contentHeight - metrics.containerHeight - metrics.topInset - metrics.offsetY
+        )
+        let target = frame.offsetBy(dx: 0, dy: -remainingScroll)
+        guard morph.to == nil else {
+            if morph.to != target { sendMorph?.to = target }
+            return
+        }
+        sendMorph?.to = target
+        withAnimation(Motion.sendMorph) { sendMorph?.landed = true }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(Motion.sendMorphDuration))
+            guard sendMorph?.id == morph.id else { return }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { sendMorph = nil }
+        }
     }
 
     // MARK: - Links

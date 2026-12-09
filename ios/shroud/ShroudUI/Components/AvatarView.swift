@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Circular initials avatar — maps to reusable `Avatar` in `iOS-App.pen`.
+/// Circular initials avatar — maps to reusable `Avatar` in `iOS-App.quill`.
 struct AvatarView: View {
     let initials: String
     var size: CGFloat = 52

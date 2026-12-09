@@ -214,8 +214,15 @@ internal fun ThreadList(
 
     val menuMessageId = vm.menu.session?.message?.id
     val menuOpen = menuMessageId != null
-    val placement: FiniteAnimationSpec<androidx.compose.ui.unit.IntOffset> =
-        if (reduceMotion) Motion.reduced() else tween(ThreadScrollMetrics.FOLLOW_MS, easing = Motion.IosEaseOut)
+    // Our own text send arrives as the field flying in (`SendMorph`): that row is laid out hidden with
+    // no entrance of its own, and the rows above it shift up on the flight's spring instead of the
+    // follow tween, so the thread and the copy move as one.
+    val morphingId = vm.sendMorph.targetId(messages)
+    val placement: FiniteAnimationSpec<androidx.compose.ui.unit.IntOffset> = when {
+        reduceMotion -> Motion.reduced()
+        morphingId != null -> Motion.sendMorph()
+        else -> tween(ThreadScrollMetrics.FOLLOW_MS, easing = Motion.IosEaseOut)
+    }
     val fadeOut: FiniteAnimationSpec<Float> = Motion.respecting(reduceMotion, Motion.bouncy())
 
     LazyColumn(
@@ -232,12 +239,14 @@ internal fun ThreadList(
                 is ThreadItem.Day -> ChatDateChipRow(item.label, animated)
                 is ThreadItem.Row -> {
                     val id = item.model.message.id
-                    val fresh = remember(id) { arrivals.take(id) }
+                    val morphing = morphingId == id
+                    val fresh = remember(id) { arrivals.take(id) && !morphing }
                     MessageRow(
                         model = item.model,
                         vm = vm,
                         holdsMenu = menuMessageId == id,
                         menuOpen = menuOpen,
+                        morphing = morphing,
                         fresh = fresh,
                         reduceMotion = reduceMotion,
                         modifier = animated,
@@ -318,7 +327,8 @@ private fun SpinnerRow(label: String?) {
 /**
  * One message row (CV:867-945; conversation-thread §3.7): the bubble with the row's TalkBack
  * actions, the jump highlight running full bleed behind it, swipe to reply, the arrival transition,
- * invisible while its menu is open (the hero sits on its slot), and the hold / tap / double tap.
+ * invisible while its menu is open (the hero sits on its slot) or a send morph flies toward it (the
+ * copy lands on its slot), and the hold / tap / double tap.
  */
 @Composable
 private fun MessageRow(
@@ -326,6 +336,8 @@ private fun MessageRow(
     vm: ConversationViewModel,
     holdsMenu: Boolean,
     menuOpen: Boolean,
+    /** A send morph is flying toward this row: it keeps its place, invisible, until the copy lands on it. */
+    morphing: Boolean,
     fresh: Boolean,
     reduceMotion: Boolean,
     modifier: Modifier,
@@ -373,7 +385,7 @@ private fun MessageRow(
                 scaleX = scale
                 scaleY = scale
                 transformOrigin = corner
-                alpha = if (holdsMenu) 0f else grow.coerceIn(0f, 1f)
+                alpha = if (holdsMenu || morphing) 0f else grow.coerceIn(0f, 1f)
             }
             .onGloballyPositioned { vm.reportRowBounds(message.id, Rect(it.positionInRoot(), it.size.toSize())) }
             .messageGestures(

@@ -26,7 +26,7 @@ enum LinkPreviewImage {
 
 /// Telegram's link preview block: accent stripe, tinted card, the link's host, title, description,
 /// and a small thumbnail or a large picture. Maps to `Link Preview / In`, `Link Preview / Out`
-/// and `Link Preview / In · Thumb` in `iOS-App.pen`.
+/// and `Link Preview / In · Thumb` in `iOS-App.quill`.
 ///
 /// Human: Same stripe, radius and tint as the reply quote (`ReplyQuoteView`) — in Telegram the
 /// two blocks are the same component, and a message can carry both. Tapping it opens the page;

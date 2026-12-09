@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Liquid Glass bar primitives — the top bars and floating controls of `iOS-App.pen`.
+/// Liquid Glass bar primitives — the top bars and floating controls of `iOS-App.quill`.
 ///
 /// Human: On iOS 26 a bar is not an opaque strip. Content scrolls under the status bar and
 /// the scroll edge effect fades it; only the *controls* carry glass — circles for glyphs,

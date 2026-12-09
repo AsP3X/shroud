@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// List row for chats and contacts — maps to reusable `Chat Row` in `iOS-App.pen`.
+/// List row for chats and contacts — maps to reusable `Chat Row` in `iOS-App.quill`.
 struct ChatRowView: View {
     let title: String
     let subtitle: String

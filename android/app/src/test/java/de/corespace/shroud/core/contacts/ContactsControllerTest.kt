@@ -93,7 +93,7 @@ class ContactsControllerTest {
         assertTrue(contacts.listState.value.hasLoaded)
         assertNull(contacts.listState.value.error)
         assertNull(hooks.error)
-        assertEquals(false, hooks.offline)
+        assertEquals(0, hooks.failedRequests)
         assertEquals(1, hooks.persisted)
         // An unchanged roster saves nothing (`:812-813`).
         contacts.refresh()
@@ -176,18 +176,18 @@ class ContactsControllerTest {
         assertEquals("The Internet connection appears to be offline.", hooks.error)
         assertTrue(state.hasLoaded)
         assertFalse(state.isLoading)
-        assertNull(hooks.offline)
+        assertEquals(0, hooks.failedRequests)
     }
 
     @Test
-    fun aFailureWithAKnownRosterKeepsItAndGoesOffline() = runTest(main.dispatcher) {
+    fun aFailureWithAKnownRosterKeepsItAndReportsIt() = runTest(main.dispatcher) {
         val contacts = controller()
         contacts.hydrate(listOf(alice), emptyList())
         backend.onContacts = { throw ApiError.Transport("The request timed out.") }
         contacts.refresh()
         assertEquals(listOf(alice), contacts.contacts.value)
         assertNull(contacts.listState.value.error)
-        assertEquals(true, hooks.offline)
+        assertEquals(1, hooks.failedRequests)
         assertEquals("stale", hooks.error)
     }
 

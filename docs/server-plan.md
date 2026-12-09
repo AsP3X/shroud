@@ -862,7 +862,7 @@ The removed device must wipe the account's data at once, wherever it is:
 
 - Its open WebSocket gets `auth.error` with code `DEVICE_REMOVED` and closes.
 - Every request it makes answers `401 DEVICE_REMOVED` (its session rows are never purged). Clients wipe on the first one; a plain `401 UNAUTHORIZED` still only counts toward the iPhone's three-in-a-row sign-out.
-- Once the removal commits, the server sends one last push to the registration it just deleted: APNs `background` (priority 5) `{ "aps": { "content-available": 1 }, "type": "device_removed" }`, or Web Push `{ "v": 1, "kind": "device_removed" }` (`Urgency: high`; a browser's, or the Android app's through its distributor). The iPhone and the Android app confirm with `GET /auth/me` before they delete anything.
+- Once the removal commits, the server sends one last push to the registration it just deleted (a browser with no subscription of its own uses its wake-up, `PUT /push/web/wake-subscription`): APNs `background` (priority 5) `{ "aps": { "content-available": 1 }, "type": "device_removed" }`, or Web Push `{ "v": 1, "kind": "device_removed", "user": "<user uuid>", "device": "<device uuid>" }` (`Urgency: high`; a browser's, or the Android app's through its distributor). `user` and `device` say which account removed which of its devices, since one browser can hold the data of several accounts: the web client's service worker erases only that account (`web/public/sw.js`). The Android app ignores them; the APNs payload has neither. The iPhone and the Android app confirm with `GET /auth/me` before they delete anything.
 - A locked browser asks `POST /auth/session-status` and gets `{ "removed": true }`.
 
 `DELETE /auth/account` does the same for the account's other devices, and every one of those answers adds `"reason": "account_deleted"`: the HTTP `error` object (message "This account was deleted."), the WebSocket `auth.error`, the wake payload, and `POST /auth/session-status` (`{ "removed": true, "reason": "account_deleted" }`). A device that was only removed has no `reason`. An account that is deleted and whose device was revoked earlier still answers `account_deleted`. The code stays `DEVICE_REMOVED`, so an older build still wipes.
@@ -1547,13 +1547,15 @@ For each device that should hear about an event ([Milestone 11](#milestone-11--n
    while the push service never sees the conversation id and cannot link the two participants'
    devices (reactions get none: one must not replace an unseen message).
    The encrypted JSON:
-   `{ "v": 1, "kind", "tag", "silent", "conversation_id", "peer_user_id", "message_id", "call_id", "sender", "badge" }`
-   — `tag` is the conversation id, `<id>:reaction` for a reaction. The service worker writes the text.
+   `{ "v": 1, "kind", "user", "tag", "silent", "conversation_id", "peer_user_id", "message_id", "call_id", "sender", "badge" }`
+   — `user` is the receiving account (one browser can keep several; for any account but the one
+   signed in there, the service worker shows only "New activity in another account"), `tag` is
+   the conversation id, `<id>:reaction` for a reaction. The service worker writes the text.
    For an Android subscription (`client: "android"`, through its UnifiedPush distributor) the
    same JSON, plus: rings (`call` / `video_call`) and `call_ended` with `TTL` 60 s (the ring
    time) at `high`, the rings' and `missed_call`'s `Topic` keyed from the call id the same way (a
    "Missed call" replaces its queued ring; `call_ended` has none, so it never replaces one); and
-   `read` (`{ "v": 1, "kind": "read", "tag", "conversation_id", "badge"? }`, `normal`, `Topic`
+   `read` (`{ "v": 1, "kind": "read", "user", "tag", "conversation_id", "badge"? }`, `normal`, `Topic`
    keyed from the conversation id like a message push) when the chat was read on another device.
 3. Relay not configured → log only. A badge that could not be counted is left out, never sent as 0.
 
@@ -1832,6 +1834,19 @@ and stored as the HTTP client parses it (a `\` ends a host there, as in browsers
 Web Push is unavailable. One per device; an endpoint another device held moves here under the
 same rule as an APNs token (`409 PUSH_TOKEN_IN_USE` while another account's signed-in device
 holds it). `DELETE /push/web/subscription` → `204`.
+
+#### `PUT /push/web/wake-subscription` → `204`
+
+The same body and the same endpoint checks, browsers only. It registers the browser's endpoint
+for one push only: the `device_removed` push that tells this device it was removed. A browser
+can keep several accounts, and its endpoint carries one account's notifications. When another
+account's signed-in device holds it (`409` above), the web client registers it here instead, so
+this account's removal still reaches the browser at once. Several devices may hold the same
+endpoint here, because nothing else is ever sent to it. Someone who registers another browser's
+endpoint can only send their own removal notice there, which that browser shows as a neutral
+line and ignores. One per device (`web_push_wake_subscriptions`). Logout and removal delete it,
+and a device's own subscription wins over it, so a removal pushes once.
+`DELETE /push/web/wake-subscription` → `204`.
 
 The Android app sends the endpoint its UnifiedPush distributor (ntfy, Sunup, …) handed it, its
 own RFC 8291 keys, and `"client": "android"` (absent = `"browser"`, so browsers and older clients

@@ -6,7 +6,7 @@ import type { IdentityMaterial } from "./crypto/identity";
 import { peerIdentityForSending } from "./crypto/peerIdentity";
 import { openBox, sealBox, type SealedBox } from "./crypto/sealedBox";
 import { usernameHashB64 } from "./crypto/username";
-import { vaultGet, vaultSet } from "./crypto/vault";
+import { vaultGet, vaultRemove, vaultSet } from "./crypto/vault";
 
 /** Shown until a mutual contact's seal opens on this device. */
 export const CONTACT_PLACEHOLDER = "Contact";
@@ -39,13 +39,10 @@ function readMap(key: string): Record<string, string> {
   }
 }
 
+/** A full disk keeps the names already on screen. */
 function writeMap(key: string, map: Record<string, string>) {
-  try {
-    if (Object.keys(map).length === 0) localStorage.removeItem(key);
-    else vaultSet(key, JSON.stringify(map));
-  } catch {
-    /* a full disk keeps the names already on screen */
-  }
+  if (Object.keys(map).length === 0) vaultRemove(key);
+  else vaultSet(key, JSON.stringify(map));
 }
 
 /** A name this device already opened, or null. Never a value the server sent. */

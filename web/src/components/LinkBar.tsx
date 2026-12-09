@@ -7,7 +7,7 @@ type LinkOption = "above" | "size" | "remove";
 
 /**
  * The link preview strip above the composer (`LinkBar` / `LinkBar · loading` in
- * design/webclient.pen) — the reply bar's sibling: same glyph column, stripe and ✕, so a quote
+ * design/webclient.quill) — the reply bar's sibling: same glyph column, stripe and ✕, so a quote
  * and a preview read as the same kind of attachment. Clicking the preview opens Telegram's
  * options (`LinkOptionsMenu`): show it above or below the text, a larger or smaller picture, or
  * no preview. ✕ drops the preview for this link; the text is left alone.

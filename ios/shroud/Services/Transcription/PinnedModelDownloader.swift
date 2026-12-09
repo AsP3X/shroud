@@ -27,7 +27,7 @@ nonisolated enum PinnedDownloadError: Error, LocalizedError, Equatable {
 
 /// Downloads one file whose exact size and SHA-256 are known, and only puts it in place when both match.
 ///
-/// Human: WhisperKit fetches its own files, so the Qwen3 test engine needs its own downloader. The
+/// Human: Every speech model the app downloads comes through here. The
 /// body arrives as `Data` chunks through a per-task `URLSessionDataDelegate` (a data task, not a
 /// download task: `URLSession.download` writes its own copy under `tmp`, and iterating
 /// `AsyncBytes` costs one async hop per byte, billions for a 2 GB file). Each chunk is hashed and

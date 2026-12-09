@@ -526,8 +526,8 @@ art, the title and artist, and a scrubber, as WhatsApp and Telegram show music. 
 build without this section shows **Unsupported file** instead of a broken voice bubble (an unknown
 `t` with an `audio/` MIME would read as a voice note). Voice notes are unchanged.
 
-Designs: the **Conversation · Audio Files** sections of `design/iOS-App.pen`, `iPad-App.pen`,
-`webclient.pen` and `Android-App.pen` (components *Audio Bubble / In · Out*, *AudioBubbleIn · Out*,
+Designs: the **Conversation · Audio Files** sections of `design/iOS-App.quill`, `iPad-App.quill`,
+`webclient.quill` and `Android-App.quill` (components *Audio Bubble / In · Out*, *AudioBubbleIn · Out*,
 *NowPlayingBar*).
 
 ### 11.1 Scope

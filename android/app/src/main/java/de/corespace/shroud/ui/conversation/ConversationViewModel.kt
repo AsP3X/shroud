@@ -315,6 +315,9 @@ class ConversationViewModel(
     val menu = MessageMenuState(now)
     val flights = ReactionFlightState(scope)
 
+    /** The sent draft flying from the field into its bubble (`SendMorph`); the screen draws and drives it. */
+    val sendMorph = SendMorphState()
+
     // ---- Thread state (CV:104-133, 158-175) ----------------------------------------------------------
 
     /** Oldest first, newest last (CV:104-106). */
@@ -909,6 +912,8 @@ class ConversationViewModel(
 
     override fun reportBubbleBounds(messageId: UUID, boundsInRoot: Rect) {
         bubbleFrames[messageId] = boundsInRoot
+        // The row a send is flying toward has laid out (or moved): aim there (`SendMorph`).
+        sendMorph.onBubbleBounds(messageId, boundsInRoot, messages, isNotes)
     }
 
     override fun reportChipBounds(messageId: UUID, chipId: String, boundsInRoot: Rect) = flights.land(messageId, boundsInRoot)

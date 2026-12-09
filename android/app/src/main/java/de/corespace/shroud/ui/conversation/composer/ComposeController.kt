@@ -315,11 +315,13 @@ class ComposeController internal constructor(
 
     /**
      * Send (CV:1335-1345): the text, the reply reference and the finished preview of a link still in
-     * the text go out; the draft and the reply clear at once, the peer stops seeing "typing".
+     * the text go out; the draft and the reply clear at once, the peer stops seeing "typing". Returns
+     * what went out, so the screen can fly the draft into its bubble (`SendMorph`); null when nothing
+     * was sent.
      */
-    fun sendDraft() {
+    fun sendDraft(): SentDraft? {
         val text = draft.text.toString()
-        if (text.isBlank()) return
+        if (text.isBlank()) return null
         val reference = outgoingReplyReference
         // Only a preview that finished loading, for a link still in the text, goes along.
         val preview = linkComposer.takeAttachment(text)
@@ -328,6 +330,7 @@ class ComposeController internal constructor(
         services.setTyping(peer, false)
         playHaptic(Haptic.Light)
         services.sendScope.launch { services.sendText(text, peer, reference, preview) }
+        return SentDraft(text, hasReply = reference != null, hasLinkPreview = preview != null)
     }
 
     /** Notes' "Todo" button (CV:1694-1721). */
@@ -1463,4 +1466,12 @@ data class FileComposeDraft(val files: List<PickedFile>)
 data class FileWarningPrompt(val message: ChatMessage, val warning: FileWarning, val action: FileAction, val sender: String) {
     val title: String get() = warning.dialogTitle
     val text: String get() = warning.dialogMessage(sender)
+}
+
+/**
+ * What a text send took with it ([ComposeController.sendDraft]): the draft as typed, and whether a
+ * reply or a link preview rode along. Only a plain text ([isPlain]) gets the send morph.
+ */
+data class SentDraft(val text: String, val hasReply: Boolean, val hasLinkPreview: Boolean) {
+    val isPlain: Boolean get() = !hasReply && !hasLinkPreview
 }

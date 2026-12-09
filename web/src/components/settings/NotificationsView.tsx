@@ -14,6 +14,7 @@ import {
   enableNotifications,
   hasPushSubscription,
   notificationPermission,
+  pushInUseElsewhere,
   pushSettingsToServer,
   pushSupported,
   type Permission,
@@ -66,6 +67,8 @@ export function NotificationsView({
   const [permission, setPermission] = useState<Permission>(() => notificationPermission());
   const [busy, setBusy] = useState(false);
   const [openOnly, setOpenOnly] = useState(false);
+  // Another account on this browser holds its one push subscription (plan §7.4).
+  const [inUse, setInUse] = useState(() => pushInUseElsewhere());
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<string | null>(null);
   const [unmuting, setUnmuting] = useState<string | null>(null);
@@ -79,7 +82,9 @@ export function NotificationsView({
     if (!on || busy) return;
     let cancelled = false;
     void hasPushSubscription().then((subscribed) => {
-      if (!cancelled) setOpenOnly(!subscribed);
+      if (cancelled) return;
+      setOpenOnly(!subscribed);
+      setInUse(pushInUseElsewhere());
     });
     return () => {
       cancelled = true;
@@ -117,6 +122,7 @@ export function NotificationsView({
         const outcome = await enableNotifications(session.token);
         setPermission(notificationPermission());
         setOpenOnly(outcome === "open-only");
+        setInUse(outcome === "in-use");
         if (outcome === "denied") {
           setError("Your browser blocked notifications for Shroud. Allow them in the site settings, then turn this on again.");
         } else if (outcome === "dismissed") {
@@ -127,6 +133,7 @@ export function NotificationsView({
       } else {
         await disableNotifications(session.token);
         setOpenOnly(false);
+        setInUse(false);
       }
     } catch (err) {
       failed(err, "Could not change notifications.");
@@ -218,7 +225,7 @@ export function NotificationsView({
         <button
           type="button"
           className="set-row set-row-button"
-          disabled={!on || testing || openOnly || pushMissing}
+          disabled={!on || testing || openOnly || inUse || pushMissing}
           onClick={() => void sendTest()}
         >
           <span className="set-ico" aria-hidden="true">
@@ -234,7 +241,12 @@ export function NotificationsView({
       ) : (
         <SettingsNote>The push service only ever learns that something arrived, never what.</SettingsNote>
       )}
-      {on && (openOnly || pushMissing) ? (
+      {on && inUse && !pushMissing ? (
+        <SettingsNote>
+          Notifications while Shroud is closed are in use by another account on this browser. You get
+          them while Shroud is open.
+        </SettingsNote>
+      ) : on && (openOnly || pushMissing) ? (
         <SettingsNote>
           This browser cannot receive notifications while Shroud is closed. On iPhone and iPad, add
           Shroud to your Home Screen and turn notifications on there.

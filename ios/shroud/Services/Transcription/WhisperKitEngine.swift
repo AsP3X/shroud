@@ -14,8 +14,16 @@ actor WhisperKitEngine: TranscriptionEngine {
     /// The app-wide instance's id; real notes' ready marker is derived from it.
     nonisolated static let defaultID = "whisperkit"
 
-    init(id: String = WhisperKitEngine.defaultID) {
+    /// The folder the models live in, as `modelStorage()` answers it. Injected so tests never look
+    /// at a real download.
+    private let storage: @Sendable () -> URL?
+
+    init(
+        id: String = WhisperKitEngine.defaultID,
+        storage: @escaping @Sendable () -> URL? = { WhisperKitEngine.modelStorage() }
+    ) {
         self.id = id
+        self.storage = storage
     }
 
     private var preparedModel: TranscriptionModelID?
@@ -26,24 +34,26 @@ actor WhisperKitEngine: TranscriptionEngine {
     private let wholeNoteSeeker = WholeVoiceNoteSeeker()
     private let windowSeeker = SegmentSeeker()
 
+    // Human: Loads only files an earlier build already put on this phone. WhisperKit can fetch a
+    // missing model itself, but from the repositories' `main` with no revision or hash check
+    // (security audit L16), and only the debug Developer screen still runs Whisper, so nothing is
+    // ever fetched here: missing files are `.modelUnavailable`, shown as "not downloaded".
+    // Agent: READS storage() via localModel; CREATES WhisperKit(download: false); no HTTP. The one
+    // path left to the network is WhisperKit's own fallback for a tokenizer that is present but that
+    // it cannot use; localModel refuses a tokenizer that is missing or is not JSON.
     func prepare(
         model: TranscriptionModelID,
         progress: (@Sendable (Double) -> Void)?
     ) async throws {
-        // WhisperKit only knows Whisper weights; refuse before any download or load.
+        // WhisperKit only knows Whisper weights; refuse before any load.
         guard model.family == .whisper else { throw TranscriptionEngineError.modelUnavailable }
         if preparedModel == model, kit != nil { return }
+        guard let base = storage(), let folder = Self.localModel(model, in: base) else {
+            throw TranscriptionEngineError.modelUnavailable
+        }
 
         do {
-            let storage = Self.modelStorage()
-            let folder = try await WhisperKit.download(
-                variant: model.whisperKitName,
-                downloadBase: storage,
-                progressCallback: { p in
-                    progress?(p.fractionCompleted)
-                }
-            )
-            let config = Self.makeConfig(modelFolder: folder.path, downloadBase: storage)
+            let config = Self.makeConfig(modelFolder: folder.path, downloadBase: base)
             let loaded = try await WhisperKit(config)
             // Swap only once the new model is ready, so a switch never strands a running note.
             kit = loaded
@@ -52,6 +62,26 @@ actor WhisperKitEngine: TranscriptionEngine {
         } catch {
             throw TranscriptionEngineError.modelUnavailable
         }
+    }
+
+    /// The folder of `model` under `base` (the layout WhisperKit's own downloads used), or nil unless
+    /// its three Core ML models and a readable tokenizer are all there. WhisperKit fetches a tokenizer
+    /// it cannot find, so its files count as part of the model.
+    nonisolated static func localModel(_ model: TranscriptionModelID, in base: URL) -> URL? {
+        guard model.family == .whisper else { return nil }
+        let models = base.appendingPathComponent("models", isDirectory: true)
+        let folder = models.appendingPathComponent(
+            "argmaxinc/whisperkit-coreml/openai_whisper-\(model.whisperKitName)", isDirectory: true
+        )
+        let hasModels = ["MelSpectrogram", "AudioEncoder", "TextDecoder"].allSatisfy { name in
+            FileManager.default.fileExists(atPath: folder.appendingPathComponent("\(name).mlmodelc").path)
+        }
+        let tokenizer = models.appendingPathComponent("openai/whisper-\(model.whisperKitName)", isDirectory: true)
+        let hasTokenizer = ["tokenizer.json", "tokenizer_config.json"].allSatisfy { name in
+            guard let data = try? Data(contentsOf: tokenizer.appendingPathComponent(name)) else { return false }
+            return (try? JSONSerialization.jsonObject(with: data)) is [String: Any]
+        }
+        return hasModels && hasTokenizer ? folder : nil
     }
 
     /// Drops the WhisperKit instance. The next `TranscriptionSession.transcribe` prepares again,
@@ -190,9 +220,8 @@ actor WhisperKitEngine: TranscriptionEngine {
     /// Where the model (and its tokenizer) live: Application Support, excluded from backup.
     ///
     /// Human: WhisperKit's default is `Documents/huggingface`, which iOS backs up to iCloud —
-    /// several hundred megabytes that can always be downloaded again, and Apple's storage
-    /// guidelines reject that. Earlier builds used the default, so an existing download is moved
-    /// here instead of fetched again.
+    /// several hundred megabytes, and Apple's storage guidelines reject that. Earlier builds used the
+    /// default, so an existing download is moved here.
     nonisolated static func modelStorage() -> URL? {
         let files = FileManager.default
         guard let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
@@ -219,7 +248,7 @@ actor WhisperKitEngine: TranscriptionEngine {
 
     nonisolated private static func makeConfig(modelFolder: String, downloadBase: URL?) -> WhisperKitConfig {
         let config = WhisperKitConfig(
-            // The tokenizer is fetched here too (WhisperKit falls back to Documents otherwise).
+            // Where the tokenizer is read from (WhisperKit looks in Documents otherwise).
             downloadBase: downloadBase,
             modelFolder: modelFolder,
             verbose: false,

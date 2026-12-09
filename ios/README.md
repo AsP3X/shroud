@@ -7,7 +7,7 @@ Native SwiftUI client for the E2E encrypted messenger.
 | Path | Role |
 | --- | --- |
 | `shroud/App/` | `@main` entry |
-| `shroud/Features/` | Screens (MVVM) — 1:1 with `design/iOS-App.pen` |
+| `shroud/Features/` | Screens (MVVM) — 1:1 with `design/iOS-App.quill` |
 | `shroud/ShroudUI/` | Reusable components + `Theme` tokens |
 | `shroud/Services/` | API client, crypto, persistence (no keys in views) |
 | `shroud/Resources/` | Asset catalog (design tokens) |
@@ -68,4 +68,4 @@ the Xcode console for `QWEN-LOAD-TEST`; it prints numbers only.
 
 `Log In Flow` is a single screen: hero, content slot, and actions morph between credentials and phrase steps.
 
-Design reference: `Log In Flow — Credentials Step` and `Log In Flow — Phrase Step` in `design/iOS-App.pen` (two state variants of one morphing screen).
+Design reference: `Log In Flow — Credentials Step` and `Log In Flow — Phrase Step` in `design/iOS-App.quill` (two state variants of one morphing screen).

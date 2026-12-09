@@ -78,6 +78,14 @@ pub fn rate_limits() -> Vec<RateLimit> {
             60,
             Some("Keyed by the username hash"),
         ),
+        row(
+            "New account",
+            "ip",
+            3,
+            3600,
+            Some("On top of the register or log in budget"),
+        ),
+        row("New accounts over a day", "ip", 10, 86_400, None),
         row("Password change, account delete", "account", 5, 3600, None),
         row(
             "Session status from locked clients",

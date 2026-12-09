@@ -44,7 +44,7 @@ export function LogoutDialog({
           <h2 id="logout-title">Log out of Shroud?</h2>
         </header>
         <p id="logout-body">
-          Everything Shroud keeps in this browser is deleted: messages, photos and voice notes,
+          Everything Shroud keeps for this account in this browser is deleted: messages, photos and voice notes,
           your encryption keys and settings. Your other devices keep your chats. To sign in
           again you’ll need your password and encryption phrase.
         </p>

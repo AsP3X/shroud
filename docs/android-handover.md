@@ -490,19 +490,19 @@ The UI (`ui/update/UpdatePrompts.kt`, layer 95 in `RootScreen`) opens links with
 - `$SRC/ui/**`, `$SRC/MainActivity.kt`, `$SRC/di/ShellModule.kt` (it only builds the shell's UI objects)
 - `android/app/src/main/res/{drawable,mipmap*,values*,font}/**`; keep the names `ic_stat_shroud`, `ic_launcher*` and the alias icons, which core and the manifest reference
 - Tests: `android/app/src/test/java/de/corespace/shroud/ui/**`, `android/app/src/androidTest/java/de/corespace/shroud/{ui,e2e/ui}/**`
-- `design/Android-App.pen`, through Pencil MCP only
+- `design/Android-App.quill`, through the Quill MCP tools only
 
 **Always forbidden for Claude:**
 - `$SRC/core/**`, `$SRC/di/**` except `ShellModule.kt`, `AppContainer.kt`, `ShroudApplication.kt`
 - `AndroidManifest.xml`, `res/{raw,xml}/**`, `app/src/main/cpp/**`, build files
 - `android/e2e/**`, `androidTest/.../e2e/*.kt` (engine e2e), `server/**`, `docs/**`
-- iOS and web code, and the other `.pen` files unless a C item names them
+- iOS and web code, and the other design files unless a C item names them
 - Any schema, migration, API handler or domain logic
 - In `ui/`: any `ShroudApi`, OkHttp, `SharedPreferences`, file I/O, `MediaStore`, crypto or `DeviceNameSeal` use (R4)
 
 **Every C item is done only when:**
 - `:app:testDebugUnitTest :app:lintDebug :app:verifyNoMaterial :app:verifyNoGoogleServices :app:assembleDebug` is green;
-- the changed screens match their frames in `design/Android-App.pen` (`docs/agent-rules/design-sync.md`); new or changed UI lands in the `.pen` in the same item, through Pencil, followed by the owner's ⌘S and an audited diff.
+- the changed screens match their frames in `design/Android-App.quill` (`docs/agent-rules/design-sync.md`); new or changed UI lands in the Quill file in the same item and is saved with Quill's save tool.
 
 **C1. Integrate the stopped W3 UI branches**
 - **Outcome:** one UI branch based on `dev` (after phase A is merged) contains the work of `android/w3-{shell,lock-onboard,chats,settings-a,settings-b,contacts-ui,thread-list,thread-bubbles,composer}`, compiling with the gate green. The interim root (`ui/ShroudApp.kt`, `SignedInPlaceholder.kt`, `ui/navigation/AppRouter.kt`) is replaced by the shell.
@@ -665,20 +665,20 @@ The UI (`ui/update/UpdatePrompts.kt`, layer 95 in `RootScreen`) opens links with
 - **Out of scope:** registration.
 
 **C16. Design frames for W3 (W3-DESIGN, plus W2 leftovers)**
-- **Outcome:** every new W3 UI state has a frame in `design/Android-App.pen`, matching the code (same copy, spacing and states). This includes:
+- **Outcome:** every new W3 UI state has a frame in `design/Android-App.quill`, matching the code (same copy, spacing and states). This includes:
   - the push delivery states and the "Connected to receive messages" shade notification;
   - the W2-NOTIF permission and channel frames;
   - the Device Details green phone tile for kind 4.
 
   No FCM or Google wording remains.
-- **Allowed:** `design/Android-App.pen` via Pencil MCP only.
-- **Forbidden:** the other `.pen` files and all code.
+- **Allowed:** `design/Android-App.quill` via the Quill MCP tools only.
+- **Forbidden:** the other design files and all code.
 - **Depends on:** OPEN-4; runs alongside C3–C15 or after them.
-- **Done when:** the owner presses ⌘S, and the diff against HEAD is audited (top-level hash diff) and holds only these changes.
+- **Done when:** the file is saved with Quill and holds only these changes.
 - **Out of scope:** iOS and web designs.
 
 **C17. UI journeys and screenshot parity (W3-INT, UI half)**
-- **Outcome:** the UiAutomator journeys under `androidTest/.../e2e/ui/**` drive the plan §6.4 rows that need screens, both directions against the iOS simulator and the web. A screenshot comparison against the `.pen` frames is recorded, with the differences listed.
+- **Outcome:** the UiAutomator journeys under `androidTest/.../e2e/ui/**` drive the plan §6.4 rows that need screens, both directions against the iOS simulator and the web. A screenshot comparison against the design frames is recorded, with the differences listed.
 - **Allowed:** `androidTest/.../e2e/ui/**`, `ui/**` fixes found by the journeys.
 - **Forbidden:** `android/e2e/**` scripts (Grok's; Claude uses them as they are) and the always-forbidden list.
 - **Depends on:** C3–C16, G8.
@@ -687,10 +687,10 @@ The UI (`ui/update/UpdatePrompts.kt`, layer 95 in `RootScreen`) opens links with
 
 **C18. Accessibility and design reconciliation (W4-A11Y-UI, W4-DESIGN)**
 - **Outcome:** TalkBack pass; font scale 200 %; 360 dp; two-pane; dark mode; API 30 without blur; reduce motion; recomposition counts. Design drift is reconciled, and a Platform Notes card covers channels, UnifiedPush plus background connection copy and protections, with no Google wording.
-- **Allowed:** `ui/**`, `MainActivity.kt`, `design/Android-App.pen`.
+- **Allowed:** `ui/**`, `MainActivity.kt`, `design/Android-App.quill`.
 - **Forbidden:** the always-forbidden list.
 - **Depends on:** C17, G10.
-- **Done when:** the plan §6.6 checklist is signed, the parity diffs are resolved or ticketed, and the owner has pressed ⌘S on an audited diff.
+- **Done when:** the plan §6.6 checklist is signed, the parity diffs are resolved or ticketed, and the design file is saved with Quill.
 - **Out of scope:** release.
 
 ---
@@ -758,7 +758,7 @@ ios/shroud/Services/**, ios/ShroudShared/**, ios/shroudTests/**, web/src/**/*.ts
 ($SRC = android/app/src/main/java/de/corespace/shroud)
 FORBIDDEN: $SRC/ui/**, $SRC/MainActivity.kt, $SRC/di/ShellModule.kt,
 android/app/src/main/res/{drawable,mipmap*,values*,font}/**, android/app/src/test/java/de/corespace/shroud/ui/**,
-android/app/src/androidTest/java/de/corespace/shroud/{ui,e2e/ui}/**, design/** (all .pen files),
+android/app/src/androidTest/java/de/corespace/shroud/{ui,e2e/ui}/**, design/** (all design files),
 ios/shroud/{Features,ShroudUI,App}/**, web/src/components/**, any *.tsx, AGENTS.md, CLAUDE.md, docs/agent-rules/**, .claude/**,
 the plan folder (read-only), gradle/gradle-daemon-jvm.properties, the Gradle wrapper.
 The android/w3-* branches hold Claude's UI work: read them for reference, never commit to them.
@@ -908,7 +908,7 @@ YOUR PATHS
 Allowed: android/app/src/main/java/de/corespace/shroud/ui/**, .../MainActivity.kt,
 .../di/ShellModule.kt, android/app/src/main/res/{drawable,mipmap*,values*,font}/** (keep ic_stat_shroud,
 ic_launcher* and the alias icon names), android/app/src/test/java/de/corespace/shroud/ui/**,
-android/app/src/androidTest/java/de/corespace/shroud/{ui,e2e/ui}/**, design/Android-App.pen (Pencil MCP only).
+android/app/src/androidTest/java/de/corespace/shroud/{ui,e2e/ui}/**, design/Android-App.quill (Quill MCP only).
 Your starting material: branches android/w3-{shell,lock-onboard,chats,settings-a,settings-b,contacts-ui,
 thread-list,thread-bubbles,composer} (WIP, some last commits unverified). Merge them onto a UI branch from
 dev; conflicts in Grok-owned paths are not yours to resolve — stop and report.
@@ -917,7 +917,7 @@ ITEMS (fields in §4): C1 integrate the W3 UI branches; C2 remove domain logic f
 C3 shell; C4 lock/wipe/onboarding; C5 chats; C6 settings A; C7 settings B; C8 contacts; C9 conversation
 screen; C10 bubbles; C11 composer; C12 photo compose + editors (K11); C13 camera/video/viewer/sharing UI
 (K9, K10); C14 call screen, Calls tab, CallActivity (K8 hooks); C15 push Delivery UI (K6); C16 W3 design
-frames in Android-App.pen (+ W2-NOTIF frames, Device Details kind-4 tile); C17 UI journeys + screenshot
+frames in Android-App.quill (+ W2-NOTIF frames, Device Details kind-4 tile); C17 UI journeys + screenshot
 parity; C18 accessibility + design reconciliation.
 
 RULES
@@ -925,9 +925,9 @@ RULES
   run ./gradlew :app:testDebugUnitTest :app:lintDebug :app:verifyNoMaterial :app:verifyNoGoogleServices
   :app:assembleDebug. Device checks on shroud_api37 (port 5560) / shroud_api30 (port 5562) with a
   throwaway stack (android/e2e/stack-up.sh as it is). Never touch the owner's Pixel_10_Pro_XL emulator.
-- Every UI change lands in design/Android-App.pen in the same item, through Pencil MCP only (bring the
-  file to the front first: open -a /Applications/Pen.app design/Android-App.pen). Tell the owner the
-  .pen change is not on disk until they press ⌘S; audit the diff against HEAD before committing it.
+- Every UI change lands in design/Android-App.quill in the same item, through the Quill MCP tools only (bring the
+  file in Quill first). Save it with
+  Quill's save tool; if that fails, say the change is not on disk.
 - Render core-produced sentences verbatim (R2); own all other interface copy, matching iOS.
 - Commits: one plain sentence starting "ADD: ", "TASK: " or "FIX: ", with
   no Co-Authored-By or other AI attribution line (AGENTS.md); commit early and often; do not push or merge into dev

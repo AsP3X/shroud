@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Rounded search field — matches Chats / Contacts header search in `iOS-App.pen`.
+/// Rounded search field — matches Chats / Contacts header search in `iOS-App.quill`.
 struct SearchField: View {
     @Binding var text: String
     var placeholder: String = "Search"

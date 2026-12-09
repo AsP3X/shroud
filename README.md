@@ -8,11 +8,11 @@ End-to-end encrypted messenger: a **Rust + PostgreSQL** server, and native **iOS
 
 | Path | Purpose |
 | --- | --- |
-| `design/iOS-App.pen` | iOS design source (Pencil) |
-| `design/iPad-App.pen` | iPad design source (Pencil) |
-| `design/webclient.pen` | Web client frames (desktop three-pane + mobile) |
-| `design/Android-App.pen` | Android design source (Pencil) |
-| `design/admin.pen` | Operator console frames (Pencil) |
+| `design/iOS-App.quill` | iOS design source (Quill) |
+| `design/iPad-App.quill` | iPad design source (Quill) |
+| `design/webclient.quill` | Web client frames (desktop three-pane + mobile) |
+| `design/Android-App.quill` | Android design source (Quill) |
+| `design/admin.pen` | Operator console frames (open in Quill; saving creates `admin.quill`) |
 | `server/` | Rust workspace — Axum API, migrations, integration tests |
 | `web/` | Vite + React web client (same-origin `/api/v1` via nginx) |
 | `ios/` | Native iOS app — SwiftUI, ShroudUI component library |

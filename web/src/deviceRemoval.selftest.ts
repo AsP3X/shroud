@@ -4,16 +4,18 @@
  * Run from web/: npx esbuild src/deviceRemoval.selftest.ts --bundle --platform=node --format=esm | node --input-type=module
  */
 import { readFileSync } from "node:fs";
+import { accountKey } from "./accountStorage";
 import {
   clearRemovalMarker,
+  hashesToAsk,
   installRemovalMessages,
   onDeviceRemoved,
   pendingRemovalReason,
   REMOVED_MARKER_CACHE,
   removalPending,
   removedWhileClosed,
+  resolveUnnamedRemoval,
   signalDeviceRemoved,
-  TOKEN_HASH_KEY,
   tokenHash,
   watchForRemoval,
 } from "./deviceRemoval";
@@ -27,6 +29,10 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 /* --- the page's world ---------------------------------------------------------------------- */
 
 const memory = new Map<string, string>();
+// Signed in (locked): the hash asked with is this account's own.
+const ME = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
+const TOKEN_HASH_KEY = accountKey(ME, "shroud.token-hash");
+memory.set("shroud.session", JSON.stringify({ token: "", user: { id: ME, username: "ada" }, device: { id: "d1" } }));
 const page = { hidden: false };
 const docListeners = new Map<string, Set<() => void>>();
 const winListeners = new Map<string, Set<() => void>>();
@@ -46,6 +52,10 @@ Object.defineProperty(globalThis, "localStorage", {
     getItem: (key: string) => memory.get(key) ?? null,
     setItem: (key: string, value: string) => void memory.set(key, value),
     removeItem: (key: string) => void memory.delete(key),
+    key: (index: number) => [...memory.keys()][index] ?? null,
+    get length() {
+      return memory.size;
+    },
   },
   configurable: true,
 });
@@ -91,7 +101,7 @@ Object.defineProperty(globalThis, "fetch", {
 // SHA-256("abc"), standard Base64 with padding — the server's `token_hash`.
 check(tokenHash("abc") === "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=", "known SHA-256 vector");
 check(tokenHash("ü") !== tokenHash("u"), "hashes the UTF-8 bytes");
-check(TOKEN_HASH_KEY === "shroud.token-hash", "the key the wipe's prefixes cover");
+check(TOKEN_HASH_KEY === `shroud.a.${ME}.token-hash`, "each account keeps its own hash");
 
 /* --- asking while locked ------------------------------------------------------------------- */
 
@@ -224,6 +234,9 @@ function fakeCaches(names: string[]): { api: CacheStorage; stored: Stored } {
         async put(request: string, response: Response) {
           entries.set(request, await response.text());
         },
+        async match(request: string) {
+          return entries.has(request) ? new Response(entries.get(request)) : undefined;
+        },
       };
     },
     async keys() {
@@ -245,12 +258,23 @@ type WorkerRun = {
   postedTo: number[];
   deletedDbs: string[];
   stored: Stored;
-  shown: { title: string; body?: string; tag?: string }[];
+  shown: { title: string; body?: string; tag?: string; data?: { kind?: string; peer?: string | null } }[];
   closed: number;
   unsubscribed: boolean;
+  /** App badge values set, in order (0 = cleared). */
+  badges: number[];
+  /** The worker's listeners, to fire a click. */
+  listeners: Record<string, (event: unknown) => void>;
 };
 
-async function runWorker(payload: unknown, windows: number, focused = -1): Promise<WorkerRun> {
+/** What the worker's browser holds: the legacy media database, two accounts' own, and something else. */
+const WORKER_KEPT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const DATABASES = ["shroud-media", `shroud-media.${WORKER_KEPT}`, `shroud-media.${"6ba7b810-9dad-11d1-80b4-00c04fd430c8"}`, "shroud-other"];
+const NOTICE = "An account was signed out of this browser.";
+
+/** `signedIn`: the account the page last told the worker is signed in (step 8). */
+async function runWorker(payload: unknown, windows: number, focused = -1, signedIn?: string): Promise<WorkerRun> {
+  const listeners: Record<string, (event: unknown) => void> = {};
   const run: WorkerRun = {
     posted: [],
     postedTo: [],
@@ -259,16 +283,21 @@ async function runWorker(payload: unknown, windows: number, focused = -1): Promi
     shown: [],
     closed: 0,
     unsubscribed: false,
+    badges: [],
+    listeners,
   };
   const { api: cachesApi, stored } = fakeCaches(["transformers-cache", "offline-v1"]);
+  if (signedIn) stored.set("shroud.worker-state", new Map([["/signed-in", signedIn]]));
   run.stored = stored;
-  const listeners: Record<string, (event: unknown) => void> = {};
   const self = {
     addEventListener: (type: string, fn: (event: unknown) => void) => {
       listeners[type] = fn;
     },
     skipWaiting() {},
-    navigator: {},
+    navigator: {
+      setAppBadge: async (n: number) => void run.badges.push(n),
+      clearAppBadge: async () => void run.badges.push(0),
+    },
     clients: {
       claim: async () => undefined,
       matchAll: async () =>
@@ -286,7 +315,7 @@ async function runWorker(payload: unknown, windows: number, focused = -1): Promi
       getNotifications: async (filter?: { tag?: string }) =>
         filter?.tag ? [] : [{ data: { kind: "message" }, close: () => run.closed++ }],
       showNotification: async (title: string, options: NotificationOptions) => {
-        run.shown.push({ title, body: options.body, tag: options.tag });
+        run.shown.push({ title, body: options.body, tag: options.tag, data: options.data });
       },
       pushManager: {
         getSubscription: async () => ({
@@ -299,7 +328,7 @@ async function runWorker(payload: unknown, windows: number, focused = -1): Promi
     },
   };
   const indexedDB = {
-    databases: async () => [{ name: "shroud-media" }, { name: "shroud-other" }],
+    databases: async () => DATABASES.map((name) => ({ name })),
     deleteDatabase(name: string) {
       const request: { onsuccess?: () => void; onerror?: () => void } = {};
       setTimeout(() => {
@@ -321,6 +350,8 @@ async function runWorker(payload: unknown, windows: number, focused = -1): Promi
   return run;
 }
 
+// A step 1 server names the account and device (cases further down). These first ones are an
+// older server's push, which names nobody: handled as before accounts were kept apart.
 const REMOVED_PUSH = { v: 1, kind: "device_removed" };
 
 {
@@ -333,7 +364,7 @@ const REMOVED_PUSH = { v: 1, kind: "device_removed" };
   check(run.stored.has("transformers-cache"), "keeps the Whisper weights");
   check(!run.stored.has("offline-v1"), "deletes every other cache");
   check(
-    run.deletedDbs.sort().join() === "shroud-media,shroud-other",
+    run.deletedDbs.sort().join() === [...DATABASES].sort().join(),
     `deletes every database: ${run.deletedDbs.join()}`,
   );
   check(run.unsubscribed, "drops its push subscription");
@@ -341,7 +372,7 @@ const REMOVED_PUSH = { v: 1, kind: "device_removed" };
   check(
     run.shown.length === 1 &&
       run.shown[0].title === "Shroud" &&
-      run.shown[0].body === "This browser was signed out.",
+      run.shown[0].body === NOTICE,
     `shows one neutral notification: ${JSON.stringify(run.shown)}`,
   );
 
@@ -417,7 +448,7 @@ const REMOVED_PUSH = { v: 1, kind: "device_removed" };
   check(run.deletedDbs.length === 0 && run.stored.has("offline-v1"), "leaves the deleting to the tab");
   check(!run.unsubscribed, "the tab's wipe drops the subscription");
   check(run.stored.has(REMOVED_MARKER_CACHE), "the marker still covers a tab closed before it acts");
-  check(run.shown.length === 1 && run.shown[0].body === "This browser was signed out.", "still shows the notice");
+  check(run.shown.length === 1 && run.shown[0].body === NOTICE, "still shows the notice");
 
   // The page end of that message.
   const container: { listener?: (event: { data: unknown }) => void } = {};
@@ -463,12 +494,12 @@ const REMOVED_PUSH = { v: 1, kind: "device_removed" };
   const markerBody = [...(run.stored.get(REMOVED_MARKER_CACHE)?.values() ?? [])].join("\n");
   check(markerBody.includes("account_deleted"), `the marker carries the reason: ${markerBody}`);
   check(
-    run.deletedDbs.sort().join() === "shroud-media,shroud-other",
+    run.deletedDbs.sort().join() === [...DATABASES].sort().join(),
     `still deletes every database: ${run.deletedDbs.join()}`,
   );
   check(run.stored.has("transformers-cache") && !run.stored.has("offline-v1"), "still keeps only the Whisper weights");
   check(run.unsubscribed, "still drops the push subscription");
-  check(run.shown.length === 1 && run.shown[0].body === "This browser was signed out.", "the notice is unchanged");
+  check(run.shown.length === 1 && run.shown[0].body === NOTICE, "the notice is unchanged");
 }
 {
   const run = await runWorker({ v: 1, kind: "device_removed", reason: "account_deleted" }, 2, 0);
@@ -530,24 +561,373 @@ const REMOVED_PUSH = { v: 1, kind: "device_removed" };
     configurable: true,
   });
   const fromMarker = await removedWhileClosed();
-  check(fromMarker?.reason === "account_deleted", "a closed tab reads account_deleted from the marker");
+  check(fromMarker?.signal?.reason === "account_deleted", "a closed tab reads account_deleted from the marker");
 
   memory.set(TOKEN_HASH_KEY, tokenHash("token-closed"));
   entries.set("/device-removed", String(Date.now()));
   answer = async () => Response.json({ removed: true, reason: "account_deleted" });
   const fromStatus = await removedWhileClosed();
-  check(fromStatus?.reason === "account_deleted", "session-status names the deletion when the marker does not");
+  check(fromStatus?.signal?.reason === "account_deleted", "session-status names the deletion when the marker does not");
 
   entries.set("/device-removed", JSON.stringify({ reason: "account_deleted" }));
   answer = async () => Response.json({ removed: true });
   const plain = await removedWhileClosed();
-  check(plain?.reason === null, "session-status without a reason stays a plain removal");
+  check(plain?.signal?.reason === null, "session-status without a reason stays a plain removal");
 
   answer = async () => {
     throw new TypeError("offline");
   };
   const offline = await removedWhileClosed();
-  check(offline?.reason === "account_deleted", "offline, the marker's reason is trusted");
+  check(offline?.signal?.reason === "account_deleted", "offline, the marker's reason is trusted");
+}
+
+/* --- several accounts in one browser (plan step 5, §7.3, §10.7) ------------------------------ */
+
+{
+  // ME is signed in; KEPT signed out earlier and waits for its phrase; both have their hash.
+  const KEPT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const keptHash = tokenHash("token-kept");
+  const myHash = tokenHash("token-me");
+  memory.set(TOKEN_HASH_KEY, myHash);
+  memory.set(accountKey(KEPT, "shroud.token-hash"), keptHash);
+  memory.set(accountKey(KEPT, `shroud.vault.${KEPT}`), "{}");
+  memory.set(accountKey(KEPT, "shroud.kept"), "2026-12-01T00:00:00.000Z");
+
+  check(hashesToAsk().map((h) => h.userId).join() === `${ME},${KEPT}`, "every account's hash, the signed-in one first");
+  check(hashesToAsk(ME).map((h) => h.userId).join() === KEPT, "the shell's own account is left to the shell");
+
+  // The server says the kept account was removed; the signed-in one was not.
+  answer = async () => Response.json({ removed: (asked.at(-1)?.body as { token_hash?: string }).token_hash === keptHash });
+  asked.length = 0;
+  const heard: [string | null, string | null][] = [];
+  const stop = watchForRemoval((reason, userId) => heard.push([reason, userId]));
+  await flush();
+  await flush();
+  check(asked.length === 2, `asks about both: ${asked.length}`);
+  check(heard.length === 1 && heard[0][1] === KEPT, `only the kept account is reported: ${JSON.stringify(heard)}`);
+  for (const tick of intervals.values()) tick();
+  await flush();
+  await flush();
+  check(heard.length === 1 && asked.length === 3, "it is reported once; the signed-in one is still asked about");
+  stop();
+
+  // Who runs it: the kept account's removal goes to the app, never to the shell's dialog.
+  const log: string[] = [];
+  const offShell = onDeviceRemoved("shell", (_, userId) => log.push(`shell:${userId}`));
+  const offApp = onDeviceRemoved("app", (_, userId) => log.push(`app:${userId}`));
+  signalDeviceRemoved(null, KEPT);
+  signalDeviceRemoved(null, ME);
+  signalDeviceRemoved(null);
+  check(log.join() === `app:${KEPT},shell:${ME},shell:null`, `routed by account: ${log.join()}`);
+  offShell();
+  offApp();
+
+  // Before the app listens, a kept account's removal waits for it, and does not hold the dialog.
+  signalDeviceRemoved("account_deleted", KEPT);
+  check(!removalPending(), "it is not the signed-in account's removal");
+  const later: string[] = [];
+  const offLater = onDeviceRemoved("app", (reason, userId) => later.push(`${reason}:${userId}`));
+  await flush();
+  check(later.join() === `account_deleted:${KEPT}`, `delivered when the app listens: ${later.join()}`);
+  offLater();
+
+  // No more than five questions a round.
+  for (let i = 0; i < 7; i++) {
+    const id = `bbbbbbb${i}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`;
+    memory.set(accountKey(id, "shroud.token-hash"), tokenHash(`t${i}`));
+  }
+  check(hashesToAsk().length === 5, "at most five hashes per round");
+  answer = async () => Response.json({ removed: false });
+}
+
+/* --- the push names its account (plan step 6, §7.2) ---------------------------------------- */
+
+{
+  // No tab open: only the named account's media database goes; its own marker entry says why.
+  const named = { v: 1, kind: "device_removed", user: WORKER_KEPT.toUpperCase(), device: "dev-1" };
+  const run = await runWorker(named, 0);
+  check(run.deletedDbs.join() === `shroud-media.${WORKER_KEPT}`, `only that account's media: ${run.deletedDbs.join()}`);
+  check(run.stored.has("offline-v1") && run.stored.has("transformers-cache"), "no cache is deleted");
+  check(!run.unsubscribed, "the subscription stays: the other accounts here share it");
+  const entries = run.stored.get(REMOVED_MARKER_CACHE)!;
+  check([...entries.keys()].join() === `/device-removed/${WORKER_KEPT}`, `one entry, for that account: ${[...entries.keys()].join()}`);
+  const body = JSON.parse(entries.get(`/device-removed/${WORKER_KEPT}`)!) as { device: string; reason: null; at: number };
+  check(body.device === "dev-1" && body.reason === null && typeof body.at === "number", `the entry: ${JSON.stringify(body)}`);
+  check(run.closed === 1, "notifications on screen still close: the worker cannot tell whose they are");
+  check(run.shown.length === 1 && run.shown[0].body === NOTICE, `the notice: ${JSON.stringify(run.shown)}`);
+}
+{
+  // A tab is open: it is told which account, and the worker deletes nothing.
+  const run = await runWorker({ v: 1, kind: "device_removed", user: WORKER_KEPT, device: "dev-1", reason: "account_deleted" }, 2, 1);
+  check(
+    JSON.stringify(run.posted[0]) ===
+      JSON.stringify({ type: "shroud.device-removed", user: WORKER_KEPT, device: "dev-1", reason: "account_deleted" }),
+    `the message names the account: ${JSON.stringify(run.posted[0])}`,
+  );
+  check(run.deletedDbs.length === 0 && !run.unsubscribed, "the tab does the erasing");
+  const body = run.stored.get(REMOVED_MARKER_CACHE)?.get(`/device-removed/${WORKER_KEPT}`) ?? "";
+  check(body.includes("account_deleted"), `the entry carries the reason: ${body}`);
+}
+{
+  // A user that is not an id is an older server's push.
+  const run = await runWorker({ v: 1, kind: "device_removed", user: "../../etc" }, 0);
+  check(run.deletedDbs.length === DATABASES.length && run.unsubscribed, "handled as a push that names nobody");
+  check([...(run.stored.get(REMOVED_MARKER_CACHE)?.keys() ?? [])].join() === "/device-removed", "with the unnamed marker");
+}
+
+{
+  // Step 8 (D6): a push for an account that is not the one signed in here names nothing.
+  const ME_ID = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
+  const message = (user?: string) => ({
+    v: 1,
+    kind: "message",
+    ...(user ? { user } : {}),
+    tag: "c1",
+    peer_user_id: "p1",
+    sender: "carol",
+    badge: 4,
+  });
+
+  let run = await runWorker(message(ME_ID), 0, -1, ME_ID);
+  check(
+    run.shown.length === 1 && run.shown[0].title === "carol" && run.shown[0].data?.peer === "p1",
+    `the signed-in account's push names its sender: ${JSON.stringify(run.shown)}`,
+  );
+  check(run.badges.join() === "4", `and sets the badge: ${run.badges.join()}`);
+
+  run = await runWorker(message(ME_ID.toUpperCase()), 0, -1, ME_ID);
+  check(run.shown[0]?.title === "carol", "the account id is compared without case");
+
+  run = await runWorker(message(WORKER_KEPT), 0, -1, ME_ID);
+  const neutral = run.shown[0];
+  check(
+    run.shown.length === 1 &&
+      neutral.title === "Shroud" &&
+      neutral.body === "New activity in another account" &&
+      neutral.tag === "other_account" &&
+      neutral.data?.peer === null &&
+      neutral.data?.kind === "other_account",
+    `a kept account's push is one neutral line: ${JSON.stringify(run.shown)}`,
+  );
+  check(!JSON.stringify(run.shown).includes("carol") && !JSON.stringify(run.shown).includes("c1"), "no sender, no chat");
+  check(run.badges.length === 0, "the badge is the signed-in account's: untouched");
+
+  run = await runWorker(message(ME_ID), 0);
+  check(run.shown[0]?.body === "New activity in another account", "nobody signed in: neutral too");
+
+  run = await runWorker({ v: 1, kind: "call", user: WORKER_KEPT, tag: "calls", sender: "carol" }, 0, -1, ME_ID);
+  check(run.shown[0]?.body === "New activity in another account", "a kept account's call rings as the neutral line");
+
+  run = await runWorker(message(), 0, -1, ME_ID);
+  check(run.shown[0]?.title === "carol", "a push that names no account (an older server) shows as before");
+
+  // A click on the neutral line opens Shroud and asks for no chat.
+  run = await runWorker(message(WORKER_KEPT), 1, 0, ME_ID);
+  let work: Promise<unknown> = Promise.resolve();
+  run.listeners.notificationclick({
+    notification: { data: run.shown[0].data, close() {} },
+    waitUntil: (promise: Promise<unknown>) => {
+      work = promise;
+    },
+  });
+  await work;
+  check(!run.posted.some((m) => (m as { type?: string }).type === "shroud.open-chat"), `no chat is opened: ${JSON.stringify(run.posted)}`);
+}
+
+/** A marker cache the page reads entry by entry, as Cache Storage does. */
+const markers = new Map<string, string>();
+Object.defineProperty(globalThis, "caches", {
+  value: {
+    has: async (name: string) => name === REMOVED_MARKER_CACHE && markers.size > 0,
+    delete: async (name: string) => {
+      if (name !== REMOVED_MARKER_CACHE) return false;
+      markers.clear();
+      return true;
+    },
+    open: async () => ({
+      keys: async () => [...markers.keys()].map((path) => ({ url: `https://shroud.test${path}` })),
+      match: async (path: string) => (markers.has(path) ? new Response(markers.get(path)) : undefined),
+      delete: async (path: string) => markers.delete(path),
+    }),
+  },
+  configurable: true,
+});
+
+{
+  // ME is signed in (locked); KEPT waits for its phrase. Each has its own hash.
+  const KEPT = WORKER_KEPT;
+  const GONE = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const myHash = tokenHash("s6-me");
+  const keptHash = tokenHash("s6-kept");
+  const reset = () => {
+    for (const key of [...memory.keys()]) if (key !== "shroud.session") memory.delete(key);
+    memory.set(TOKEN_HASH_KEY, myHash);
+    memory.set(accountKey(KEPT, "shroud.token-hash"), keptHash);
+    memory.set(accountKey(KEPT, `shroud.vault.${KEPT}`), "{}");
+    memory.set(accountKey(KEPT, "shroud.kept"), "2026-12-01T00:00:00.000Z");
+    markers.clear();
+    asked.length = 0;
+  };
+  /** The server's view: which hashes are removed, and whether it answers at all. */
+  let removedHashes = new Set<string>();
+  let deletedAccount = false;
+  let offline = false;
+  answer = async () => {
+    if (offline) throw new TypeError("offline");
+    const hash = (asked.at(-1)?.body as { token_hash?: string }).token_hash ?? "";
+    const removed = removedHashes.has(hash);
+    return Response.json(removed && deletedAccount ? { removed, reason: "account_deleted" } : { removed });
+  };
+  const named = (userId: string, body: object = { device: "d", reason: null, at: 1 }) =>
+    markers.set(`/device-removed/${userId}`, JSON.stringify(body));
+
+  // Removed: a kept account is erased quietly, before the first render.
+  reset();
+  removedHashes = new Set([keptHash]);
+  named(KEPT);
+  let found = await removedWhileClosed();
+  check(found?.signal === null && JSON.stringify(found?.kept) === JSON.stringify([{ userId: KEPT, reason: null }]), `kept, removed: ${JSON.stringify(found)}`);
+  check(asked.length === 1, "asked with that account's hash only");
+  check(markers.has(`/device-removed/${KEPT}`), "the entry stays until its wipe is done");
+
+  // Removed because the account was deleted: the server's reason.
+  reset();
+  deletedAccount = true;
+  named(KEPT);
+  found = await removedWhileClosed();
+  check(found?.kept[0]?.reason === "account_deleted", `the server's reason: ${JSON.stringify(found)}`);
+  deletedAccount = false;
+
+  // Not removed (a newer login, or another device): the entry is stale and goes.
+  reset();
+  removedHashes = new Set();
+  named(KEPT);
+  found = await removedWhileClosed();
+  check(found === null && !markers.has(`/device-removed/${KEPT}`), "a stale entry is dropped, nothing is erased");
+
+  // Offline: the entry is trusted, with its own reason.
+  reset();
+  offline = true;
+  named(KEPT, { device: "d", reason: "account_deleted", at: 1 });
+  found = await removedWhileClosed();
+  check(found?.kept[0]?.userId === KEPT && found.kept[0].reason === "account_deleted", `offline, trusted: ${JSON.stringify(found)}`);
+  offline = false;
+
+  // No hash to ask with (a session from before hashes): the entry is trusted.
+  reset();
+  memory.delete(accountKey(KEPT, "shroud.token-hash"));
+  named(KEPT);
+  found = await removedWhileClosed();
+  check(found?.kept[0]?.userId === KEPT && asked.length === 0, "no hash: trusted without asking");
+
+  // An account with nothing here: the entry goes, nobody is asked, nothing is erased.
+  reset();
+  named(GONE);
+  found = await removedWhileClosed();
+  check(found === null && markers.size === 0 && asked.length === 0, "an account that is not here is dropped");
+
+  // The signed-in account: the dialog's path, named.
+  reset();
+  removedHashes = new Set([myHash]);
+  named(ME);
+  found = await removedWhileClosed();
+  check(found?.signal?.userId === ME && found.kept.length === 0, `the signed-in account goes to the dialog: ${JSON.stringify(found)}`);
+
+  // Both at once.
+  reset();
+  removedHashes = new Set([myHash, keptHash]);
+  named(ME);
+  named(KEPT);
+  found = await removedWhileClosed();
+  check(found?.signal?.userId === ME && found.kept.map((k) => k.userId).join() === KEPT, `both: ${JSON.stringify(found)}`);
+
+  // An older worker's marker names nobody. Two accounts here: the server says which (D7).
+  reset();
+  removedHashes = new Set([keptHash]);
+  markers.set("/device-removed", String(Date.now()));
+  found = await removedWhileClosed();
+  check(found?.signal === null && found.kept.map((k) => k.userId).join() === KEPT, `unnamed: only the removed one: ${JSON.stringify(found)}`);
+  check(asked.length === 2 && !markers.has("/device-removed"), "both were asked, so the marker goes");
+
+  // ... and offline nothing is erased on a guess; the marker waits.
+  reset();
+  offline = true;
+  markers.set("/device-removed", String(Date.now()));
+  found = await removedWhileClosed();
+  check(found === null && markers.has("/device-removed"), "unnamed and offline: nothing erased, the marker stays");
+  offline = false;
+
+  // A named and an unnamed marker together.
+  reset();
+  removedHashes = new Set([keptHash]);
+  markers.set("/device-removed", String(Date.now()));
+  named(KEPT);
+  found = await removedWhileClosed();
+  check(found?.kept.length === 1 && found.kept[0].userId === KEPT && found.signal === null, `named and unnamed: ${JSON.stringify(found)}`);
+
+  // No more than five questions a load, whatever the entries.
+  reset();
+  removedHashes = new Set();
+  for (let i = 0; i < 7; i++) {
+    const id = `ddddddd${i}-dddd-4ddd-8ddd-dddddddddddd`;
+    memory.set(accountKey(id, "shroud.token-hash"), tokenHash(`d${i}`));
+    named(id);
+  }
+  await removedWhileClosed();
+  check(asked.length === 5, `five questions at most: ${asked.length}`);
+  check(markers.size === 2, `the two not asked about wait for the next load: ${markers.size}`);
+
+  // Live: the worker's message names the account, and only the app hears of a kept one.
+  reset();
+  const container: { listener?: (event: { data: unknown }) => void } = {};
+  Object.defineProperty(globalThis, "navigator", {
+    value: {
+      serviceWorker: {
+        addEventListener: (_: string, fn: (event: { data: unknown }) => void) => {
+          container.listener = fn;
+        },
+        startMessages() {},
+      },
+    },
+    configurable: true,
+  });
+  installRemovalMessages();
+  const log: string[] = [];
+  const offShell = onDeviceRemoved("shell", (reason, userId) => log.push(`shell:${userId}:${reason}`));
+  const offApp = onDeviceRemoved("app", (reason, userId) => log.push(`app:${userId}:${reason}`));
+  container.listener?.({ data: { type: "shroud.device-removed", user: KEPT.toUpperCase(), device: "d" } });
+  check(log.join() === `app:${KEPT}:null`, `a named kept account goes to the app: ${log.join()}`);
+  log.length = 0;
+  container.listener?.({ data: { type: "shroud.device-removed", user: GONE } });
+  check(log.length === 0, "an account with nothing here is ignored");
+
+  // Live, unnamed, two accounts: asked, and only the removed one is erased.
+  removedHashes = new Set([keptHash]);
+  markers.set("/device-removed", String(Date.now()));
+  asked.length = 0;
+  container.listener?.({ data: { type: "shroud.device-removed" } });
+  for (let i = 0; i < 4; i++) await flush();
+  check(log.join() === `app:${KEPT}:null`, `unnamed: only the removed account: ${log.join()}`);
+  check(asked.length === 2 && !markers.has("/device-removed"), "both asked; the marker goes");
+  log.length = 0;
+  offline = true;
+  markers.set("/device-removed", String(Date.now()));
+  container.listener?.({ data: { type: "shroud.device-removed" } });
+  for (let i = 0; i < 4; i++) await flush();
+  check(log.length === 0 && markers.has("/device-removed"), "unnamed and offline: nothing erased, the marker stays");
+  offline = false;
+  const direct = await resolveUnnamedRemoval();
+  check(direct.complete && direct.removed.map((r) => r.userId).join() === KEPT, `resolveUnnamedRemoval: ${JSON.stringify(direct)}`);
+  offShell();
+  offApp();
+
+  // Clearing one account's entry keeps the others'.
+  markers.clear();
+  named(KEPT);
+  named(ME);
+  await clearRemovalMarker(KEPT);
+  check([...markers.keys()].join() === `/device-removed/${ME}`, "one account's entry goes, the other stays");
+  answer = async () => Response.json({ removed: false });
 }
 
 console.log("device removal selftest ok");

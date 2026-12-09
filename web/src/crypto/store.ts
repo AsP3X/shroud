@@ -1,6 +1,6 @@
 import { storageSealed } from "../storageSeal";
 import { deserializeIdentity, serializeIdentity, type IdentityMaterial } from "./identity";
-import { isSealedValue, isVaultOpen, vaultGet, vaultSet } from "./vault";
+import { isSealedValue, isVaultOpen, vaultGet, vaultHas, vaultRaw, vaultRemove, vaultSet } from "./vault";
 
 /*
  * The identity keys live sealed in the vault (see vault.ts). Between the phrase step and the
@@ -16,21 +16,13 @@ function key(userId: string): string {
 /** Whether this browser holds the account's identity, sealed or pending — readable or not. */
 export function hasIdentity(userId: string): boolean {
   if (pending && pending.userId.toLowerCase() === userId.toLowerCase()) return true;
-  try {
-    return localStorage.getItem(key(userId)) !== null;
-  } catch {
-    return false;
-  }
+  return vaultHas(key(userId), userId);
 }
 
 /** A pre-vault identity stored in the clear, which the first unlock seals. */
 export function hasPlaintextIdentity(userId: string): boolean {
-  try {
-    const raw = localStorage.getItem(key(userId));
-    return raw !== null && !isSealedValue(raw);
-  } catch {
-    return false;
-  }
+  const raw = vaultRaw(key(userId), userId);
+  return raw !== null && !isSealedValue(raw);
 }
 
 export function loadIdentity(userId: string): IdentityMaterial | null {
@@ -49,7 +41,7 @@ export function loadIdentity(userId: string): IdentityMaterial | null {
 /** Reads a pre-vault plaintext identity (migration only). */
 export function loadPlaintextIdentity(userId: string): IdentityMaterial | null {
   try {
-    const raw = localStorage.getItem(key(userId));
+    const raw = vaultRaw(key(userId), userId);
     if (!raw || isSealedValue(raw)) return null;
     const material = deserializeIdentity(raw);
     return material.userId.toLowerCase() === userId.toLowerCase() ? material : null;
@@ -84,5 +76,5 @@ export function flushPendingIdentity(userId: string): void {
 
 export function clearIdentity(userId: string): void {
   if (pending?.userId.toLowerCase() === userId.toLowerCase()) pending = null;
-  localStorage.removeItem(key(userId));
+  vaultRemove(key(userId), userId);
 }

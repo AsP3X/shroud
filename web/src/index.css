@@ -852,7 +852,7 @@ a { color: var(--accent-text); text-decoration: none; }
 .phrase-status { margin: 0; font-size: var(--fs-xs); color: var(--text-tertiary); }
 
 /* --------------------------------------------------------- unlock screen -- */
-/* `Desktop — Unlock v2` / `Mobile — Unlock v2` in webclient.pen. The hero mirrors the iOS
+/* `Desktop — Unlock v2` / `Mobile — Unlock v2` in webclient.quill. The hero mirrors the iOS
    lock screen; PIN entry stays because the browser unlocks with a PIN, not biometrics. */
 .lock-screen {
   min-height: 100%;
@@ -1379,6 +1379,34 @@ a { color: var(--accent-text); text-decoration: none; }
 .bubble.failed.out { background: var(--danger-bg); color: #fff; }
 .bubble.failed.out .bubble-meta { color: rgba(255, 255, 255, 0.82); }
 .bubble.failed.in { border-color: var(--danger); color: var(--text-secondary); }
+@media (prefers-reduced-motion: reduce) {
+  .bubble { animation: bubble-fade 150ms ease-out; }
+}
+@keyframes bubble-fade { from { opacity: 0; } }
+
+/* ------------------------------------------------------------- send morph --
+   A sent draft flies from the composer field to its bubble (useSendMorph.ts,
+   curves in sendMorph.ts). The real row is laid out hidden and takes over in one
+   frame; its entrance stays off for good afterwards, since turning it back on
+   would replay it. The copy is a bubble of its own, so the last frame is the
+   real row to the pixel; its box, corners and colours come from the animations.
+   ---------------------------------------------------------------------------- */
+.msg-row.morph-landing { visibility: hidden; }
+.msg-row.morph-landing .bubble, .msg-row.morph-landed .bubble { animation: none; }
+.bubble.send-morph-clone {
+  position: absolute; left: 0; top: 0; z-index: 6;
+  max-width: none; margin: 0; overflow: hidden;
+  box-shadow: inset 0 0 0 1px transparent;
+  pointer-events: none; animation: none;
+  will-change: transform, width, height;
+}
+/* The field's text is top-aligned and alone; the meta takes its room as it arrives. */
+.send-morph-clone .bubble-body { width: 100%; align-items: flex-start; gap: 0; }
+.send-morph-clone .bubble-text { flex: 1 1 auto; }
+.send-morph-clone .bubble-meta {
+  align-self: flex-end; justify-content: flex-end;
+  width: 0; opacity: 0; overflow: hidden; white-space: nowrap;
+}
 
 
 /* ------------------------------------------------------------------ replies --
@@ -1562,7 +1590,7 @@ button.reply-quote { cursor: pointer; }
 .reply-quote-bar .reply-quote-text { color: var(--text-secondary); }
 .reply-bar-close { flex: 0 0 auto; width: 34px; height: 34px; align-self: flex-end; }
 
-/* The link strip above the composer: the reply bar's sibling (LinkBar in design/webclient.pen).
+/* The link strip above the composer: the reply bar's sibling (LinkBar in design/webclient.quill).
    A description reads as text; the bare link (loading, or a page without one) as a stand-in. */
 .link-bar .reply-quote-bar .reply-quote-text { color: var(--text-primary); }
 .link-bar .reply-quote-bar .reply-quote-text.muted { color: var(--text-secondary); }
@@ -1573,7 +1601,7 @@ button.reply-quote { cursor: pointer; }
    that colour is the text's own (outgoing bubbles). The preview block is the
    reply quote's sibling — same stripe, radius and tint — with a thumbnail the
    text flows around, or a picture underneath (Components — links in
-   design/webclient.pen). Everything in it was sealed by the sender's phone.
+   design/webclient.quill). Everything in it was sealed by the sender's phone.
    ---------------------------------------------------------------------------- */
 .msg-link {
   color: var(--accent-text);
@@ -2736,7 +2764,7 @@ button.reply-quote { cursor: pointer; }
 
 /* ------------------------------------------------------------ my qr code -- */
 /* Measurements follow the "Desktop — My QR code" and "Mobile — My QR code"
-   frames in design/webclient.pen; motion follows "Motion — My QR code". */
+   frames in design/webclient.quill; motion follows "Motion — My QR code". */
 /* `.modal` is declared later with equal specificity; qualify these so its
    gap and 200 ms entrance don't silently win. */
 .modal.qr-modal { width: min(520px, 100%); gap: 14px; animation-duration: 260ms; }

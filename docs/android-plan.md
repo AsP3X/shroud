@@ -5,7 +5,7 @@ Read this before the first commit in `android/`.
 
 | Doc | Role |
 | --- | --- |
-| `design/Android-App.pen` | Every screen, light and dark, plus the Android-only surfaces (see [Design reference](#design-reference)) |
+| `design/Android-App.quill` | Every screen, light and dark, plus the Android-only surfaces (see [Design reference](#design-reference)) |
 | [architecture.md](./architecture.md) | Wire formats, sealed shapes, security invariants — all apply unchanged |
 | [calls.md](./calls.md) | Call signalling, media, screen sharing, pushes |
 | [privacy-options.md](./privacy-options.md) | Privacy settings; Phase 5 (device protections) has Android equivalents below |
@@ -93,7 +93,7 @@ Log Out that stood in for it is gone.
   (`ios/shroudTests`), not against prose.
 - **Security invariants 1–13 in architecture.md hold.** Where an invariant names Keychain or
   Face ID, the Android mapping is in [Key storage](#1-key-storage-and-unlock).
-- **Design stays in sync.** `android/` ↔ `design/Android-App.pen`, as in `docs/agent-rules/design-sync.md`.
+- **Design stays in sync.** `android/` ↔ `design/Android-App.quill`, as in `docs/agent-rules/design-sync.md`.
 
 ## Decisions
 
@@ -397,7 +397,7 @@ Order is roughly dependency order. iOS sources are the reference implementation.
 
 ## Design reference
 
-Sections in `design/Android-App.pen` that exist only for Android:
+Sections in `design/Android-App.quill` that exist only for Android:
 
 | Section | Holds |
 | --- | --- |

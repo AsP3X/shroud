@@ -20,7 +20,7 @@ For the items in Parts A and C, the owner lets you edit UI files too (`$SRC/ui/*
   - every frozen contract;
   - R1–R5 (UI adapters forward 1:1 to core; no tokens, keys, SharedPreferences, MediaStore, file I/O or crypto in `ui/`);
   - no deprecated APIs (no `@Suppress` to keep one).
-- **Design files:** never touch them (`.pen`, Pencil only). For every visible UI change you make, write its screen, state, copy, dp/sp and colour tokens into your report, so Claude's design pass (C16) can draw it.
+- **Design files:** never touch them (Quill only). For every visible UI change you make, write its screen, state, copy, dp/sp and colour tokens into your report, so Claude's design pass (C16) can draw it.
 - **Ownership:** you own everything non-UI as before.
 
 DEVICE AND MACHINE RULES
@@ -83,7 +83,7 @@ A6. Hand the owner a short TEST SHEET to follow on the phone:
   Include the exact adb, stack and web commands.
 
 KNOWN LIMITS TO TELL THE OWNER (do not try to fix today)
-- **Design:** the `.pen` designs are not updated for the new screens (C16, Claude).
+- **Design:** the designs are not updated for the new screens (C16, Claude).
 - **Recents:** on Android 15+ the live Recents preview still shows the current screen (P5 rules out FLAG_SECURE there; an owner decision is open).
 - **Transcription:** on-device whisper downloads its model on first use. Emulator speed misses the P7 gate; a real phone may be fine.
 - **APK:** 64-bit only (OPEN-5).
@@ -108,7 +108,7 @@ PART C: UI LEFTOVERS THE OWNER REASSIGNS TO YOU (after A; each with tests)
   - The kit `ToggleRow` should speak its subtitle to TalkBack.
 - **C17 (the rest of the device runs):** the same classes as A4 on API 30 (5562), `MediaViewDeviceTest`, and the cross-client matrix UI rows (plan §6.4).
 - **Not yours:**
-  - C16 design (Pencil only, plus the owner's ⌘S). Claude does it after 2026-10-05.
+  - C16 design (Quill only). Claude does it after 2026-10-05.
   - C18 accessibility is optional. Do it only if Parts A–C are done, and list every visible change.
 
 REPORT (to the owner)

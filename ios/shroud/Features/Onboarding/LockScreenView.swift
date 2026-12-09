@@ -1,7 +1,7 @@
 import LocalAuthentication
 import SwiftUI
 
-/// Chats-locked screen — maps to `Locked` in `iOS-App.pen`; the unlock choreography maps to
+/// Chats-locked screen — maps to `Locked` in `iOS-App.quill`; the unlock choreography maps to
 /// `Locked — Unlock Animation` (Tap → Verified → Release → Reveal).
 ///
 /// Human: Shown instead of Welcome when a server session and a local identity exist but the

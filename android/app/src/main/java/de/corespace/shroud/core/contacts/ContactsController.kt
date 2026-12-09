@@ -291,7 +291,6 @@ class ContactsController(
             // Rows are publishable now; presence does not hold the skeleton up.
             listStateFlow.update { it.copy(error = null, hasLoaded = true) }
             hooks?.setLastError(null)
-            hooks?.setOffline(false)
             // Every poll lands here; an unchanged roster has nothing to save.
             if (changed) hooks?.persistRoster()
             // A new contact needs presence at once; otherwise the slow sweep.
@@ -305,7 +304,7 @@ class ContactsController(
             if (contactsState.value.isNotEmpty() || requestsState.value.isNotEmpty()) {
                 // Keep showing the last good roster when the network is gone.
                 listStateFlow.update { it.copy(error = null) }
-                hooks?.setOffline(true)
+                hooks?.onRequestFailed()
             } else {
                 val message = SessionController.userMessage(e)
                 listStateFlow.update { it.copy(error = message) }

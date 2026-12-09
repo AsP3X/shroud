@@ -133,8 +133,8 @@ final class TestTranscription {
     ///   - whisperTestEngine: The second Whisper instance. Called at most once.
     ///   - qwenInstalled: True when the Qwen model's files are on disk.
     ///   - whisperInstalled: True when the Whisper model was downloaded; checked first so a run
-    ///     never starts a download. That guarantee rests on the ready marker alone: the Whisper
-    ///     test engine's `prepare` would download if the marker were stale (files gone, marker kept).
+    ///     never loads a model that is not there. The marker can be stale (files gone, marker kept);
+    ///     `WhisperKitEngine.prepare` downloads nothing and then answers `.modelUnavailable`.
     ///   - decode: Mono PCM of the voice note's container, decoded in memory.
     ///   - clean: The cleaning the normal transcript gets.
     ///   - pinnedLanguage: The global language pin, or nil on Automatic. Read for a Whisper test

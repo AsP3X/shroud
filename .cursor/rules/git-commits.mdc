@@ -29,7 +29,7 @@ alwaysApply: true
 
 - **Stage only** paths the user named, or changes that clearly belong to the requested commit.
 - Before committing, run **`git status`** so staged vs unstaged is intentional.
-- When committing design changes, include `iOS-App.pen` **and** any assets it references (e.g. `emoji/`).
+- When committing design changes, include `iOS-App.quill` **and** any assets it references (e.g. `emoji/`).
 
 ## Safety (never commit)
 

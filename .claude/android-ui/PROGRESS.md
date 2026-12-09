@@ -31,6 +31,6 @@
 | C11 composer | claude/c11-composer | DONE, merged | 79ebb2e | 134 tests; gate 3259 green; ComposerDeviceTest owed to C17 | prompt prompts/c11.md |
 | C13b camera/viewer on gaps 13–15 + MediaViewDeviceTest rerun on api30 | claude/c13b-media-followup | DONE, merged | ce8eb39 | gate 3627 green; MediaViewDeviceTest OK (5 tests) on api30 including the recorded clip | prompt prompts/c13b.md |
 | C14b call screen route list (GAPS #10) | — | todo | | after the weekly reset |
-| C16 design frames | (main checkout, Pencil) | blocked on OPEN-4 answer | | one agent, after code |
+| C16 design frames | (main checkout, Quill) | blocked on OPEN-4 answer | | one agent, after code |
 | C17 UI journeys + screenshot parity | claude/c17-journeys | todo (after merges) | | both emulators |
 | C18 a11y + design reconciliation | claude/c18-a11y | todo (last) | | C4 note: components/Buttons.kt:74 .alpha(0.45f) clips the disabled PrimaryButton's dropShadow; use graphicsLayer with CompositingStrategy.ModulateAlpha. C8 note: ShroudSheet does not reset LocalGlassBackdrop (glass in sheets shows the screen behind); ToastHost still ignores LocalTabBarClearance until C3. C7 note: ToggleRow does not speak subtitles to TalkBack; align the Keystore notice wording between C4's lock screen and C7's Privacy |

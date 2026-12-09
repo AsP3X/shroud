@@ -28,6 +28,12 @@ pub mod budgets {
     pub const AUTH_IP: (u64, Duration) = (10, Duration::from_secs(60));
     pub const AUTH_USERNAME: (u64, Duration) = (5, Duration::from_secs(60));
     pub const USER_LOOKUP_IP: (u64, Duration) = (30, Duration::from_secs(60));
+    /// New accounts per client IP, on top of [`AUTH_IP`]. Registration stays open; this keeps
+    /// one address from minting accounts (and their device, key and media quotas) in bulk, while
+    /// a household or office behind one NAT can still sign up a few people.
+    pub const REGISTER_IP: (u64, Duration) = (3, Duration::from_secs(3600));
+    /// The same over a day, so a script pacing itself to the hourly budget stops at a handful.
+    pub const REGISTER_IP_DAY: (u64, Duration) = (10, Duration::from_secs(86_400));
     pub const KEYS_USER: (u64, Duration) = (60, Duration::from_secs(60));
     pub const KEYS_IP: (u64, Duration) = (120, Duration::from_secs(60));
     pub const CONTACT_REQUEST_USER: (u64, Duration) = (10, Duration::from_secs(3600));

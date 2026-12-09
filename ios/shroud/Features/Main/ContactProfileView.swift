@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Contact header from a chat — maps to `Contact Profile` in `iOS-App.pen`.
+/// Contact header from a chat — maps to `Contact Profile` in `iOS-App.quill`.
 struct ContactProfileView: View {
     let peerUserID: UUID
     let peerUsername: String

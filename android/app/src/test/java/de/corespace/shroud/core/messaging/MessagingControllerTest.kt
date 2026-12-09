@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -862,6 +863,31 @@ class MessagingControllerTest {
         controller.stop(wipeDisk = false)
     }
 
+    @Test
+    fun theOfflineBannerStaysPutWhileTheServerIsDownAndLeavesOnceItAnswers() = engineTest {
+        backend.conversationList = listOf(Dtos.conversation(peer, conversation))
+        val controller = controller()
+        controller.start()
+        runCurrent()
+        // Wi-Fi is up, the server is not: every poll notes the network, then its request fails.
+        socket.connected.value = false
+        backend.conversationsError = FakeBackend.offline()
+        advanceTimeBy(3_001)
+        runCurrent()
+        val seen = mutableListOf<Boolean>()
+        val watch = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { controller.isOffline.collect { seen += it } }
+        advanceTimeBy(10 * 3_000)
+        runCurrent()
+        assertEquals(listOf(true), seen)
+
+        backend.conversationsError = null
+        advanceTimeBy(3_000)
+        runCurrent()
+        assertEquals(listOf(true, false), seen)
+        watch.cancel()
+        controller.stop(wipeDisk = false)
+    }
+
     // --- Glue for W2-MSG-SEND's SendHost (CR-1) ----------------------------------------------------
 
     @Test
@@ -873,7 +899,7 @@ class MessagingControllerTest {
         assertNull(controller.username(UUID.randomUUID()))
         controller.editConversations { list -> list.map { it.copy(unseenReactions = 4) } }
         assertEquals(4, controller.conversations.value.single().unseenReactions)
-        controller.setOffline(true)
+        controller.networkLost()
         assertTrue(controller.isOffline.value)
     }
 

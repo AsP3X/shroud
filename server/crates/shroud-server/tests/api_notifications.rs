@@ -143,6 +143,16 @@ async fn login_again(app: &axum::Router, who: &Account) -> Account {
     account(&body, &who.username)
 }
 
+/// The Web Push that tells `removed` to wipe: which account and which of its devices went.
+fn removal_wake(removed: &Account) -> Value {
+    json!({
+        "v": 1,
+        "kind": "device_removed",
+        "user": removed.user_id,
+        "device": removed.device_id,
+    })
+}
+
 async fn become_contacts(app: &axum::Router, a: &Account, b: &Account) {
     let (status, _) = call(
         app,
@@ -648,6 +658,8 @@ async fn a_message_pushes_to_the_recipients_closed_devices() {
     let (channel, payload) = &browser[0];
     assert_eq!(*channel, PushChannel::Web);
     assert_eq!(payload["kind"], "message");
+    // The receiving account, so a browser that keeps several can tell whose it is.
+    assert_eq!(payload["user"], b.user_id);
     // The server does not know the sender's name, so the push does not carry one.
     assert!(payload.get("sender").is_none());
     assert_eq!(payload["badge"], 1);
@@ -1567,10 +1579,7 @@ async fn a_removed_device_is_woken_and_told_to_wipe() {
     );
     assert_eq!(
         pushes_to(&state, browser.device_id),
-        vec![(
-            PushChannel::Web,
-            json!({ "v": 1, "kind": "device_removed" })
-        )]
+        vec![(PushChannel::Web, removal_wake(&browser))]
     );
     assert!(pushes_to(&state, phone.device_id).is_empty());
 
@@ -1785,6 +1794,52 @@ async fn a_device_without_an_alert_registration_gets_no_wake() {
     }
 }
 
+/// Human: The device a login signs out to make room learns which account lost it, like one removed
+/// from the Devices list, and no other device of the account is woken.
+#[tokio::test]
+async fn a_login_replacing_a_browser_names_it_in_the_wake() {
+    let Some((app, state)) = test_state().await else {
+        eprintln!("skipping a_login_replacing_a_browser_names_it_in_the_wake: no DATABASE_URL");
+        return;
+    };
+    let phone = register(&app).await;
+    let mut browsers = Vec::new();
+    for _ in 1..shroud_server::auth::MAX_DEVICES_PER_USER {
+        let browser = login_again(&app, &phone).await;
+        let endpoint = format!(
+            "https://updates.push.services.mozilla.com/wpush/v2/{}",
+            Uuid::new_v4()
+        );
+        assert_eq!(
+            register_web(&app, &browser, &endpoint).await,
+            StatusCode::NO_CONTENT
+        );
+        browsers.push(browser);
+    }
+    let replaced = browsers.remove(1);
+
+    let body = auth(
+        &app,
+        "/api/v1/auth/login",
+        json!({
+            "username_hash": shroud_server::auth::username_hash_b64(&phone.username),
+            "password": "correct-horse-battery",
+            "replace_device_id": replaced.device_id,
+        }),
+    )
+    .await;
+    let newcomer = account(&body, &phone.username);
+
+    assert_eq!(
+        pushes_to(&state, replaced.device_id),
+        vec![(PushChannel::Web, removal_wake(&replaced))]
+    );
+    assert_ne!(newcomer.device_id, replaced.device_id);
+    for kept in browsers.iter().chain([&phone, &newcomer]) {
+        assert!(pushes_to(&state, kept.device_id).is_empty());
+    }
+}
+
 #[tokio::test]
 async fn deleting_the_account_wakes_its_other_devices() {
     let Some((app, state)) = test_state().await else {
@@ -1827,12 +1882,11 @@ async fn deleting_the_account_wakes_its_other_devices() {
     )
     .await;
     assert!(status.is_success(), "{status} {body}");
+    let mut deleted = removal_wake(&browser);
+    deleted["reason"] = json!("account_deleted");
     assert_eq!(
         pushes_to(&state, browser.device_id),
-        vec![(
-            PushChannel::Web,
-            json!({ "v": 1, "kind": "device_removed", "reason": "account_deleted" })
-        )]
+        vec![(PushChannel::Web, deleted)]
     );
     for device in [&other, &browser] {
         let (_, body) = session_status(&app, &token_hash(&device.token)).await;
@@ -2229,6 +2283,7 @@ async fn reading_elsewhere_closes_the_chat_on_android() {
         json!({
             "v": 1,
             "kind": "read",
+            "user": b.user_id,
             "tag": conversation,
             "conversation_id": conversation,
             "badge": 0,
@@ -2342,7 +2397,7 @@ async fn a_removed_android_app_is_woken_and_told_to_wipe() {
     let wake = sent_to(&state, android.device_id);
     assert_eq!(wake.len(), 1, "{wake:?}");
     assert_eq!(wake[0].channel, PushChannel::UnifiedPush);
-    assert_eq!(wake[0].payload, json!({ "v": 1, "kind": "device_removed" }));
+    assert_eq!(wake[0].payload, removal_wake(&android));
     assert_eq!(options_of(&wake[0]), (DAY, Urgency::High, None));
     let left: i64 =
         sqlx::query_scalar("SELECT count(*) FROM web_push_subscriptions WHERE device_id = $1")
@@ -2363,4 +2418,139 @@ async fn a_removed_android_app_is_woken_and_told_to_wipe() {
             .await
             .unwrap();
     assert_eq!(left, 0);
+}
+
+/// `PUT /push/web/wake-subscription`: the browser's endpoint as a wake-up for this device only.
+async fn register_wake(app: &axum::Router, who: &Account, endpoint: &str) -> StatusCode {
+    let (p256dh, auth) = browser_keys();
+    call(
+        app,
+        "PUT",
+        "/api/v1/push/web/wake-subscription",
+        &who.token,
+        Some(json!({ "endpoint": endpoint, "keys": { "p256dh": p256dh, "auth": auth } })),
+    )
+    .await
+    .0
+}
+
+async fn wake_rows(state: &AppState, device: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM web_push_wake_subscriptions WHERE device_id = $1")
+        .bind(device)
+        .fetch_one(&state.pool)
+        .await
+        .expect("count wake rows")
+}
+
+/// One browser keeps Alice's chats for her phrase while Bob is signed in (plan step 9, D1).
+/// The endpoint is Alice's for notifications, so Bob registers it for wake-ups only: his
+/// removal reaches the browser at once, and nothing else of his ever does.
+#[tokio::test]
+async fn a_second_account_on_one_browser_is_woken_when_it_is_removed() {
+    let Some((app, state)) = test_state().await else {
+        eprintln!(
+            "skipping a_second_account_on_one_browser_is_woken_when_it_is_removed: no DATABASE_URL"
+        );
+        return;
+    };
+    let alice_phone = register(&app).await;
+    let alice_browser = login_again(&app, &alice_phone).await;
+    let bob_phone = register(&app).await;
+    let bob_browser = login_again(&app, &bob_phone).await;
+    let endpoint = format!("https://fcm.googleapis.com/fcm/send/{}", Uuid::new_v4());
+
+    assert_eq!(
+        register_web(&app, &alice_browser, &endpoint).await,
+        StatusCode::NO_CONTENT
+    );
+    // The notification subscription stays one account's per endpoint.
+    assert_eq!(
+        register_web(&app, &bob_browser, &endpoint).await,
+        StatusCode::CONFLICT
+    );
+    // A wake-up is not: both accounts may hold one for the same endpoint.
+    assert_eq!(
+        register_wake(&app, &bob_browser, &endpoint).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        register_wake(&app, &alice_browser, &endpoint).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        register_wake(&app, &bob_browser, "http://example.com/not-a-push-service").await,
+        StatusCode::BAD_REQUEST
+    );
+
+    // A wake-up carries removals only: a message to Bob does not reach the browser.
+    let carol = register(&app).await;
+    become_contacts(&app, &carol, &bob_phone).await;
+    send(&app, &carol, &bob_phone.user_id, "text").await;
+    assert!(pushes_to(&state, bob_browser.device_id).is_empty());
+
+    for (owner, removed) in [(&bob_phone, &bob_browser), (&alice_phone, &alice_browser)] {
+        let (status, _) = call(
+            &app,
+            "DELETE",
+            &format!("/api/v1/devices/{}", removed.device_id),
+            &owner.token,
+            Some(json!({ "password": "correct-horse-battery" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        // One push each, naming its account: Bob's through the wake-up, Alice's through her
+        // subscription (her wake-up does not add a second).
+        assert_eq!(
+            pushes_to(&state, removed.device_id),
+            vec![(PushChannel::Web, removal_wake(removed))]
+        );
+        assert_eq!(wake_rows(&state, removed.device_id).await, 0);
+    }
+
+    // A device's own subscription wins over a wake-up: an Android app (UnifiedPush) that also
+    // holds a browser's wake-up is woken once, through its distributor.
+    let erin_phone = register(&app).await;
+    let erin_android = login_again(&app, &erin_phone).await;
+    let (p256dh, auth) = browser_keys();
+    let (status, body) = call(
+        &app,
+        "PUT",
+        "/api/v1/push/web/subscription",
+        &erin_android.token,
+        Some(json!({
+            "endpoint": format!("https://ntfy.sh/up{}?up=1", Uuid::new_v4().simple()),
+            "keys": { "p256dh": p256dh, "auth": auth },
+            "client": "android",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(
+        register_wake(&app, &erin_android, &endpoint).await,
+        StatusCode::NO_CONTENT
+    );
+    let (status, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/v1/devices/{}", erin_android.device_id),
+        &erin_phone.token,
+        Some(json!({ "password": "correct-horse-battery" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        pushes_to(&state, erin_android.device_id),
+        vec![(PushChannel::UnifiedPush, removal_wake(&erin_android))]
+    );
+
+    // Logout forgets the wake-up with the device's other push registrations.
+    let dave = register(&app).await;
+    assert_eq!(
+        register_wake(&app, &dave, &endpoint).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(wake_rows(&state, dave.device_id).await, 1);
+    let (status, _) = call(&app, "POST", "/api/v1/auth/logout", &dave.token, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(wake_rows(&state, dave.device_id).await, 0);
 }

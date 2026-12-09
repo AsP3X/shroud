@@ -95,6 +95,7 @@ import {
 } from "../media/fileTransfer";
 import { saveMediaBlob } from "../crypto/mediaCache";
 import { loadPreview, redactPreviewsFor, replacePreview } from "../crypto/plaintextCache";
+import { claimLegacyPool } from "../storageMigration";
 import { adoptImage, ensureImage, forgetImages, rekeyImage, releaseImage } from "../media/images";
 import type { PreparedImage } from "../media/prepareImage";
 import { encodeVideo, resetVideoWorker, VideoCanceledError, type VideoSendDraft } from "../media/prepareVideo";
@@ -663,6 +664,12 @@ export function AppShell({ session }: { session: Session }) {
     setError(errors.length === 3 ? errors[0] : null);
     setLoading(false);
     const convs = nextConv ?? conversationsRef.current;
+    // A browser that held two vaults left message bodies only their sender can assign: the chats
+    // and contacts listed now name senders the unlock did not know (plan §5.4).
+    void claimLegacyPool(session.user.id, [
+      ...convs.map((c) => c.peer.id),
+      ...(roster.status === "fulfilled" ? roster.value.contacts.map((c) => c.user_id) : []),
+    ]);
     const deletedIds = new Set(convs.filter((c) => c.peer.deleted).map((c) => c.peer.id.toLowerCase()));
     if (deletedIds.size) {
       setPresenceByUser((prev) => {

@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.ui.components.Toast
+import de.corespace.shroud.ui.conversation.SendMorphState
 import de.corespace.shroud.ui.conversation.attach.ChatAttachSheet
 import de.corespace.shroud.ui.conversation.pickers.rememberFilePicker
 import de.corespace.shroud.ui.conversation.pickers.rememberMediaPicker
@@ -95,7 +96,15 @@ interface ComposeHost {
  * **Seam (W2-INT, plan §1.7.13), owner W3-COMPOSER.** [modifier] is an optional addition.
  */
 @Composable
-fun ConversationComposeHost(controller: ComposeController, onComposerHeightChanged: (Dp) -> Unit, modifier: Modifier = Modifier) {
+fun ConversationComposeHost(
+    controller: ComposeController,
+    onComposerHeightChanged: (Dp) -> Unit,
+    modifier: Modifier = Modifier,
+    /** The thread's send morph: the field reports its frame to it and shrinks on its spring (`SendMorph`). */
+    morph: SendMorphState? = null,
+    /** Told what a text send took with it, right as it goes out, so the draft can fly into its bubble. */
+    onSent: ((SentDraft) -> Unit)? = null,
+) {
     val context = LocalContext.current
     val view = LocalView.current
     val density = LocalDensity.current
@@ -177,7 +186,7 @@ fun ConversationComposeHost(controller: ComposeController, onComposerHeightChang
                 focusManager.clearFocus()
                 controller.openAttachSheet()
             },
-            onSend = controller::sendDraft,
+            onSend = { controller.sendDraft()?.let { sent -> onSent?.invoke(sent) } },
             reply = controller.replyContent,
             onTapReply = controller::jumpToReplyTarget,
             onCancelReply = controller::clearReply,
@@ -189,6 +198,7 @@ fun ConversationComposeHost(controller: ComposeController, onComposerHeightChang
             onToggleLinkAboveText = controller.linkComposer::toggleShowsAboveText,
             onToggleLinkImageSize = controller.linkComposer::toggleImageSize,
             onRemoveLinkPreview = controller::removeLinkPreview,
+            morph = morph,
         )
     }
 

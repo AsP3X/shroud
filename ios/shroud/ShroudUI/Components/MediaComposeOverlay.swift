@@ -73,7 +73,7 @@ enum MediaComposeQuality: String, CaseIterable, Sendable {
     }
 }
 
-/// Telegram-style media send screen — maps to `Conversation — Media Compose` in `iOS-App.pen`.
+/// Telegram-style media send screen — maps to `Conversation — Media Compose` in `iOS-App.quill`.
 ///
 /// Idle: tools + blue arrow-up send.  
 /// Caption focused: morphs chrome around a **stable** `TextField` (options + emoji + white check).

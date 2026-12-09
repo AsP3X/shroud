@@ -3,12 +3,13 @@
 A read-only review of the whole repository at `d4134a4` (dev): server, admin console, deployment,
 web, iOS and Android. Each finding below was traced through the code from a real entry point to
 its effect. Where a finding could not be run end to end here (a browser, a locked iPhone), it says
-so. Every finding is fixed since, except L16 and the rest of H3, which is accepted (see H3); each
+so. Every finding is fixed since, except the rest of H3, which is accepted (see H3); each
 says how under **Fixed** (the Low items under [Low: fixed](#low-fixed)). The iOS and Android changes
 were written without Xcode or an Android SDK and have been built and tested since: the iOS app
 builds with no project warnings and its unit tests pass (`19c6a0cd`, `5c988ac6`, 983 tests), and
-the full Android check passes (`728e0d5d`, 4079 tests, 0 failures). The device checks M8, L15 and
-L17 ask for are still owed, and the deploy scripts' H5 changes were not run against Docker in this
+the full Android check passes (`728e0d5d`, 4079 tests, 0 failures). M8 was checked on a locked
+iPhone on 2026-12-02; L17 was checked on one over IPv4 and IPv6 that day, not over NAT64, and
+L15 on one the day after, for pasting on the phone but not for staying off other devices. The deploy scripts' H5 changes were not run against Docker in this
 review. The [November audit](security-audit-2026-11.md) re-checked these fixes.
 
 Severity is what an attacker gains, weighted by what they need first. "Server" in a client finding
@@ -30,10 +31,10 @@ means a malicious or compromised Shroud server, which the E2EE design is meant t
 | M5 | Medium | Server | WebSocket frames have no size or rate limit; focus toggles amplify into presence fan-out | Fixed |
 | M6 | Medium | Server | A link-relay pipe outlives its lifetime and idle limits | Fixed |
 | M7 | Medium | Web, iOS, Android | History accepts messages from people outside the chat (server) | Fixed |
-| M8 | Medium | iOS | A locked phone trusts any identity key the server sends (server) | Fixed (device check owed) |
+| M8 | Medium | iOS | A locked phone trusts any identity key the server sends (server) | Fixed |
 | M9 | Medium | Web, iOS, Android | The contact username book is stored unsealed (iOS: also in backups) | Fixed |
 | M10 | Medium | Deploy | The operator console shares an origin and cookie path with the messenger | Fixed (opt-in `ADMIN_HOST`) |
-| L1–L19 | Low | various | See [Low](#low) | Fixed, except L16 (L15, L17: device check owed) |
+| L1–L19 | Low | various | See [Low](#low) | Fixed (L15: not checked against a second device; L17: not checked over NAT64) |
 | — | Deps | Rust, npm | `h2`, `rustls`, `rustls-webpki`, `webpki-roots` advisories; Vite/sharp in the web toolchain | Fixed |
 
 ## High
@@ -434,8 +435,13 @@ nothing on an unreadable pin and checks again on the next use. Writes update the
 (`SecItemUpdate`, `SecItemAdd` only on `errSecItemNotFound`). `refreshCallSecrets` returns while
 `isProtectedDataAvailable` is false, and `callSecret(for:)` reports an unreadable pin as
 `CallSecretError.chatsLocked`; reactions treat it as transient, so catch-up comes back for them.
-`PeerIdentityStoreTests` covers the status mapping, the update and the migration. Not compiled,
-run or tried on a locked device in this review (no Xcode here).
+`PeerIdentityStoreTests` covers the status mapping, the update and the migration, and passes in
+the simulator (2026-12-02), which never refuses a Keychain read. `LockedPhoneKeychainTests` covers a
+locked iPhone and passed on an iPhone 17 Pro Max on 2026-12-02: while locked the pin reads as
+`.unavailable` and saving another key changes nothing; after the unlock the original key is there.
+It checks the pin store, not a whole message or call from a malicious server. It runs in a second
+app (`SHROUD_ID_SUFFIX`, `ios/README.md`) with `TEST_RUNNER_SHROUD_LOCKED_CHECK=1` and is skipped
+otherwise.
 
 ### M9. The contact username book is stored unsealed
 
@@ -635,23 +641,23 @@ run (no Xcode or Android SDK where they were written).
   `setItems(_:options:)` and `[.localOnly: true, .expirationDate: now + 60 s]`, so Universal
   Clipboard no longer hands it to the user's other devices; other apps on the iPhone still paste
   it, and it still clears after 60 s. The fallback write uses the same options instead of
-  `pasteboard.string = …`, which synced and never expired. Not compiled or run (no Xcode here).
-  Check on a device that a copied phrase still pastes into Notes: the comment this replaces said
-  `.localOnly` broke that, against Apple's documentation ("not available to other devices").
-- **L16 (iOS), open:** iOS runs a different model from Android, so Android's pin cannot
-  be reused. WhisperKit fetches the Core ML folder `openai_whisper-<variant>` from
-  `argmaxinc/whisperkit-coreml` and the tokenizer from `openai/whisper-<variant>`, both from
-  `main`; Android's revision `5359861c…` and SHA-256s are for the ggml files of
-  `ggerganov/whisper.cpp`. Nothing in this repository records a revision or file hash of either
-  iOS repository, and huggingface.co could not be reached where this was checked, so none was
-  pinned (none is invented). WhisperKit 0.18.0's `WhisperKit.download(variant:downloadBase:…)`
-  takes no revision; swift-transformers 1.1.9's `HubApi.snapshot(from:revision:matching:)` does,
-  but it checks a file's SHA-256 only when it reuses a cached copy, never right after a download,
-  and the app does not link `Hub` itself. To close it: pick commits of the three repositories,
-  record each file's size and SHA-256 (`X-Linked-Etag` for LFS files, a full download for the
-  rest), fetch the files the way Android's `WhisperModelStore` does (pinned `resolve/<commit>/`
-  URLs, size and hash checked before the file is moved into place, a failed check deletes it),
-  and hand the folders to `WhisperKitConfig(modelFolder:tokenizerFolder:…, download: false)`.
+  `pasteboard.string = …`, which synced and never expired. Checked in the simulator
+  (2026-12-02, iOS 27.0): a copied phrase is read from outside the app (`simctl pbpaste`) and is
+  gone when read again 75 s later. On an iPhone 17 Pro Max (2026-12-03) a made-up
+  phrase copied by `PhraseCopyDeviceTests` (skipped without `TEST_RUNNER_SHROUD_COPY_CHECK`) pastes
+  into Notes; the comment this replaces said `.localOnly` broke that. Not checked: that it does not
+  reach another device. Ordinary text copied on the iPhone did not arrive on the test Mac either
+  (2026-12-02), so its absence there would prove nothing; this rests on Apple's documentation of
+  `.localOnly` ("not available to other devices").
+- **L16 (iOS):** voice notes now use Qwen3-ASR, and `PinnedModelDownloader` checks the size and
+  SHA-256 of every file it downloads. WhisperKit stays only as a test model on the Developer
+  screen of debug builds, where a run could still fetch its Core ML folder and tokenizer from
+  `main` unchecked. `WhisperKitEngine.prepare` no longer downloads: `localModel(_:in:)` answers a
+  folder only when the three Core ML models and a readable tokenizer are on the phone already, and
+  anything missing is `.modelUnavailable` ("This test model is not downloaded."). Tests
+  `aWhisperModelIsUsedOnlyWhenAllItsFilesAreHere` and `aMissingWhisperModelIsRefusedWithoutADownload`.
+  Left, in debug builds only: files an earlier build fetched are loaded unchecked, and WhisperKit
+  still goes to the network for a tokenizer that is valid JSON but that it cannot use.
 - **L17 (iOS):** link previews no longer use URLSession. `LinkPreviewFetcher.publicAddresses`
   resolves the host once with `getaddrinfo` and returns its addresses only when every one is
   public; `LinkPreviewHTTPClient` opens an `NWConnection` to one of those addresses
@@ -667,11 +673,18 @@ run (no Xcode or Android SDK where they were written).
   The old limits stay: 8 s idle, 15 s per fetch, 512 KB of page head, 5 MB per image (the image
   goes through the same client). The parsing is pure (`LinkPreviewHTTP`) and covered by
   `LinkPreviewHTTPTests`; `LinkPageMetadataParserTests` checks the proxy setting and the address
-  conversion. Not compiled or run (no Xcode here); needs a build and a device check that
-  previews still load, over IPv4, IPv6 and NAT64, and for a link on an internationalized domain
-  (`https://bücher.de`): the request takes the host from `URLComponents.encodedHost` and refuses
-  anything but ASCII, so if Foundation hands it over percent-encoded rather than as `xn--…`, such
-  links get no preview (a safe failure; the fix would be a punycode conversion). A server that
+  conversion. Checked in the simulator over IPv4
+  (2026-12-02, iOS 27.0): previews load for github.com, en.wikipedia.org and
+  youtube.com (with pictures) and for `http://example.com`; `https://köln.de`, `https://www.münchen.de`
+  and `https://räksmörgås.se` load too, as `URLComponents.encodedHost` hands the host over as
+  `xn--…`. A checked address under another site's name is refused by the certificate check, as is
+  `https://müller.de`, whose certificate names another host (curl refuses it as well). `LinkPreviewNetworkTests`
+  (skipped without `TEST_RUNNER_SHROUD_LINK_CHECK=1`) ran on an iPhone 17 Pro Max the same day:
+  GitHub, Wikipedia and köln.de load over Wi-Fi and over mobile data. On mobile data a Wikipedia IPv6
+  address connects and is refused as `example.com`, and a host that only has IPv6 loads. All of that
+  passed in two runs in a row; the first run on mobile data lost contact with the phone while loading
+  köln.de (cause unknown, no crash report). Not checked: NAT64, which neither network had; the
+  address rules for it have unit tests. A server that
   sends a compressed body despite `Accept-Encoding: identity` now gets no preview either.
 - **L18 (Compose, CI):** the API container runs read-only with a tmpfs `/tmp`,
   `no-new-privileges`, and only CHOWN, FOWNER, SETUID and SETGID (for its entrypoint); Compose

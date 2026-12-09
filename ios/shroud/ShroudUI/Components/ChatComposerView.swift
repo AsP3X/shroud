@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Bottom composer — maps to `Composer` in `Conversation` (`iOS-App.pen`).
+/// Bottom composer — maps to `Composer` in `Conversation` (`iOS-App.quill`).
 ///
 /// Three states:
 /// - **Idle**: attach + field + mic (or send, once there is a draft).
@@ -47,6 +47,9 @@ struct ChatComposerView: View {
     var onToggleLinkImageSize: () -> Void = {}
     /// ✕ / "Remove Preview": drop the preview, keep the draft.
     var onRemoveLinkPreview: () -> Void = {}
+    /// Where the field capsule sits on screen (global coordinates), reported as it moves with
+    /// the keyboard and grows with the draft. The host's send morph lifts off from this frame.
+    var onFieldFrameChange: (CGRect) -> Void = { _ in }
 
     /// Composer control diameter — lighter than the 44 pt bar controls above the thread.
     static let controlSize: CGFloat = 40
@@ -242,6 +245,8 @@ struct ChatComposerView: View {
             in: .rect(cornerRadius: Self.fieldRadius)
         )
         .glassEffectID("field", in: glassNamespace)
+        // The capsule's frame, for the sent draft's flight to start exactly where it was typed.
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onFieldFrameChange($0) }
         // Field grows as the draft wraps; spring the whole row so nothing jumps.
         .animation(Motion.snappy, value: focused)
         .animation(Motion.snappy, value: draft)

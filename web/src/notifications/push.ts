@@ -1,3 +1,5 @@
+import { othersHere } from "../accountPresence";
+import { sessionUserId } from "../accountStorage";
 import { ApiError, api } from "../api/client";
 import { loadNotificationPrefs, serverSettings, updateNotificationPrefs } from "./prefs";
 
@@ -9,6 +11,10 @@ import { loadNotificationPrefs, serverSettings, updateNotificationPrefs } from "
  * pushes only to devices without one. So a push reaches this browser when the tab is closed,
  * or locked (which closes the socket) — the case that matters, since a hidden tab locks after
  * a few seconds.
+ *
+ * One browser has one subscription, shared by every account kept here
+ * (docs/web-account-storage-plan.md §7.4): while another account is here, nothing done for this
+ * one cancels it in the browser. Only the wipe of the last account does (`forgetPushRegistration`).
  */
 
 export type Permission = "unsupported" | "default" | "granted" | "denied";
@@ -73,9 +79,26 @@ function sameKey(current: ArrayBuffer | null, wanted: Uint8Array): boolean {
   return bytes.length === wanted.length && bytes.every((b, i) => b === wanted[i]);
 }
 
+/** Another account here shares this browser's subscription. */
+function shared(): boolean {
+  return othersHere(sessionUserId()).length > 0;
+}
+
+/**
+ * The server refused this account the subscription because another account's signed-in device
+ * on this browser holds it (`409 PUSH_TOKEN_IN_USE`). Notifications then come only while Shroud
+ * is open. Per page: each unlock's sync asks again.
+ */
+let heldElsewhere = false;
+
+export function pushInUseElsewhere(): boolean {
+  return heldElsewhere;
+}
+
 /**
  * Subscribes (or keeps the subscription) and tells the server where to push. A subscription
- * made for a different server key — the server's changed — is replaced.
+ * made for a different server key — the server's changed — is replaced. False when another
+ * account here holds the subscription.
  */
 async function subscribe(token: string): Promise<boolean> {
   if (!pushSupported()) return false;
@@ -95,6 +118,15 @@ async function subscribe(token: string): Promise<boolean> {
   try {
     await api.putWebPushSubscription(token, subscription.toJSON());
   } catch (err) {
+    // Another account here holds it: its server row points at this subscription, so it stays.
+    // This account still has to hear at once that it was removed: it registers the endpoint
+    // for that push alone (plan step 9). Best effort: the probe and the next load catch a
+    // removal too.
+    if (err instanceof ApiError && err.code === "PUSH_TOKEN_IN_USE" && shared()) {
+      heldElsewhere = true;
+      await api.putWebPushWakeSubscription(token, subscription.toJSON()).catch(() => undefined);
+      return false;
+    }
     // Refused (a push service this server does not send to): a subscription only the browser
     // knows would make Settings say pushes arrive while Shroud is closed.
     if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
@@ -102,16 +134,21 @@ async function subscribe(token: string): Promise<boolean> {
     }
     throw err;
   }
+  heldElsewhere = false;
   return true;
 }
 
+/** This account stops being pushed to; the browser's subscription goes only if nobody else here uses it. */
 async function unsubscribe(token: string | null): Promise<void> {
-  const registration = await workerRegistration(false);
-  try {
-    const subscription = await registration?.pushManager.getSubscription();
-    await subscription?.unsubscribe();
-  } catch {
-    /* the server forgets it below either way */
+  heldElsewhere = false;
+  if (!shared()) {
+    const registration = await workerRegistration(false);
+    try {
+      const subscription = await registration?.pushManager.getSubscription();
+      await subscription?.unsubscribe();
+    } catch {
+      /* the server forgets it below either way */
+    }
   }
   if (token) await api.deleteWebPushSubscription(token).catch(() => undefined);
 }
@@ -123,6 +160,8 @@ export type EnableOutcome =
   | "open-only"
   /** The browser blocks notifications for Shroud (its site settings can allow them). */
   | "denied"
+  /** Another account on this browser holds the subscription: open only, for now. */
+  | "in-use"
   /** The permission prompt was closed without an answer: asking again can work. */
   | "dismissed"
   | "unsupported";
@@ -147,7 +186,7 @@ export async function enableNotifications(token: string): Promise<EnableOutcome>
       pushing = false;
     }
     await api.updateNotificationSettings(token, currentServerSettings()).catch(() => undefined);
-    return pushing ? "enabled" : "open-only";
+    return pushing ? "enabled" : heldElsewhere ? "in-use" : "open-only";
   });
 }
 
@@ -180,7 +219,8 @@ export function syncNotifications(token: string): Promise<void> {
       return;
     }
     if (!prefs.enabled) {
-      // Only a browser that was subscribed has anything to take back.
+      // Only a browser that was subscribed has anything to take back. Shared with another
+      // account here, the subscription stays (`unsubscribe`); this account's server row goes.
       const registration = await workerRegistration(false);
       if (await registration?.pushManager.getSubscription().catch(() => null)) {
         await unsubscribe(token);
@@ -355,6 +395,31 @@ export async function forgetPushRegistration(): Promise<void> {
     await navigator.clearAppBadge?.();
   } catch {
     /* no badge */
+  }
+}
+
+/**
+ * Once per load: fetches a newer `sw.js` if there is one, so a worker from an older build stops
+ * handling removal pushes the old way (plan §5.7). Never registers a worker.
+ */
+export function refreshWorker(): void {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+  void navigator.serviceWorker
+    .getRegistration("/")
+    .then((registration) => registration?.update())
+    .catch(() => undefined);
+}
+
+/** Closes the notifications on screen, keeping the worker and its subscription (another account needs them). */
+export async function closeShownNotifications(): Promise<void> {
+  pendingOpen = null;
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+  try {
+    for (const registration of await navigator.serviceWorker.getRegistrations()) {
+      for (const shown of await registration.getNotifications()) shown.close();
+    }
+  } catch {
+    /* nothing open */
   }
 }
 

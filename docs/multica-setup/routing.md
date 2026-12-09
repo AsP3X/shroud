@@ -11,12 +11,12 @@ restored workspace against them.
 | ----- | ---------- | ----- | ----- | -------- | ------------ | -------------- | ----- |
 | Mika | `Mika` | superior and leader of both | `grok-4.7` | runtime default | Docker Grok | 3 | The superior of both squads: can override an assignment, does not implement and does not take Henrik's routing turns. Every member comment that names no agent; the workspace's own agents, squads, workflow and project; the only agent that may assign Vera or Saga, and only when it is absolutely necessary |
 | Henrik | `[Docker] Development Manager - Henrik` | member of both, router under Mika | `grok-4.7` | `high` | Docker Grok | 3 | Routes the board under Mika and leads neither squad: `todo`, `in_review` (only to dispatch the reviewer) and `blocked`; project lead. Never assigns Vera or Saga |
-| Nora | `[Macbook] Code Reviewer - Nora` | MacBook | `grok-4.7` | `high` | Mac Grok | 2 | The review of a Mac author's card, or of any diff that touches `ios/` or a `.pen` file, once Henrik assigns it |
+| Nora | `[Macbook] Code Reviewer - Nora` | MacBook | `grok-4.7` | `high` | Mac Grok | 2 | The review of a Mac author's card, or of any diff that touches `ios/` or a `.quill` file, once Henrik assigns it |
 | Vera | `[Macbook] Senior Full-Stack Engineer - Vera` | MacBook | `claude-fable-5-2` | `high` | Mac Claude | 2 | Only a card the member asked for her on or mentioned her on, or one Mika assigned her because it is absolutely necessary. Not a review step |
-| Jonas | `[Macbook] Full-Stack Engineer - Jonas` | MacBook | `claude-opus-5-5` | `high` | Mac Claude | 2 | Mac implementation on every platform, the only engineers for `ios/` and `.pen` edits; first choice |
+| Jonas | `[Macbook] Full-Stack Engineer - Jonas` | MacBook | `claude-opus-5-5` | `high` | Mac Claude | 2 | Mac implementation on every platform, the only engineers for `ios/` and `.quill` edits; first choice |
 | Lena | `[Macbook] Full-Stack Engineer - Lena` | MacBook | `claude-opus-5-5` | `high` | Mac Claude | 2 | Mac implementation, when Jonas already has an implementation card |
 | Ida | `[Macbook] Shroud Planner - Ida` | MacBook | `claude-opus-5-5` | `high` | Mac Claude | 2 | The backlog, card briefs, drift audits; read-only on code |
-| Soren | `[Demoncore] Full-Stack Engineer - Soren` | Demoncore | `claude-opus-5-5` | `high` | Windows Claude | 2 | Demoncore implementation in `server/`, `admin/`, `web/` and `android/`; first choice. No `ios/`, no `.pen` edits |
+| Soren | `[Demoncore] Full-Stack Engineer - Soren` | Demoncore | `claude-opus-5-5` | `high` | Windows Claude | 2 | Demoncore implementation in `server/`, `admin/`, `web/` and `android/`; first choice. No `ios/`, no `.quill` edits |
 | Freja | `[Demoncore] Full-Stack Engineer - Freja` | Demoncore | `claude-opus-5-5` | `high` | Windows Claude | 2 | Demoncore implementation, when Soren already has an implementation card |
 | Liv | `[Demoncore] Code Reviewer - Liv` | Demoncore | `grok-4.7` | `high` | Windows Grok | 2 | The review of a Demoncore author's card, once Henrik assigns it. Not `ios/` |
 | Saga | `[Demoncore] Senior Full-Stack Engineer - Saga` | Demoncore | `claude-fable-5-2` | `high` | Windows Claude | 2 | Only a card the member asked for her on or mentioned her on, or one Mika assigned her because it is absolutely necessary. No iOS |
@@ -26,20 +26,20 @@ restored workspace against them.
 ## Two squads
 
 - **`Shroud MacBook`** runs on the member's MacBook: Jonas, Lena, Nora, Vera and Ida. It is the only
-  squad that touches `ios/` or edits `design/*.pen`, and it can also take every other platform.
+  squad that touches `ios/` or edits `design/*.quill`, and it can also take every other platform.
 - **`Shroud Demoncore`** runs on the Windows machine DESKTOP-BTQHK4R: Soren and Freja implement, Liv
   reviews, Saga is the senior, Emil plans. It implements and reviews `server/`, `admin/`, `web/` and
-  `android/`. It never builds iOS and never edits a `.pen` file; a Demoncore agent that gets a card
+  `android/`. It never builds iOS and never edits a `.quill` file; a Demoncore agent that gets a card
   touching either moves it to `blocked` for the Mac squad and stops.
 - **Mika is the superior of both squads** and the leader of each on the board. She can override an
   assignment. She does not implement and does not take Henrik's routing turns.
 - **Henrik routes the board under Mika.** He is a member of both squads and leads neither. One card,
-  one squad. A card that touches `ios/` or needs a `.pen` edit goes to the Mac squad. Otherwise he
+  one squad. A card that touches `ios/` or needs a `.quill` edit goes to the Mac squad. Otherwise he
   picks the squad that has a free engineer; if both do, the one with fewer in-progress cards. He
   does not decide when a senior runs.
 - **The squad that has the card finishes it.** The other squad continues it only when the owning
   runtime is offline, the branch is already pushed, and the card does not touch `ios/` or
-  `design/*.pen`, and only when Henrik assigns it. Two squads never run one card.
+  `design/*.quill`, and only when Henrik assigns it. Two squads never run one card.
 - **Planning.** Ida plans for the workspace. Emil does not create a card Ida already created; he
   plans when the member asks the Demoncore squad to plan, or when Ida's runtime is offline.
 
@@ -124,7 +124,7 @@ flowchart TD
   posts one delivery comment and moves the card to `in_review`. No pull request.
 - **`in_review` — Henrik dispatches, the squad's reviewer reviews.** The status wakes Henrik. He reads
   the author from the delivery comment and assigns Nora for a Mac author (Jonas, Lena, Vera) and Liv
-  for a Demoncore author (Soren, Freja, Saga); a diff that touches `ios/` or a `.pen` file goes to
+  for a Demoncore author (Soren, Freja, Saga); a diff that touches `ios/` or a `.quill` file goes to
   Nora even when a Demoncore engineer touched the branch. He does not review the diff. The reviewer
   runs the suites again and posts one verdict.
   - Clean, no faults: she merges the feature branch into `dev` with git, pushes `origin dev`, and
@@ -132,14 +132,14 @@ flowchart TD
   - Failures, a Blocker or Major, or an unmet criterion, including a later pass: back to
     `in_progress`, assigned to the author. Never to Vera or Saga.
   - Clean, but something her machine could not build or run (a device run the simulator cannot
-    cover), or the Pencil `save` tool was unavailable: `device_qa`.
+    cover), or Quill could not save the design: `device_qa`.
   - A judgment the docs do not settle: `blocked`.
 - **`device_qa` — the member** builds or runs what the reviewer could not. It works: back to
   `in_review` (the step's next status), which wakes Henrik to dispatch the reviewer again, who
   merges the branch. It fails: `in_progress` with what failed.
 - **`blocked` — Henrik** resolves it from the issue, `docs/`, `AGENTS.md` and `docs/agent-rules/`
   and sends it back to `in_progress` to the same engineer. A Demoncore card blocked because it needs
-  `ios/` or a `.pen` edit belongs to the Mac squad. He does not assign Vera or Saga himself. The
+  `ios/` or a `.quill` edit belongs to the Mac squad. He does not assign Vera or Saga himself. The
   member only for a real product choice, with a TLDR.
 - **`master`** belongs to the member. A pull request exists only when the member asks for one, and
   it is always `dev` → `master`. Only the member merges `master`.
@@ -153,7 +153,7 @@ flowchart TD
     MI -. "absolutely necessary: assigns, says why" .-> V
     subgraph HR [Henrik, router under Mika; leads neither squad]
         T[todo]
-        S{"Which squad?<br/>ios/ or a .pen edit: Mac.<br/>Otherwise one with a free engineer;<br/>both free: fewer in-progress cards"}
+        S{"Which squad?<br/>ios/ or a .quill edit: Mac.<br/>Otherwise one with a free engineer;<br/>both free: fewer in-progress cards"}
         R[in_review<br/>dispatches the reviewer]
         K[blocked<br/>decides or escalates]
     end
@@ -170,12 +170,12 @@ flowchart TD
         PW["in_progress, Demoncore engineer<br/>Soren, or Freja when Soren is busy"]
         LI[Liv reviews]
     end
-    PM -. "owning runtime offline, branch pushed,<br/>no ios/ or .pen: Henrik hands it over" .- PW
+    PM -. "owning runtime offline, branch pushed,<br/>no ios/ or .quill: Henrik hands it over" .- PW
     V["Vera or Saga<br/>the member asked for or mentioned them,<br/>or Mika assigned them"] -.-> PM
     V -.-> PW
     PM -- "branch pushed, no PR" --> R
     PW -- "branch pushed, no PR" --> R
-    R -- "Mac author, or diff touches ios/ or .pen" --> NO
+    R -- "Mac author, or diff touches ios/ or .quill" --> NO
     R -- "Demoncore author" --> LI
     NO -- "clean: git merge into dev,<br/>push origin dev" --> D[done]
     LI -- "clean: git merge into dev,<br/>push origin dev" --> D
@@ -189,7 +189,7 @@ flowchart TD
     NO -- judgment --> K
     LI -- judgment --> K
     PM -- "cannot proceed" --> K
-    PW -- "cannot proceed, or needs ios/ or .pen" --> K
+    PW -- "cannot proceed, or needs ios/ or .quill" --> K
     K -- "decision, same engineer;<br/>never Vera or Saga" --> PM
     K -- "decision, same engineer" --> PW
     D -. "only when the member asks:<br/>PR dev → master, merged by the member" .-> MS[master]

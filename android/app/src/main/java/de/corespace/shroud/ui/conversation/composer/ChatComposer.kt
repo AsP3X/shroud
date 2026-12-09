@@ -11,6 +11,7 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -59,6 +60,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -76,6 +78,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import de.corespace.shroud.core.model.Haptic
@@ -86,6 +89,7 @@ import de.corespace.shroud.ui.components.NoLearningTextInput
 import de.corespace.shroud.ui.components.ShroudIcon
 import de.corespace.shroud.ui.components.ShroudText
 import de.corespace.shroud.ui.components.glassSurface
+import de.corespace.shroud.ui.conversation.SendMorphState
 import de.corespace.shroud.ui.conversation.bubble.ReplyQuoteContent
 import de.corespace.shroud.ui.theme.Motion
 import de.corespace.shroud.ui.theme.ShroudIcons
@@ -139,6 +143,11 @@ internal fun ChatComposer(
     onToggleLinkImageSize: () -> Unit,
     onRemoveLinkPreview: () -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * The thread's send morph (`SendMorph`): the field reports where its capsule is, keeps its
+     * placeholder under the flying copy until it has left, and shrinks on the flight's spring.
+     */
+    morph: SendMorphState? = null,
 ) {
     val reduce = ShroudTheme.reduceMotion
     val focusRequester = remember { FocusRequester() }
@@ -209,6 +218,7 @@ internal fun ChatComposer(
                         onAttach = onAttach,
                         onSend = onSend,
                         blinking = !reduce && !leaving,
+                        morph = morph,
                     )
                 }
             }
@@ -267,6 +277,7 @@ private fun ComposerRow(
     onAttach: () -> Unit,
     onSend: () -> Unit,
     blinking: Boolean,
+    morph: SendMorphState?,
 ) {
     val reduce = ShroudTheme.reduceMotion
     val canSend = draft.text.isNotBlank()
@@ -311,7 +322,7 @@ private fun ComposerRow(
                     ) {
                         ShroudIcon(ShroudIcons.Plus, ShroudTheme.colors.accent, size = 22.dp)
                     }
-                    MessageField(draft = draft, focusRequester = focusRequester, modifier = Modifier.weight(1f))
+                    MessageField(draft = draft, focusRequester = focusRequester, morph = morph, modifier = Modifier.weight(1f))
                 }
             }
         }
@@ -333,12 +344,20 @@ private fun ComposerRow(
  * does not learn from it (`IME_FLAG_NO_PERSONALIZED_LEARNING`, plan P5).
  */
 @Composable
-private fun MessageField(draft: TextFieldState, focusRequester: FocusRequester, modifier: Modifier = Modifier) {
+private fun MessageField(draft: TextFieldState, focusRequester: FocusRequester, morph: SendMorphState?, modifier: Modifier = Modifier) {
     val colors = ShroudTheme.colors
     val reduce = ShroudTheme.reduceMotion
     val keyboard = LocalSoftwareKeyboardController.current
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    // Human: While the sent draft flies, the emptied field shrinks to one line on the flight's own
+    // spring (the mock's "field shrinks ... on the spring"), and its "Message" and smiley wait under
+    // the copy, fading in once it has left — the copy carries the smiley away.
+    // Agent: `morph.isActive` is read in composition (two recompositions per flight);
+    // `placeholderAlpha()` reads the spring in the draw pass only.
+    val morphing = morph?.isActive == true
+    val shrink: FiniteAnimationSpec<IntSize> = if (morphing) Motion.sendMorph() else Motion.respecting(reduce, Motion.snappy())
+    val placeholderAlpha: () -> Float = { morph?.placeholderAlpha() ?: 1f }
     Row(
         modifier
             .heightIn(min = ComposerMetrics.controlSize)
@@ -347,8 +366,10 @@ private fun MessageField(draft: TextFieldState, focusRequester: FocusRequester, 
                 GlassStyle.Regular,
                 tint = if (focused) colors.accent.copy(alpha = 0.12f) else null,
             )
+            // Where the next flight lifts off from (`SendMorphState.fieldPositioned`).
+            .onGloballyPositioned { coordinates -> morph?.fieldPositioned(coordinates.boundsInRoot()) }
             .pointerInputFocus(focusRequester) { keyboard?.show() }
-            .animateContentSize(Motion.respecting(reduce, Motion.snappy()))
+            .animateContentSize(shrink)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -367,7 +388,13 @@ private fun MessageField(draft: TextFieldState, focusRequester: FocusRequester, 
                         Box(contentAlignment = Alignment.CenterStart) {
                             // Read by TalkBack as the empty field's hint ("Message", §3.10).
                             if (draft.text.isEmpty()) {
-                                ShroudText(MESSAGE_PLACEHOLDER, inter(15f), colors.textSecondary, maxLines = 1)
+                                ShroudText(
+                                    MESSAGE_PLACEHOLDER,
+                                    inter(15f),
+                                    colors.textSecondary,
+                                    Modifier.graphicsLayer { alpha = placeholderAlpha() },
+                                    maxLines = 1,
+                                )
                             }
                             field()
                         }
@@ -375,7 +402,12 @@ private fun MessageField(draft: TextFieldState, focusRequester: FocusRequester, 
                 )
             }
         }
-        ShroudIcon(ShroudIcons.Smile, if (focused) colors.accent else colors.textSecondary, size = 20.dp)
+        ShroudIcon(
+            ShroudIcons.Smile,
+            if (focused) colors.accent else colors.textSecondary,
+            Modifier.graphicsLayer { alpha = placeholderAlpha() },
+            size = 20.dp,
+        )
     }
 }
 

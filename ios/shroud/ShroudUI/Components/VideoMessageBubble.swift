@@ -198,7 +198,8 @@ struct VideoMessageBubble: View {
                         .stroke(Theme.danger.opacity(0.7), lineWidth: 1.5)
                 }
             }
-            .shadow(color: Color.black.opacity(0.08), radius: 3, y: 1)
+            // No drop shadow: it is an offscreen effect on a scrolling row (see
+            // `PreBlurredImage`). Text bubbles never had one; media now match them.
 
             if isFailed {
                 failedFooter
@@ -256,14 +257,16 @@ struct VideoMessageBubble: View {
         ZStack {
             Group {
                 if let ui = displayedPoster {
-                    Image(uiImage: ui)
-                        .resizable()
-                        .scaledToFill()
+                    // A soft blur behind the ring is what tells you the clip isn't here yet. Baked
+                    // once (`PreBlurredImage`), not a live `.blur` on a scrolling row.
+                    PreBlurredImage(
+                        image: ui,
+                        radius: needsDownload && !isSending ? 1.5 : 0,
+                        displayWidth: displaySize.width
+                    )
                         .frame(width: displaySize.width, height: displaySize.height)
                         .clipped()
                         .opacity(isFailed ? 0.55 : 1)
-                        // A soft blur behind the ring is what tells you the clip isn't here yet.
-                        .blur(radius: needsDownload && !isSending ? 1.5 : 0)
                         .scaleEffect(needsDownload && !isSending ? 1.04 : 1)
                         .transition(.opacity)
                 } else {
@@ -371,12 +374,13 @@ struct VideoMessageBubble: View {
         .animation(Motion.snappy, value: sizeLabel == nil)
     }
 
-    /// The centre play control — Telegram's is a blurred disc, not a filled SF symbol.
+    /// The centre play control — a dark disc behind the glyph, Telegram's shape.
     private var playDisc: some View {
         ZStack {
             Circle()
-                .fill(Color.black.opacity(0.35))
-                .background(.ultraThinMaterial.opacity(0.5), in: Circle())
+                // A solid disc, not a material, which blurs what is behind it live on a
+                // scrolling row (see `PreBlurredImage`). 0.45 stands in for the old disc's tone.
+                .fill(Color.black.opacity(0.45))
                 .frame(width: 54, height: 54)
             Image(systemName: "play.fill")
                 .font(.system(size: 21, weight: .semibold))
@@ -384,7 +388,7 @@ struct VideoMessageBubble: View {
                 // Optical centring: a triangle's visual mass sits left of its bounding box.
                 .offset(x: 1.5)
         }
-        .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
+        // No shadow either, for the same reason; the dark disc reads on light posters as it is.
         .allowsHitTesting(false)
     }
 

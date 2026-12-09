@@ -125,6 +125,9 @@ services:
       # No browser ever calls Nebular; an origin that can't exist allows none.
       NOS_CORS_ORIGINS: https://nebular.invalid
       NOS_METRICS_TOKEN: ${NOS_METRICS_TOKEN:-}
+      # Set: /health and /health/ready show their details only with this bearer token (Nebular
+      # releases after 0.2.0; older ones ignore it). Probes need only the status code.
+      NOS_HEALTH_TOKEN: ${NOS_HEALTH_TOKEN:-}
     volumes:
       - shroud_nebular_data:/data
     networks:

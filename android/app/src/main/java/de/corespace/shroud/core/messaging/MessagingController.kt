@@ -186,6 +186,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
         reactions = { reactions },
         readState = readState,
         refreshPresence = { peer -> contacts.refreshPresence(listOf(peer)) },
+        onRequestFailed = ::onRequestFailed,
         scope = scope,
         clock = deps.clock,
     )
@@ -353,7 +354,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
      */
     fun start() {
         val token = deps.session.value?.token ?: return
-        state.setOffline(!deps.isOnline())
+        state.networkChanged(hasNetwork = deps.isOnline())
         realtimeActive = true
         settleNotificationsOnNextList = true
         socket.hold(token)
@@ -433,7 +434,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
         privacy.reset()
         peerIdentitiesClearMemory()
         state.setLastError(null)
-        state.setOffline(false)
+        state.resetOffline()
         activityGeneration++
         state.bumpLockGeneration()
     }
@@ -469,7 +470,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
     override fun handleAppBecameActive() {
         val token = deps.session.value?.token ?: return
         foregroundEpoch++
-        state.setOffline(!deps.isOnline())
+        state.networkChanged(hasNetwork = deps.isOnline())
         realtimeActive = true
         notifier.setPushCoversBackground(false)
         socket.noteFocus(true)
@@ -566,7 +567,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
      */
     private fun handleConnectivityChanged(isOnline: Boolean) {
         val wasOffline = state.isOffline
-        state.setOffline(!isOnline)
+        state.networkChanged(hasNetwork = isOnline)
         if (!isOnline || !wasOffline) return
         if (deps.session.value?.token == null) return
         contacts.onConnectivityRegained()
@@ -659,7 +660,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
             state.editListStatus { it.copy(hasLoadedServerChats = true, chatsError = null) }
             readState.retryChatReads()
             state.setLastError(null)
-            state.setOffline(false)
+            state.chatListRefreshed(reachedServer = true)
             // Every tab switch lands here; an unchanged list has nothing to save.
             if (changed) state.persistSnapshot()
             if (settleNotificationsOnNextList) {
@@ -677,7 +678,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
             if (generation != activityGeneration) return
             if (state.conversations.isNotEmpty() || state.messages(NOTES_PEER_ID)?.isNotEmpty() == true) {
                 state.editListStatus { it.copy(chatsError = null) }
-                state.setOffline(true)
+                state.chatListRefreshed(reachedServer = false)
             } else {
                 val message = messagingUserMessage(e)
                 state.editListStatus { it.copy(chatsError = message) }
@@ -996,7 +997,17 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
 
     override fun setLastError(message: String?) = state.setLastError(message)
 
-    override fun setOffline(offline: Boolean) = state.setOffline(offline)
+    /** A send found no network. */
+    fun networkLost() = state.networkChanged(hasNetwork = false)
+
+    /**
+     * Another request than the chat list's failed. It does not decide that the server is gone
+     * ([OfflineStatus]); it has the chat list ask right away instead of with the next poll
+     * (iOS `checkServerAfterFailure`).
+     */
+    override fun onRequestFailed() {
+        if (!state.isOffline) launchSession { refreshConversations() }
+    }
 
     // ---- Glue ------------------------------------------------------------------------------------------
 
@@ -1004,7 +1015,8 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
         override val isOnline: Boolean get() = deps.isOnline()
         override val isRealtimeConnected: Boolean get() = socket.isConnected.value
         override fun onConnectivityChanged(online: Boolean) = handleConnectivityChanged(online)
-        override fun syncOffline(online: Boolean) = state.setOffline(!online)
+        override val isOffline: Boolean get() = state.isOffline
+        override fun syncNetwork(online: Boolean) = state.networkChanged(hasNetwork = online)
 
         override suspend fun pollWithoutSocket() {
             refreshConversations()

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerates `ui/theme/ShroudIcons.kt` and `assets/licenses/icons.txt` from the icon sources.
 
-The design (`design/Android-App.pen`) draws Lucide (lucide-static 1.49.0, ISC; 24-unit viewport,
+The design (`design/Android-App.quill`) draws Lucide (lucide-static 1.49.0, ISC; 24-unit viewport,
 2-unit round strokes) and Phosphor (@phosphor-icons/core 2.1.1, MIT; 256-unit fills) glyphs. Each
 path here is the SVG's own, so the glyphs match the frames. Lucide's `circle`, `rect`, `line`,
 `polyline`, `polygon` and `ellipse` elements become equivalent path data (same geometry).
@@ -193,7 +193,7 @@ import androidx.compose.ui.unit.dp
 // hand; add icons to the script's list and run it (00-plan §1.7.12, W1-UI-THEME).
 
 /**
- * The icons `design/Android-App.pen` uses, as the design names them: Lucide (24-unit, 2-unit round
+ * The icons `design/Android-App.quill` uses, as the design names them: Lucide (24-unit, 2-unit round
  * stroke; ISC) and Phosphor (256-unit fills; MIT), the union the area specs ask for (00-plan
  * §1.7.12: shell-chats §15.2, conversation-thread §23.4, conversation-compose-media §2.5, calls
  * §13.3, contacts §7.2, settings-lock §2/§11, notifications, design-inventory §2). Generated from

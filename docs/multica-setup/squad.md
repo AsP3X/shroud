@@ -7,8 +7,8 @@ Henrik picks it.
 
 | Squad | Machine | Platforms | Reviewer | ID in this environment |
 | ----- | ------- | --------- | -------- | ---------------------- |
-| `Shroud MacBook` | the member's MacBook (Mac Claude, Mac Grok) | every platform; the only squad for `ios/` and `design/*.pen` | Nora | `7f2bdde6-4f27-43a8-86f0-4ef99ee97aab` |
-| `Shroud Demoncore` | the Windows machine DESKTOP-BTQHK4R (Windows Claude, Windows Grok) | `server/`, `admin/`, `web/`, `android/`; no iOS, no `.pen` edits | Liv | `18795066-c2ce-43ef-9a9d-4b685a3dd716` |
+| `Shroud MacBook` | the member's MacBook (Mac Claude, Mac Grok) | every platform; the only squad for `ios/` and `design/*.quill` | Nora | `7f2bdde6-4f27-43a8-86f0-4ef99ee97aab` |
+| `Shroud Demoncore` | the Windows machine DESKTOP-BTQHK4R (Windows Claude, Windows Grok) | `server/`, `admin/`, `web/`, `android/`; no iOS, no `.quill` edits | Liv | `18795066-c2ce-43ef-9a9d-4b685a3dd716` |
 
 ## `Shroud MacBook`
 
@@ -19,7 +19,7 @@ squads.
 | Field | Value |
 | ----- | ----- |
 | Name | `Shroud MacBook` |
-| Description | Mika is the superior. Henrik routes under her: planner, engineers, reviewer, then member QA. Only this squad builds iOS or edits .pen files. |
+| Description | Mika is the superior. Henrik routes under her: planner, engineers, reviewer, then member QA. Only this squad builds iOS or edits .quill files. |
 | Leader | Mika |
 | ID in this environment | `7f2bdde6-4f27-43a8-86f0-4ef99ee97aab` |
 
@@ -44,7 +44,7 @@ restore). It names agents by first name only.
 ~~~~ instructions-macbook
 Mika (113e4dc8-b273-4a51-a2c4-ccae7ccea0cf) is the superior of Shroud MacBook and Shroud Demoncore. Henrik routes the board under her. He does not lead either squad.
 
-This is the MacBook squad. Mac members execute on Niklas's MacBook. Only they may touch ios/ or edit design/*.pen. Nora reviews their cards and git-merges a clean branch into dev.
+This is the MacBook squad. Mac members execute on Niklas's MacBook. Only they may touch ios/ or edit design/*.quill. Nora reviews their cards and git-merges a clean branch into dev.
 
 Demoncore executes server, admin, web, and Android on the Windows machine. Liv reviews those cards. A card belongs to one squad. The other squad continues it only when the owning runtime is offline, the branch is pushed, and the card does not need the Mac.
 
@@ -56,7 +56,7 @@ Vera and Saga run only when the member asked for that person, mentioned them, or
 | Field | Value |
 | ----- | ----- |
 | Name | `Shroud Demoncore` |
-| Description | Mika is the superior. Henrik routes under her. Windows squad for server, admin, web, and Android. No iOS and no .pen edits. |
+| Description | Mika is the superior. Henrik routes under her. Windows squad for server, admin, web, and Android. No iOS and no .quill edits. |
 | Leader | Mika |
 | ID in this environment | `18795066-c2ce-43ef-9a9d-4b685a3dd716` |
 
@@ -83,7 +83,7 @@ Mika (113e4dc8-b273-4a51-a2c4-ccae7ccea0cf) is the superior of Shroud MacBook an
 
 This is the Demoncore squad on the Windows machine DESKTOP-BTQHK4R. Soren (e4449943-228b-4892-9961-f0d10a1f378d) and Freja (717f0bda-5468-4880-97bb-8f2fa66909a2) implement. Liv (b0e769fd-b7e9-4cd5-9035-3ee685c8d36b) reviews and git-merges a clean branch into dev. Saga (c29d370f-286b-432b-bb08-79fc4c1d5429) runs only when the member asked for her, mentioned her, or Mika assigned her. Emil (36dd57c7-0202-4fd7-9e6f-c11fabe74f4b) plans work this squad can do and does not duplicate Ida's cards.
 
-No ios/. No .pen edits. No Xcode. If a card needs either, it belongs to Shroud MacBook. Continue a Mac card only when Henrik assigns it because the Mac runtime is offline and the card does not need the Mac. One squad per card. No pull request unless the member asks, and then it is dev → master.
+No ios/. No .quill edits. No Xcode. If a card needs either, it belongs to Shroud MacBook. Continue a Mac card only when Henrik assigns it because the Mac runtime is offline and the card does not need the Mac. One squad per card. No pull request unless the member asks, and then it is dev → master.
 ~~~~
 
 ## Restore
@@ -95,12 +95,12 @@ environment's; `sed -f ids.sed` turns them into the new ones.
 MIKA_ID=$(echo 113e4dc8-b273-4a51-a2c4-ccae7ccea0cf | sed -f ids.sed)
 
 MAC_SQUAD_ID=$("$M" squad create --name 'Shroud MacBook' \
-  --description 'Mika is the superior. Henrik routes under her: planner, engineers, reviewer, then member QA. Only this squad builds iOS or edits .pen files.' \
+  --description 'Mika is the superior. Henrik routes under her: planner, engineers, reviewer, then member QA. Only this squad builds iOS or edits .quill files.' \
   --leader "$MIKA_ID" --output json | jq -r .id)
 "$M" squad update "$MAC_SQUAD_ID" --instructions "$(extract squad.md instructions-macbook | sed -f ids.sed)"
 
 WIN_SQUAD_ID=$("$M" squad create --name 'Shroud Demoncore' \
-  --description 'Mika is the superior. Henrik routes under her. Windows squad for server, admin, web, and Android. No iOS and no .pen edits.' \
+  --description 'Mika is the superior. Henrik routes under her. Windows squad for server, admin, web, and Android. No iOS and no .quill edits.' \
   --leader "$MIKA_ID" --output json | jq -r .id)
 "$M" squad update "$WIN_SQUAD_ID" --instructions "$(extract squad.md instructions-demoncore | sed -f ids.sed)"
 

@@ -136,6 +136,8 @@ pub struct SentPush {
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct RemovedDeviceWake {
     pub device_id: Uuid,
+    /// The account that removed it, named in the Web Push.
+    user_id: Uuid,
     apns_token: Option<String>,
     apns_environment: Option<String>,
     endpoint: Option<String>,
@@ -146,10 +148,12 @@ pub struct RemovedDeviceWake {
 
 impl RemovedDeviceWake {
     /// The device's alert token and Web Push subscription (a browser's, or an Android app's
-    /// through UnifiedPush); `None` when it registered neither.
+    /// through UnifiedPush), or its browser's wake-up when another account holds that
+    /// browser's subscription (`web_push_wake_subscriptions`, plan step 9); `None` when it
+    /// registered none of them. The subscription wins over the wake-up: one push, not two.
     ///
-    /// Agent: DB SELECT push_tokens (kind 'alert') + web_push_subscriptions for one device,
-    /// inside the removing transaction.
+    /// Agent: DB SELECT push_tokens (kind 'alert') + web_push_subscriptions, else
+    /// web_push_wake_subscriptions, for one device, inside the removing transaction.
     pub async fn load(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         device_id: Uuid,
@@ -157,13 +161,19 @@ impl RemovedDeviceWake {
         sqlx::query_as::<_, Self>(
             r#"
             SELECT
-                d.id AS device_id,
+                d.id AS device_id, d.user_id,
                 pt.apns_token, pt.environment AS apns_environment,
-                w.endpoint, w.p256dh, w.auth, w.client AS web_client
+                CASE WHEN w.device_id IS NOT NULL THEN w.endpoint ELSE ww.endpoint END AS endpoint,
+                CASE WHEN w.device_id IS NOT NULL THEN w.p256dh ELSE ww.p256dh END AS p256dh,
+                CASE WHEN w.device_id IS NOT NULL THEN w.auth ELSE ww.auth END AS auth,
+                -- A wake-up is always a browser's.
+                CASE WHEN w.device_id IS NOT NULL THEN w.client ELSE 'browser' END AS web_client
             FROM devices d
             LEFT JOIN push_tokens pt ON pt.device_id = d.id AND pt.kind = 'alert'
             LEFT JOIN web_push_subscriptions w ON w.device_id = d.id
-            WHERE d.id = $1 AND (pt.device_id IS NOT NULL OR w.device_id IS NOT NULL)
+            LEFT JOIN web_push_wake_subscriptions ww ON ww.device_id = d.id
+            WHERE d.id = $1
+              AND (pt.device_id IS NOT NULL OR w.device_id IS NOT NULL OR ww.device_id IS NOT NULL)
             "#,
         )
         .bind(device_id)
@@ -241,6 +251,8 @@ struct PushInner {
 #[derive(sqlx::FromRow)]
 struct Target {
     device_id: Uuid,
+    /// The device's account: named in every Web Push, since one browser can hold several.
+    user_id: Uuid,
     enabled: Option<bool>,
     show_sender: Option<bool>,
     reactions: Option<bool>,
@@ -451,7 +463,7 @@ impl PushService {
                 self.send_web(
                     wake.device_id,
                     &subscription,
-                    &payload::web_device_removed(account_deleted),
+                    &payload::web_device_removed(wake.user_id, wake.device_id, account_deleted),
                     &options,
                 )
                 .await;
@@ -690,7 +702,7 @@ impl PushService {
         self.send_web(
             target.device_id,
             &subscription,
-            &payload::web_read(conversation_id, badge),
+            &payload::web_read(target.user_id, conversation_id, badge),
             &options,
         )
         .await;
@@ -976,7 +988,7 @@ impl PushService {
         let Some(subscription) = target.web_subscription() else {
             return (PushChannel::Web, Delivery::Failed("no subscription".into()));
         };
-        let payload = payload::web(notification, settings.sound == "none");
+        let payload = payload::web(target.user_id, notification, settings.sound == "none");
         let options = web_options(notification, &subscription);
         let delivery = self
             .send_web(target.device_id, &subscription, &payload, &options)
@@ -1129,7 +1141,7 @@ impl PushService {
         let rows = sqlx::query_as::<_, Target>(
             r#"
             SELECT
-                d.id AS device_id,
+                d.id AS device_id, d.user_id,
                 s.enabled, s.show_sender, s.reactions, s.contact_requests, s.sound, s.badge,
                 s.badge_includes_muted,
                 pt.apns_token, pt.environment AS apns_environment, pt.payload_key,

@@ -7,7 +7,7 @@
  */
 
 import { clampTranscript } from "../crypto/mediaPayload";
-import { vaultGet, vaultSet } from "../crypto/vault";
+import { vaultGet, vaultRemove, vaultSet } from "../crypto/vault";
 import { storageSealed } from "../storageSeal";
 
 export const STATS_KEY = "transcription.languageStats";
@@ -213,7 +213,8 @@ export function record(languageCode: string, peerId: string | null | undefined, 
 }
 
 export function resetMemory(): void {
-  storage().removeItem(STATS_KEY);
+  if (hasLocalStorage()) vaultRemove(STATS_KEY);
+  else storage().removeItem(STATS_KEY);
   setPreferredLanguageTags(null);
   setCurrentLocale(null);
 }

@@ -21,7 +21,7 @@ Start and due dates are unset.
 Full text, unchanged.
 
 ~~~~ description
-Shroud: end-to-end encrypted messenger. Rust/Axum/Postgres/Redis API in server/, operator console in admin/, web client in web/ (Vite + React), iOS/iPad in ios/ (SwiftUI, scheme shroud), Android in android/ (Kotlin + Compose, no Google services), Pencil designs in design/*.pen (source of truth per platform; edit only through the Pencil MCP tools with Pen.app open; the engineer calls the Pencil `save` tool and commits the file, with no ⌘S from the member).
+Shroud: end-to-end encrypted messenger. Rust/Axum/Postgres/Redis API in server/, operator console in admin/, web client in web/ (Vite + React), iOS/iPad in ios/ (SwiftUI, scheme shroud), Android in android/ (Kotlin + Compose, no Google services), Quill designs in design/*.quill (source of truth per platform; edit only with Quill, Pencil is prohibited; the engineer saves the file through Quill's save tool and commits it).
 
 Branches: dev is the working branch and the base of every worktree and feature branch. Those branches merge into dev with git after a clean review. master is the release line; agents never push to it or base work on it. A pull request exists only when the member asks, and it is dev → master. Fast-forward to origin/dev before the first edit and before the final suite (docs/agent-rules/worktrees-from-dev.md). Commits start with TASK:, FIX:, BUGFIX:, DOCS: or CHORE: and carry no AI attribution. No deprecated APIs.
 
@@ -31,7 +31,7 @@ Mac runtime facts: `xcode-select -p` is `/Applications/Xcode.app/Contents/Develo
 
 Delivery: one issue, one feature branch, one delivery comment, then in_review. No pull request for that branch. A clean review with no faults merges the branch into dev with git and moves the card to done. The reviewer never pushes master. She moves an incomplete check to Device QA, failures back to in_progress, and a judgment to blocked. The member requests every pull request, always dev → master, and is the only one who merges master. Security-audit follow-ups start only when the member invokes them.
 
-Two squads share this project. Mika is the superior of both. Henrik routes the board under her. Shroud MacBook is the only squad that builds iOS or edits .pen files. Shroud Demoncore, on the Windows machine, does server, admin, web, and Android, and continues a pushed branch only when the owning runtime is down and the card does not need the Mac.
+Two squads share this project. Mika is the superior of both. Henrik routes the board under her. Shroud MacBook is the only squad that builds iOS or edits .quill files. Shroud Demoncore, on the Windows machine, does server, admin, web, and Android, and continues a pushed branch only when the owning runtime is down and the card does not need the Mac.
 
 ~~~~
 

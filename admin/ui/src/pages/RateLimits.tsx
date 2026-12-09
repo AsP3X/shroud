@@ -31,7 +31,7 @@ function windowLabel(secs: number): string {
   return `${secs} s`;
 }
 
-const ACCOUNT_SIDE = /log in|password|session status|pin|lookup|share code|contact|key bundle|identity|device rename/i;
+const ACCOUNT_SIDE = /log in|new account|password|session status|pin|lookup|share code|contact|key bundle|identity|device rename/i;
 
 const STORE_ITEM = "Counter store";
 

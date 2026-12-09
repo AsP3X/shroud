@@ -26,13 +26,20 @@ pub struct RateLimitCheck {
 }
 
 /// The budgets as the page lists them: name, counted per, the scope the API passes, the budget.
-const BUDGETS: [(&str, &str, &str, (u64, Duration)); 21] = [
+const BUDGETS: [(&str, &str, &str, (u64, Duration)); 23] = [
     ("Register or log in", "IP", "auth_ip", budgets::AUTH_IP),
     (
         "Register or log in",
         "username",
         "auth_user",
         budgets::AUTH_USERNAME,
+    ),
+    ("New account", "IP", "register_ip", budgets::REGISTER_IP),
+    (
+        "New accounts over a day",
+        "IP",
+        "register_ip_day",
+        budgets::REGISTER_IP_DAY,
     ),
     (
         "Password change, account delete",
@@ -269,7 +276,7 @@ mod tests {
     async fn every_budget_is_enforced_in_process() {
         let limiter = RateLimiter::new();
         let lines = check(&limiter).await;
-        assert_eq!(lines.len(), 22);
+        assert_eq!(lines.len(), 24);
         assert_eq!(lines[0].item, "Counter store");
         assert_eq!(lines[0].state, "off");
         for line in &lines[1..] {
@@ -280,8 +287,17 @@ mod tests {
             lines[1].detail,
             "Let 10 through in a minute, refused the next · counted in this process."
         );
+        assert_eq!(lines[3].item, "New account · per IP");
         assert_eq!(
-            lines[16].detail,
+            lines[3].detail,
+            "Let 3 through in an hour, refused the next · counted in this process."
+        );
+        assert_eq!(
+            lines[4].detail,
+            "Let 10 through in a day, refused the next · counted in this process."
+        );
+        assert_eq!(
+            lines[18].detail,
             "Let 600 through in a minute, refused the next · counted in this process."
         );
     }

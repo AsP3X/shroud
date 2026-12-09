@@ -71,10 +71,12 @@ createVault(
   { secrets: await derivePinSecrets("123456"), pepper: randomBytes(32), guardId: "test" },
   randomBytes(32),
 );
-const aliceSession = ratchetStorageName(aliceId, bobId)!;
+const { accountKey } = await import("../accountStorage");
+// The stored copy of Alice's session, in the vault account's namespace.
+const aliceSession = accountKey(aliceId, ratchetStorageName(aliceId, bobId)!);
 for (let i = localStorage.length - 1; i >= 0; i--) {
   const key = localStorage.key(i);
-  if (key?.startsWith("shroud.ratchet.")) localStorage.removeItem(key);
+  if (key?.includes(".ratchet.")) localStorage.removeItem(key);
 }
 const a1 = await sealMessage({
   plaintext: utf8("A1"),

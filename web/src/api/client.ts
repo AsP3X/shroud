@@ -656,6 +656,16 @@ export const api = {
     }),
   deleteWebPushSubscription: (token: string) =>
     request<void>("/push/web/subscription", { method: "DELETE", token }),
+  /**
+   * This browser's endpoint for this device's removal push only, when another account kept
+   * here holds the endpoint's notifications (`409 PUSH_TOKEN_IN_USE` on the subscription).
+   */
+  putWebPushWakeSubscription: (token: string, subscription: PushSubscriptionJSON) =>
+    request<void>("/push/web/wake-subscription", {
+      method: "PUT",
+      token,
+      body: JSON.stringify(subscription),
+    }),
   /** A notification through the push service, even with the app open. */
   testPush: (token: string) => request<TestPushOutcome>("/push/test", { method: "POST", token }),
   /** Settings the server operator sets for clients (the reaction limit). */

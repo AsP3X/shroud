@@ -33,7 +33,7 @@ The user must **name the destructive action** or clearly accept data loss, for e
 
 - `rm -rf` on project trees, user home paths, or anything outside clearly disposable temp/cache dirs
 - Mass deletion of files the user did not name
-- Deleting or overwriting `iOS-App.pen` or the `emoji/` assets it references
+- Deleting or overwriting the design files (`design/*.quill`, `design/*.pen`) or the `emoji/` assets it references
 - `git reset --hard`, `git clean -fdx`, force-push, history rewrite — follow `git-commits.mdc`; ask when intent is unclear
 
 ### Production and shared environments

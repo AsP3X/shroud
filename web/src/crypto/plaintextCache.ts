@@ -1,6 +1,6 @@
 import { storageSealed } from "../storageSeal";
 import { clearMediaBlobs } from "./mediaCache";
-import { openFromStorage, sealForStorage, vaultGet, vaultName, vaultSet } from "./vault";
+import { vaultGet, vaultName, vaultNames, vaultRaw, vaultRead, vaultRemove, vaultSet, vaultWrite } from "./vault";
 
 /*
  * Decrypted message bodies (voice transcripts included) and chat-list previews. Both are
@@ -95,11 +95,7 @@ export function loadPlaintext(messageId: string, senderUserId: string): string |
   if (withdrawn.has(key)) return null;
   const name = plaintextKey(key);
   if (!name) return null;
-  try {
-    return openFromStorage(name, localStorage.getItem(name), senderAAD(name, senderUserId));
-  } catch {
-    return null;
-  }
+  return vaultRead(name, senderAAD(name, senderUserId));
 }
 
 /**
@@ -118,13 +114,7 @@ export function savePlaintext(messageId: string, senderUserId: string, text: str
   if (withdrawn.has(key) || storageSealed()) return;
   const name = plaintextKey(key);
   if (!name) return;
-  const sealed = sealForStorage(name, text, senderAAD(name, senderUserId));
-  if (sealed === null) return;
-  try {
-    localStorage.setItem(name, sealed);
-  } catch {
-    /* storage unavailable */
-  }
+  vaultWrite(name, text, senderAAD(name, senderUserId));
 }
 
 /** Whether this tab already forgot the message (`forgetPlaintext`), so nothing of it may be stored again. */
@@ -138,11 +128,7 @@ export function forgetPlaintext(messageId: string): void {
   withdrawn.add(key);
   const name = plaintextKey(key);
   if (!name) return;
-  try {
-    localStorage.removeItem(name);
-  } catch {
-    /* storage unavailable */
-  }
+  vaultRemove(name);
 }
 
 /**
@@ -176,26 +162,14 @@ export function replacePreview(me: string, peer: string, preview: ChatPreview | 
   }
   const name = previewKey(me, peer);
   if (!name) return;
-  try {
-    localStorage.removeItem(name);
-  } catch {
-    /* storage unavailable */
-  }
+  vaultRemove(name);
 }
 
 export type CacheStats = { messages: number; previews: number; bytes: number };
 
 function cacheKeys(): string[] {
-  const keys: string[] = [];
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key && (key.startsWith(prefix) || key.startsWith(previewPrefix))) keys.push(key);
-    }
-  } catch {
-    /* storage unavailable */
-  }
-  return keys;
+  // One listing, so bodies and previews keep their storage order.
+  return vaultNames("shroud.").filter((key) => key.startsWith(prefix) || key.startsWith(previewPrefix));
 }
 
 export function cacheStats(): CacheStats {
@@ -205,19 +179,13 @@ export function cacheStats(): CacheStats {
   for (const key of cacheKeys()) {
     if (key.startsWith(prefix)) messages++;
     else previews++;
-    bytes += key.length + (localStorage.getItem(key)?.length ?? 0);
+    bytes += key.length + (vaultRaw(key)?.length ?? 0);
   }
   return { messages, previews, bytes };
 }
 
 /** Drops every stored message body and chat preview held on this device. */
 export function clearCache(): void {
-  for (const key of cacheKeys()) {
-    try {
-      localStorage.removeItem(key);
-    } catch {
-      /* keep going */
-    }
-  }
+  for (const key of cacheKeys()) vaultRemove(key);
   void clearMediaBlobs();
 }
