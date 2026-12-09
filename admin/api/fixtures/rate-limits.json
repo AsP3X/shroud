@@ -14,6 +14,20 @@
     "note": "Keyed by the username hash"
   },
   {
+    "what": "New account",
+    "counted": "ip",
+    "limit": 3,
+    "window_secs": 3600,
+    "note": "On top of the register or log in budget"
+  },
+  {
+    "what": "New accounts over a day",
+    "counted": "ip",
+    "limit": 10,
+    "window_secs": 86400,
+    "note": null
+  },
+  {
     "what": "Password change, account delete",
     "counted": "account",
     "limit": 5,

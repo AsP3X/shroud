@@ -102,6 +102,16 @@ pub async fn register(
         .rate_limiter
         .check_budget("auth_ip", &ip, budgets::AUTH_IP)
         .await?;
+    // Human: Counted before any hashing, and for every attempt (a taken name too), so a burst of
+    // sign-ups from one address costs neither Argon2 time nor new rows (security audit A1).
+    state
+        .rate_limiter
+        .check_budget("register_ip", &ip, budgets::REGISTER_IP)
+        .await?;
+    state
+        .rate_limiter
+        .check_budget("register_ip_day", &ip, budgets::REGISTER_IP_DAY)
+        .await?;
 
     let username_hash = decode_username_hash(&body.username_hash)?;
     // Argon2id of a reserved name under this server's salt. The list is warmed at boot;

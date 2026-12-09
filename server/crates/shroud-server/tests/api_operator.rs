@@ -306,13 +306,13 @@ async fn rate_limit_check_tries_every_budget() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let lines: Vec<Value> = serde_json::from_slice(&body_bytes(response).await).expect("json");
-    assert_eq!(lines.len(), 22);
+    assert_eq!(lines.len(), 24);
     assert_eq!(lines[0]["item"], "Counter store");
     assert_eq!(lines[0]["state"], "off");
     for line in &lines[1..] {
         assert_eq!(line["state"], "ok", "{line}");
     }
-    assert_eq!(lines[21]["item"], "Test notification · per device");
+    assert_eq!(lines[23]["item"], "Test notification · per device");
 }
 
 async fn test_pool() -> Option<sqlx::PgPool> {
