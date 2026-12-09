@@ -286,6 +286,53 @@ shroud_admin_set_public_url() {
   shroud_set_env_value ADMIN_PUBLIC_URL "$url"
 }
 
+# Offers the console a host of its own (ADMIN_HOST) while it has none. On the web host it shares
+# the messenger's origin, so a script injected into the messenger could act with an operator's
+# console session (security audit M10; raised again as A3 on 2026-12-09). Without a terminal, or
+# with --yes, it only warns: the new host needs DNS and TLS before it answers, so nothing is set.
+shroud_admin_offer_own_host() {
+  local web host suggestion="" answer=""
+  [[ -z "$(shroud_env_value ADMIN_HOST)" ]] || return 0
+  web="$(shroud_env_value WEB_PUBLIC_URL)"
+  host="${web#*://}"
+  host="${host%%/*}"
+  host="${host##*@}"
+  host="${host%%:*}"
+  host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+  # A name with a dot and a letter: not an IP address, not localhost.
+  if [[ "$host" == *.* && "$host" =~ [a-z] && "$host" =~ ^[a-z0-9.-]+$ && "$host" != *.localhost ]]; then
+    suggestion="admin.${host#www.}"
+  fi
+  warn "the admin console shares the messenger's origin (${web%/}/admin). A script injected into
+  the messenger could use an operator's console session. Give the console a host of its own."
+  if [[ ! -t 0 || "${SHROUD_SETUP_ASSUME_YES:-}" == "1" ]]; then
+    echo "  Set ADMIN_HOST=${suggestion:-admin.<your domain>} in .env, point its DNS record and TLS (or an"
+    echo "  NPM proxy host) at the web container like the web host, and rerun ./deploy.sh --admin."
+    return 0
+  fi
+  echo "  The host needs a DNS record and TLS (or an NPM proxy host) pointing at the web container,"
+  echo "  like the web host. Until then the console is unreachable; clear ADMIN_HOST in .env to undo."
+  if [[ -n "$suggestion" ]]; then
+    printf '  Console host [%s] (- keeps it at /admin): ' "$suggestion"
+  else
+    printf '  Console host, e.g. admin.example.com (empty keeps it at /admin): '
+  fi
+  # Ctrl-D keeps the console where it is.
+  read -r answer || answer="-"
+  answer="$(printf '%s' "$answer" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+  [[ -n "$answer" ]] || answer="$suggestion"
+  if [[ -z "$answer" || "$answer" == "-" ]]; then
+    echo "  Keeping the console at ${web%/}/admin."
+    return 0
+  fi
+  [[ "$answer" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] ||
+    die "not a host name: ${answer}. Use lowercase letters, digits, dots and dashes."
+  [[ "$answer" != "$host" ]] ||
+    die "the console's host must differ from the web host (${host})."
+  shroud_set_env_value ADMIN_HOST "$answer"
+  ok "ADMIN_HOST=${answer}: the web host now answers 404 on /admin and /api/admin."
+}
+
 shroud_admin_next() {
   local url user db count
   url="$(shroud_env_value ADMIN_PUBLIC_URL)"
@@ -313,6 +360,7 @@ shroud_admin_on() {
   if shroud_profile_enabled admin; then
     already=1
   fi
+  shroud_admin_offer_own_host
   # The address is settled before anything else is written, so a refused URL leaves .env alone.
   shroud_admin_set_public_url
   [[ -n "$(shroud_env_value ADMIN_PORT)" ]] || shroud_set_env_value ADMIN_PORT 8082

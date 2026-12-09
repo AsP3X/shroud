@@ -18,13 +18,13 @@ The sign-in cookie is `__Host-admin`. Browsers require that name to use `Path=/`
 
 ### A host of its own (recommended)
 
-On the web host, the console and the messenger share one origin: a script that ran in either one (a cross-site scripting bug) could use the operator's console session, or read the operator's messenger vault in the same browser. Give the console its own host name to separate them:
+On the web host, the console and the messenger share one origin: a script that ran in either one (a cross-site scripting bug) could use the operator's console session, or read the operator's messenger vault in the same browser. Give the console its own host name to separate them. While `ADMIN_HOST` is empty, `./deploy.sh --admin` (`.\deploy.ps1 -Admin`) warns about this and, from a terminal, offers `admin.` plus the web host; without a terminal or with `--yes` it only warns, because the new host needs DNS and TLS before it answers. By hand:
 
 1. Set `ADMIN_HOST` in `.env` to a lowercase host name, for example `admin.shroud-app.com`.
 2. Point its DNS record at the same machine as the web host, and give it TLS the same way: with `PROXY_MODE=npm`, add an NPM proxy host for it to `http://shroud-web:80`.
 3. Run `./deploy.sh --admin` (`.\deploy.ps1 -Admin`). `ADMIN_PUBLIC_URL` becomes `https://admin.shroud-app.com/admin`, with the web address's scheme and port.
 
-From then on the console answers only on that host (its `/` goes to `/admin/`), and the web host answers `404` on `/admin` and `/api/admin`. Setup links and the bootstrap link use the new address. Clearing `ADMIN_HOST` and deploying again puts the console back on the web host.
+From then on the console answers only on that host (its `/` goes to `/admin/`), and the web host answers `404` on `/admin` and `/api/admin`. Setup links and the bootstrap link use the new address. Clearing `ADMIN_HOST` and deploying again puts the console back on the web host. `npm run test:nginx` in `web/` checks this split against the nginx image (Docker required).
 
 Create the first operator after that. The link is shown once:
 

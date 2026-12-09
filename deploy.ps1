@@ -197,6 +197,42 @@ function Get-AdminPublicUrl {
     return "$($uri.Scheme)://$adminHost$port/admin"
 }
 
+# Offers the console a host of its own (ADMIN_HOST) while it has none. On the web host it shares
+# the messenger's origin, so a script injected into the messenger could act with an operator's
+# console session (security audit M10; raised again as A3 on 2026-12-09). Non-interactive, or with
+# -Yes, it only warns: the new host needs DNS and TLS before it answers, so nothing is set.
+function Request-AdminHost {
+    if (Get-EnvValue "ADMIN_HOST") { return }
+    $web = (Get-EnvValue "WEB_PUBLIC_URL")
+    if ($web) { $web = $web.TrimEnd('/') }
+    $webHost = Get-UrlHost $web
+    $suggestion = ""
+    if ($webHost -match '\.' -and $webHost -match '[a-z]' -and $webHost -match '^[a-z0-9.-]+$' -and
+        -not (Test-Loopback $webHost)) {
+        $suggestion = "admin." + ($webHost -replace '^www\.', '')
+    }
+    Write-Line "WARNING: the admin console shares the messenger's origin ($web/admin). A script injected into the messenger could use an operator's console session. Give the console a host of its own." "Yellow"
+    $shown = if ($suggestion) { $suggestion } else { "admin.<your domain>" }
+    if ($env:SHROUD_SETUP_ASSUME_YES -eq "1" -or [Console]::IsInputRedirected) {
+        Write-Host "  Set ADMIN_HOST=$shown in .env, point its DNS record and TLS (or an NPM proxy host) at the web container like the web host, and rerun .\deploy.ps1 -Admin."
+        return
+    }
+    Write-Host "  The host needs a DNS record and TLS (or an NPM proxy host) pointing at the web container, like the web host. Until then the console is unreachable; clear ADMIN_HOST in .env to undo."
+    $prompt = if ($suggestion) { "  Console host [$suggestion] (- keeps it at /admin)" } else { "  Console host, e.g. admin.example.com (empty keeps it at /admin)" }
+    $answer = ((Read-Host $prompt) -replace '\s', '').ToLowerInvariant()
+    if (-not $answer) { $answer = $suggestion }
+    if (-not $answer -or $answer -eq "-") {
+        Write-Host "  Keeping the console at $web/admin."
+        return
+    }
+    if ($answer -cnotmatch '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$') {
+        Write-Die "not a host name: $answer. Use lowercase letters, digits, dots and dashes."
+    }
+    if ($answer -eq $webHost) { Write-Die "the console's host must differ from the web host ($webHost)." }
+    Set-EnvValue "ADMIN_HOST" $answer
+    Write-Ok "ADMIN_HOST=${answer}: the web host now answers 404 on /admin and /api/admin."
+}
+
 # Writes that address into .env. A refused address leaves the profile unchanged when called first.
 function Set-AdminPublicUrl {
     $url = Get-AdminPublicUrl
@@ -891,6 +927,7 @@ if ($cmd -eq "admin") {
         "on" {
             if ($extra.Count -gt 0) { Write-Die "unexpected argument: $($extra -join ' ')" }
             $already = Test-ProfileEnabled "admin"
+            Request-AdminHost
             Set-AdminPublicUrl
             if (-not (Get-EnvValue "ADMIN_PORT")) { Set-EnvValue "ADMIN_PORT" "8082" }
             Enable-Profile "admin"

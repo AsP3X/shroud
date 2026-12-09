@@ -9,6 +9,7 @@
     "build:tls": "sh scripts/build-link-tls.sh",
     "preview": "vite preview",
     "test": "node scripts/selftest.mjs",
+    "test:nginx": "sh scripts/test-admin-host.sh",
     "typecheck": "tsc -b"
   },
   "dependencies": {
