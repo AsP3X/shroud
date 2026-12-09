@@ -173,6 +173,12 @@ def render_table(rows: Dict[str, Row], comparison: Optional[Dict[str, Tuple[floa
     return "\n".join(lines)
 
 
+def unfinished_references(clips: Dict[str, dict]) -> List[str]:
+    """Ids whose reference is empty although the model heard something: a `ref` still to be typed
+    (the free slots of `reading_set.py`), scored as pure insertions until it is."""
+    return sorted(id_ for id_, clip in clips.items() if not normalize(clip["ref"], clip["lang"]) and clip.get("hyp"))
+
+
 def worst(clips: Dict[str, dict], count: int) -> str:
     scored = sorted(_per_clip(clips).items(), key=lambda item: -item[1][1])[:count]
     out = []
@@ -191,6 +197,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     header, clips = load_run(args.run)
     rows = summarize(clips)
+    unfinished = unfinished_references(clips)
+    if unfinished:
+        print(f"Warning: {len(unfinished)} clip(s) have text but an empty reference, counted as insertions: {', '.join(unfinished)}", file=sys.stderr)
     print(f"Run: {args.run}  model {header.get('model', '?')}, language {header.get('language', '?')}")
     if args.other:
         header_b, clips_b = load_run(args.other)

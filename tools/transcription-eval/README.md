@@ -11,6 +11,7 @@ before it reaches a phone. Design: `docs/superpowers/specs/2026-12-01-transcript
 | `QwenRunner/` | SwiftPM tool `qwen-runner`: decodes a folder of clips exactly as `SherpaQwenEngine` does on iOS. It compiles the app's own Swift files by symlink (`QwenRunner/Sources/QwenRunnerKit/Shared/`). |
 | `score.py` | Scores a run (WER per language, CER for zh/ja/th) and compares two runs with a paired bootstrap. Python 3.9, standard library only. |
 | `smoke_set.py` | Builds a text-to-speech set with `say` to prove the pipeline end to end. |
+| `reading_set.py` | Writes the manifest and reading sheet for your own 25-clip set, so only recording is left. |
 | `test_score.py` | Unit tests for the scorer: `python3 -m unittest -v test_score`. |
 
 Nothing the harness reads or writes at run time lives in the repository.
@@ -34,6 +35,15 @@ from the 2026-11-30 spike's downloads after every hash was re-checked; to fill i
 the files of the catalogue's repositories at the pinned revisions and check them with `shasum -a 256`.
 
 ## A set of your own notes
+
+The quick way: `python3 reading_set.py --out "$SHROUD_EVAL_HOME/sets/mine"` writes a `manifest.json`
+with 25 clips whose references are already known (10 German and 8 English sentences with names,
+times and numbers, three passages longer than 20 s, four free slots) and `READ_ALOUD.md`, the sheet
+to record from. Record each line as one Voice Memo named after its id, AirDrop the `.m4a` files
+into the set folder, speak the four free slots as real notes and type what you said into their
+`ref`. Running the script again keeps the refs you typed and lists the files still missing.
+
+The general way, for notes you already have:
 
 1. Record 20 to 30 notes with the iPhone's Voice Memos app (AAC `.m4a` at 44.1 kHz, as Shroud
    records), one note per clip, in the languages you use, some with background noise, names and

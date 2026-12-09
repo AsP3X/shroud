@@ -127,6 +127,16 @@ class LoadRunTests(unittest.TestCase):
         self.assertIsNone(clips["b"]["hyp"])
 
 
+class UnfinishedReferenceTests(unittest.TestCase):
+    def test_clips_with_text_but_no_reference_are_listed(self):
+        clips = {
+            "a": _clip("a", "de", "", "hallo welt"),
+            "b": _clip("b", "de", "hallo", "hallo"),
+            "c": _clip("c", "en", "", ""),
+        }
+        self.assertEqual(score.unfinished_references(clips), ["a"])
+
+
 class TableTests(unittest.TestCase):
     def test_single_run_table_has_all_row(self):
         clips = {"a": _clip("a", "de", "eins zwei", "eins zwei")}
