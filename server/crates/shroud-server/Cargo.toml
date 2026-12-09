@@ -43,3 +43,8 @@ webpki-roots = "1"
 http-body-util = "0.1"
 tokio-tungstenite = "0.26"
 tower = { workspace = true, features = ["util"] }
+
+# Human: Deliberately not `workspace = true`: [workspace.lints] turns on clippy::pedantic, which this
+# crate has never been held to (about 900 findings), and CI runs clippy with -D warnings. The empty
+# table says so, which silences Cargo's missing_lints_inheritance warning (Cargo 1.100+).
+[lints]
