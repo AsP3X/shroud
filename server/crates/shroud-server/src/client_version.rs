@@ -250,6 +250,20 @@ impl ClientVersions {
     }
 }
 
+impl ClientVersions {
+    /// The app platforms with no minimum version, so every old build of them is still served.
+    ///
+    /// Human: Logged at boot. iOS builds before 1.1 and Android builds that predate the client
+    /// header accept forged unsigned messages; only a minimum keeps them off the server.
+    pub fn platforms_without_minimum(&self) -> Vec<&'static str> {
+        [("IOS", &self.ios), ("ANDROID", &self.android)]
+            .into_iter()
+            .filter(|(_, release)| release.minimum.is_none())
+            .map(|(platform, _)| platform)
+            .collect()
+    }
+}
+
 /// Refuses requests from apps below the operator's minimum with `426 UPDATE_REQUIRED`
 /// ([`ClientVersions::admits`]); health checks, `GET /client-version`, and
 /// `GET /auth/username-kdf` stay open to every build.
@@ -636,6 +650,39 @@ mod tests {
         assert!(versions.admits(Some("android/0.0.1")));
         assert!(!versions.admits(Some("android/unknown")));
         assert!(!versions.admits(None));
+    }
+
+    #[test]
+    fn platforms_without_a_minimum_are_named_for_the_boot_warning() {
+        assert_eq!(
+            from(&[]).unwrap().platforms_without_minimum(),
+            vec!["IOS", "ANDROID"]
+        );
+        assert_eq!(
+            from(&[("IOS_MIN_VERSION", "1.1"), ("IOS_LATEST_VERSION", "1.2")])
+                .unwrap()
+                .platforms_without_minimum(),
+            vec!["ANDROID"]
+        );
+        assert!(
+            from(&[("IOS_MIN_VERSION", "1.1"), ("ANDROID_MIN_VERSION", "0.2")])
+                .unwrap()
+                .platforms_without_minimum()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_spoofed_or_mangled_header_cannot_slip_an_old_app_past_the_minimum() {
+        let versions = from(&[("IOS_MIN_VERSION", "1.1"), ("ANDROID_MIN_VERSION", "0.2")]).unwrap();
+        assert!(!versions.admits(Some("IOS/9.9")));
+        assert!(!versions.admits(Some("ios /1.1")));
+        assert!(!versions.admits(Some("ios/1.0.9.9.9")));
+        assert!(!versions.admits(Some("ios/0x10")));
+        assert!(!versions.admits(Some("ios/-1")));
+        assert!(!versions.admits(Some("ios/4294967296")));
+        assert!(!versions.admits(Some("web/../../x")));
+        assert!(!versions.admits(Some(&format!("web/{}", "a".repeat(65)))));
     }
 
     #[test]

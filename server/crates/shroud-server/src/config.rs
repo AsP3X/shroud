@@ -289,6 +289,16 @@ impl Config {
         // Human: Handed to clients by `GET /client-version`, which prompts them to update.
         let client_versions =
             crate::client_version::client_versions(&|name| std::env::var(name).ok())?;
+        let unguarded = client_versions.platforms_without_minimum();
+        if !unguarded.is_empty() {
+            tracing::warn!(
+                platforms = ?unguarded,
+                "no minimum app version set: every old build of these apps is still served, \
+                 including iOS builds before 1.1 and Android builds that predate the client \
+                 header, which accept forged unsigned messages; set IOS_MIN_VERSION=1.1 and \
+                 ANDROID_MIN_VERSION to the current APK's version once those builds are out"
+            );
+        }
 
         // Human: Unset token means this process has no operator listener. A set token that
         // cannot be bound (bad port, or the public PORT) refuses startup instead of serving
