@@ -414,5 +414,37 @@ async function openVault(userId: string): Promise<void> {
   check(!cacheStore.has(WORKER_STATE), "and clearing again does not create it");
 }
 
+/* --- signed-in accounts that are not open (docs/web-account-switching-plan.md §8) -------------- */
+
+{
+  const switching = await import("./accountSwitch");
+  await reset();
+  // A and C signed in, B open.
+  seed(A);
+  seed(C);
+  for (const id of [A, C]) {
+    localStorage.setItem(
+      accountKey(id, "shroud.signed-in"),
+      JSON.stringify({ session: { token: "", user: { id, username: id.slice(0, 2), share_code: "s" }, device: { id: "d" } }, at: Date.now() - (id === A ? 1000 : 2000) }),
+    );
+  }
+  seed(B);
+  signIn(B);
+  check(switching.signedInAccounts().map((a) => a.userId).join() === `${B},${A},${C}`, "three signed in");
+
+  // A quiet wipe of a signed-in account that is not open takes it off the list with the rest.
+  await wipe.wipeAccountQuietly(C);
+  check(ofAccount(C) === "" && !switching.signedInAccounts().some((a) => a.userId === C), "C is gone, list included");
+
+  // The open account logs out: A keeps everything, and opens next, locked.
+  const aBefore = ofAccount(A);
+  const run = await runAll(wipe.wipeScope(B, true));
+  check(run.leftovers.length === 0 && ofAccount(B) === "", `B is erased: ${JSON.stringify(run.leftovers)}`);
+  check(ofAccount(A) === aBefore, "A's items, signed-in note included, byte for byte");
+  check(switching.promoteNextAccount() === A, "A opens next");
+  const open = JSON.parse(localStorage.getItem("shroud.session")!) as { user: { id: string } };
+  check(open.user.id === A && localStorage.getItem(accountKey(A, "shroud.signed-in")) === null, "A is the open account");
+}
+
 console.log("account wipe selftest ok");
 process.exit(0);

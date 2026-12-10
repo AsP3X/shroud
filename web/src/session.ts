@@ -22,6 +22,12 @@ const LOCKED_KEY = "shroud.locked";
 const TAB_LIVE_KEY = "shroud.tab-live";
 const LAST_ACTIVE_KEY = "shroud.last-active";
 const LOCK_HIDDEN_KEY = "shroud.lock-on-hidden";
+/**
+ * In this tab, an account was just signed out for its phrase (Forgot PIN and the like): until it
+ * signs in again, a reload must not open another signed-in account instead
+ * (docs/web-account-switching-plan.md §3).
+ */
+export const PHRASE_PENDING_KEY = "shroud.phrase-pending";
 /** Away this long → PIN on the next visit (not a full login). */
 const PIN_AFTER_MS = 12 * 60 * 60 * 1000;
 /** No activity this long → drop the token; next visit is a full login. The sealed chats stay. */
@@ -166,6 +172,7 @@ export function saveSession(session: Session): void {
   touchLastActive(true);
   saveDeviceAnchor(userId, { username: session.user.username, deviceId: session.device.id });
   setLocked(false);
+  sessionStorage.removeItem(PHRASE_PENDING_KEY);
   // The worker shows this account's pushes with their sender, and any other account's neutrally.
   void mirrorSignedIn();
 }
@@ -273,6 +280,7 @@ export function clearSession(): void {
   sessionStorage.removeItem(TOKEN_KEY);
   sessionStorage.removeItem(LOCKED_KEY);
   sessionStorage.removeItem(TAB_LIVE_KEY);
+  if (userId && keepsChats) sessionStorage.setItem(PHRASE_PENDING_KEY, userId.toLowerCase());
   // Nobody is signed in: the kept account's pushes no longer name their sender.
   void mirrorSignedIn();
 }

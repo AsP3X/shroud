@@ -54,4 +54,10 @@ session.clearSession();
 await settle();
 check(!cacheExists, "signing out tells the worker nobody is signed in");
 
+// The same sign-out notes, for this tab, that B waits for its phrase: a reload must not open
+// another signed-in account instead (docs/web-account-switching-plan.md §3). B's login ends it.
+check(sessionStorage.getItem(session.PHRASE_PENDING_KEY) === B, "this tab waits for B's phrase");
+session.saveSession({ token: "t-b2", user: { id: B, username: "b", share_code: "s" }, device: { id: "d" } } as never);
+check(sessionStorage.getItem(session.PHRASE_PENDING_KEY) === null, "B signed in again: nothing waits");
+
 console.log("worker state selftest ok");

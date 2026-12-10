@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import "@fontsource-variable/inter";
 import "./index.css";
+import { followAccountSwitches, promoteNextAccount } from "./accountSwitch";
 import { App } from "./App";
 import { installUpdateCheck } from "./appVersion";
 import { installRemovalMessages, removedWhileClosed, signalDeviceRemoved } from "./deviceRemoval";
@@ -24,6 +25,8 @@ void Promise.resolve(finishing)
   .catch(() => undefined)
   .then(() => mirrorSignedIn());
 followWipesInOtherTabs();
+// Another tab opening another account locks this one onto it: one open account per browser.
+followAccountSwitches();
 installTheme();
 installLogo();
 // A notification click routes to its chat — also the one that opened this window.
@@ -57,6 +60,9 @@ void removedWhileClosed().then(async (removed) => {
   // Media of a browser from before per-account storage moves into its account's database once
   // nothing is being wiped (plan §5.5). The page does not wait for it.
   else void Promise.resolve(finishing).catch(() => undefined).then(() => migrateMediaOnLoad());
+  // Nobody open (the open account logged out or was removed): the next signed-in account opens,
+  // locked, instead of the welcome page.
+  promoteNextAccount();
   root.render(
     <StrictMode>
       <BrowserRouter>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
+import { onAccountsChanged } from "./accountSwitch";
 import { forgetAwaitingPhrase } from "./awaitingPhrase";
 import { hasIdentity } from "./crypto/store";
 import { isVaultOpen } from "./crypto/vault";
@@ -25,6 +26,9 @@ import type { Session } from "./api/client";
 
 export function App() {
   const navigate = useNavigate();
+  // A switch changes which account `shroud.session` names: read it again.
+  const [, setAccountsVersion] = useState(0);
+  useEffect(() => onAccountsChanged(() => setAccountsVersion((n) => n + 1)), []);
   const loaded = loadSession();
   // The wipe drops the token before its first step, so a closed tab cannot come back signed
   // in. Hold the session we already had: a re-render in the middle would otherwise read an

@@ -1,6 +1,6 @@
 # Switching between signed-in accounts in the web client — implementation plan
 
-**Status:** proposed 2026-12-10. Step 1 is built. Builds on per-account storage
+**Status:** proposed 2026-12-10. Steps 1 (`48f96788`) and 2 are built. Builds on per-account storage
 ([web-account-storage-plan.md](./web-account-storage-plan.md), steps 1–9, deployed).
 **Design:** `design/webclient.quill`, approved 2026-12-10:
 
@@ -80,6 +80,39 @@ deletes it.
 
 **Never switch during a call.** With a call ringing or running, the switch entries are disabled
 with the hint "End the call to switch accounts". A switch closes the socket the call needs.
+
+**As built (step 2, 2026-12-10):**
+
+- **`accountStorage.ts`:** a new single, `SIGNED_IN_NAME = "shroud.signed-in"`, stored as
+  `shroud.a.<U>.signed-in`.
+- **`accountSwitch.ts`** provides:
+  - `signedInAccounts`, `canAddAccount` (`MAX_ACCOUNTS = 3`);
+  - `rememberOpenAccount`, `openAccount` (`opened`, `expired`, `unknown` or `busy`),
+    `promoteNextAccount`;
+  - `onAccountsChanged`, `blockSwitching` and `switchBlockedBy`;
+  - `followAccountSwitches`.
+- **One change from §3:** the open account is *remembered* (its facts copied, its vault
+  closed), and the next login or `openAccount` overwrites `shroud.session` in one write. The
+  pointer is never removed in between. Other tabs therefore see one change from A to B, and a
+  tab never promotes an account in the gap. `followAccountSwitches` follows exactly that: a
+  `storage` event whose old and new value name different accounts, or a `switch` on the
+  channel. A login where nobody was open, or the same account written again, is not a switch.
+- **`session.ts`:** `clearSession` writes the tab note `shroud.phrase-pending`, and `saveSession`
+  removes it.
+- **`main.tsx`:** follows other tabs from the start, and calls `promoteNextAccount()` before the
+  first render. `App` re-reads the session on `onAccountsChanged`.
+- **Not wired yet:** nothing registers `blockSwitching` for calls. That comes with the switch
+  entries in step 4.
+- **Tests:**
+  - `accountSwitch.selftest.ts`: remembering and opening keep every other account item byte for
+    byte; locked after a switch; the channel; the limit; a call blocks a switch; the 14-day rule;
+    promotion order, skipping a wipe and Forgot PIN; following other tabs;
+  - `accountWipe.selftest.ts`: a quiet wipe removes a remembered account, and logging out the
+    open account keeps the other byte for byte and promotes it;
+  - `workerState.selftest.ts`: the phrase-pending note.
+  The web suite has 66 files, all pass. Each of 11 deliberate breaks made a test fail. One
+  first got through (the open account listed twice right after it was remembered) and has a
+  check of its own now.
 
 ## 4. Server (N1): browsers may share one push endpoint
 

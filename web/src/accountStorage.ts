@@ -44,7 +44,12 @@ export const KEPT_NAME = "shroud.kept";
 export const LEGACY_POOL_KEY = "shroud.legacy-pool";
 /** A wipe of this account has started and is not yet verified (plan §4.3). Removed last. */
 export const WIPE_PENDING_NAME = "shroud.wipe-pending";
-const SINGLES = [TOKEN_HASH_NAME, DEVICE_ANCHOR_NAME, KEPT_NAME, WIPE_PENDING_NAME] as const;
+/**
+ * The account is signed in but not the open one: its session facts (no token: that stays sealed
+ * in its vault) and when it was last open. docs/web-account-switching-plan.md §2.
+ */
+export const SIGNED_IN_NAME = "shroud.signed-in";
+const SINGLES = [TOKEN_HASH_NAME, DEVICE_ANCHOR_NAME, KEPT_NAME, WIPE_PENDING_NAME, SIGNED_IN_NAME] as const;
 /** The media database every account shared before this layout (`crypto/mediaCache.ts`). */
 export const LEGACY_MEDIA_DB = "shroud-media";
 const MEDIA_DB_PREFIX = `${LEGACY_MEDIA_DB}.`;
