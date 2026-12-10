@@ -910,6 +910,75 @@ a { color: var(--accent-text); text-decoration: none; }
   transition: opacity 0.4s ease, transform 0.5s var(--ease);
 }
 .lock-account .avatar-sm { width: 26px; height: 26px; font-size: var(--fs-2xs); }
+
+/* Several accounts signed in (docs/web-account-switching-plan.md §5): the chip is a button, and
+   the list grows out of it (AccountSwitcher.tsx; timings in "Motion — Account switch"). */
+.acct-switch { position: relative; display: inline-flex; }
+.acct-chip {
+  border: 0; color: inherit; font: inherit; font-size: var(--fs-sm); font-weight: 600;
+  padding-right: 8px; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  transition: transform 90ms ease-out, opacity 0.4s ease;
+}
+.acct-chip:active { transform: scale(0.96); }
+.acct-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.acct-chip-avatar { display: inline-flex; }
+.acct-chip-avatar .avatar-sm { width: 26px; height: 26px; font-size: var(--fs-2xs); }
+.acct-chevron {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; border-radius: 10px;
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  color: var(--text-secondary);
+}
+.acct-chevron-turn { display: inline-flex; }
+.acct-panel {
+  position: absolute; top: 0; left: 0; z-index: 10;
+  width: 248px;
+  background: var(--surface-2);
+  border: 1px solid var(--separator);
+  border-radius: 14px;
+  box-shadow: var(--shadow-md);
+  text-align: left;
+  will-change: clip-path, transform;
+}
+.acct-panel-head {
+  display: flex; align-items: center; gap: 8px; width: max-content;
+  padding: 4px 8px 4px 4px; font-size: var(--fs-sm); font-weight: 600; cursor: pointer;
+}
+.acct-panel-head .avatar-sm { width: 26px; height: 26px; font-size: var(--fs-2xs); }
+.acct-list { display: flex; flex-direction: column; gap: 2px; padding: 2px 6px 6px; }
+.acct-row {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 8px 10px; border: 0; border-radius: var(--r-xs);
+  background: transparent; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer;
+}
+.acct-row:hover, .acct-row:focus-visible, .acct-row.is-open { background: var(--hover); }
+.acct-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.acct-row-who { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+.acct-row-who strong { font-size: var(--fs-base); font-weight: 600; }
+.acct-row-who span { font-size: var(--fs-xs); color: var(--text-secondary); }
+.acct-row-check { color: var(--accent-text); flex: none; }
+.lock-back {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 7px 14px; border-radius: 999px;
+  border: 1px solid var(--separator); background: transparent;
+  color: var(--text-primary); font: inherit; font-size: var(--fs-sm); font-weight: 600; cursor: pointer;
+  transition: transform 90ms ease-out;
+}
+.lock-back:active { transform: scale(0.96); }
+.lock-back svg { color: var(--text-secondary); }
+
+/* A whole line that rolls when it changes (RollLine.tsx): the old one leaves upwards. */
+.roll-line { display: inline-grid; vertical-align: top; }
+.roll-line > [aria-hidden] { grid-area: 1 / 1; }
+.roll-line-in { animation: roll-line-in var(--roll) backwards; }
+.roll-line-out { animation: roll-line-out var(--roll) forwards; pointer-events: none; }
+@keyframes roll-line-in { from { opacity: 0; transform: translateY(60%); } }
+@keyframes roll-line-out { to { opacity: 0; transform: translateY(-60%); } }
+@media (prefers-reduced-motion: reduce) {
+  .roll-line-in { animation: roll-fade-in 150ms ease-out backwards; }
+  .roll-line-out { animation: roll-fade-out 150ms ease-out forwards; }
+  .acct-chip:active, .lock-back:active { transform: none; }
+}
 .lock-trust {
   margin: 4px 0 0;
   display: inline-flex; align-items: center; gap: 6px;

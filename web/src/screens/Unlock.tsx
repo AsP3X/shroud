@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Delete, KeyRound, Lock, LockOpen, ShieldCheck } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { ArrowLeft, Check, Delete, KeyRound, Lock, LockOpen, ShieldCheck } from "lucide-react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { sessionUserId } from "../accountStorage";
+import { openAccount, signedInAccounts, switchBlockedBy } from "../accountSwitch";
+import { AccountSwitcher } from "../components/AccountSwitcher";
+import { RollLine } from "../components/RollLine";
+import { SNAP, reducedMotion } from "../motion/spring";
 import { askSessionRemoved, readTokenHash, signalDeviceRemoved } from "../deviceRemoval";
 import { Avatar } from "../components/Avatar";
 import { BrandMark } from "../components/BrandMark";
@@ -30,9 +34,17 @@ async function removedFromAccount(): Promise<boolean> {
   return true;
 }
 
+/** Who was open before a switch: the screen offers the way back to it. */
+type SwitchedFrom = { userId: string; username: string };
+
 export function Unlock() {
   const navigate = useNavigate();
+  const location = useLocation();
   const session = loadSession();
+  const [switchedFrom, setSwitchedFrom] = useState<SwitchedFrom | null>(
+    () => (location.state as { switchedFrom?: SwitchedFrom } | null)?.switchedFrom ?? null,
+  );
+  const card = useRef<HTMLDivElement>(null);
   const creating = Boolean(session && !hasPin(session.user.id));
   const [phase, setPhase] = useState<"enter" | "confirm">("enter");
   const [pin, setPinValue] = useState("");
@@ -58,6 +70,22 @@ export function Unlock() {
       mounted.current = false;
     };
   }, []);
+
+  // Another account opened here (a switch): its PIN starts empty, and nothing of the last one's
+  // attempt carries over.
+  const shownUser = session?.user.id;
+  const firstShown = useRef(shownUser);
+  useEffect(() => {
+    if (shownUser === firstShown.current) return;
+    firstShown.current = shownUser;
+    pinAttempt.current += 1;
+    inflight.current = false;
+    setPinValue("");
+    setFirstPin("");
+    setPhase("enter");
+    setError(null);
+    setConfirmReset(false);
+  }, [shownUser]);
 
   const fail = useCallback((message: string) => {
     setError(message);
@@ -232,25 +260,59 @@ export function Unlock() {
     navigate("/login", { replace: true });
   }
 
+  /** Opens another signed-in account here, locked: its own PIN comes next (plan §5). */
+  function pickAccount(userId: string): boolean {
+    if (!session || busy) return false;
+    const from = { userId: session.user.id.toLowerCase(), username: session.user.username };
+    const outcome = openAccount(userId);
+    if (outcome === "opened") {
+      setSwitchedFrom(switchedFrom?.userId === userId ? null : from);
+      if (!reducedMotion()) {
+        card.current?.animate([{ transform: "scale(1)" }, { transform: "scale(0.982)", offset: 0.3 }, { transform: "scale(1)" }], {
+          duration: SNAP.ms,
+          easing: "ease-out",
+        });
+      }
+      return true;
+    }
+    if (outcome === "expired") {
+      navigate("/login", {
+        replace: true,
+        state: { notice: "That account was away for more than 14 days. Sign in with its password and encryption phrase." },
+      });
+      return false;
+    }
+    if (outcome === "busy") setError(switchBlockedBy() ?? "Can’t switch accounts right now.");
+    return false;
+  }
+
+  const accounts = signedInAccounts();
   const username = session.user.username;
   const verified = choreography !== "idle";
+  const switching = Boolean(switchedFrom) && !creating;
   const title =
     creating && phase === "confirm"
       ? "Confirm your PIN"
       : creating
         ? "Choose a PIN"
-        : "Chats are locked";
+        : switching
+          ? `Switch to @${username}`
+          : "Chats are locked";
   const lede =
     creating && phase === "confirm"
       ? "Enter the same 6 digits again."
       : creating
         ? "This PIN encrypts and unlocks Shroud in this browser. Idle and hidden tabs lock after 5 minutes."
-        : "Your messages stay encrypted in this browser until you unlock them. Idle and hidden tabs lock after 5 minutes.";
+        : switching
+          ? `Enter the PIN @${username} chose on this browser. @${switchedFrom!.username}’s chats are locked until you switch back.`
+          : "Your messages stay encrypted in this browser until you unlock them. Idle and hidden tabs lock after 5 minutes.";
   const cardLabel = creating
     ? phase === "confirm"
       ? "Repeat the 6 digits"
       : "Pick 6 digits"
-    : "Enter your 6-digit PIN";
+    : switching
+      ? `Enter @${username}’s PIN`
+      : "Enter your 6-digit PIN";
 
   return (
     <div
@@ -279,21 +341,51 @@ export function Unlock() {
           </span>
         </div>
 
-        <span className="lock-account">
-          <Avatar name={username} seed={session.user.id} size="sm" />
-          <span>@{username}</span>
-          <span className="sr-only">is signed in</span>
-        </span>
-        <h1>{title}</h1>
-        <p className="lede">{lede}</p>
+        {!creating && accounts.length > 1 && !verified ? (
+          <AccountSwitcher accounts={accounts} onPick={pickAccount} />
+        ) : (
+          <span className="lock-account">
+            <Avatar name={username} seed={session.user.id} size="sm" />
+            <span>@{username}</span>
+            <span className="sr-only">is signed in</span>
+          </span>
+        )}
+        <h1>
+          <RollLine text={title} />
+        </h1>
+        <p className="lede">
+          <RollLine text={lede} />
+        </p>
         <p className="lock-trust">
           <KeyRound size={12} aria-hidden="true" />
-          Keys never leave this browser
+          {accounts.length > 1 ? "Each account here has its own PIN" : "Keys never leave this browser"}
         </p>
+        {switching && switchedFrom ? (
+          <button
+            type="button"
+            className="lock-back"
+            disabled={busy}
+            onPointerDown={(event) => {
+              if (event.button !== 0) return;
+              event.preventDefault();
+              pickAccount(switchedFrom.userId);
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" && event.key !== " ") return;
+              event.preventDefault();
+              pickAccount(switchedFrom.userId);
+            }}
+          >
+            <ArrowLeft size={14} aria-hidden="true" />
+            Back to @{switchedFrom.username}
+          </button>
+        ) : null}
       </div>
 
-      <div className="lock-card">
-        <p className="lock-card-label">{cardLabel}</p>
+      <div className="lock-card" ref={card}>
+        <p className="lock-card-label">
+          <RollLine text={cardLabel} />
+        </p>
         <div
           className={`lock-dots${shake ? " shake" : ""}`}
           role="img"

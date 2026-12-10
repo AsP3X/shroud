@@ -187,6 +187,34 @@ from another account.
   "Switch to @U" and shows "Back to @U0", which calls `openAccount(U0)`.
 - "Use encryption phrase instead" and Forgot PIN apply to the open account, as today.
 
+**As built (step 3, 2026-12-10):**
+
+- **New files:**
+  - `components/AccountSwitcher.tsx`: the chip and its list;
+  - `components/RollLine.tsx`: the rolling headline, lede and keypad label;
+  - `motion/spring.ts`, `motion/fly.ts`, and `motion/spring.selftest.ts`.
+- **Differences from the plan:**
+  - Add account is not in the list yet; it comes with step 4.
+  - `ContextMenu` keeps its own `fly` for now. `motion/fly.ts` is new, and the two are merged
+    in step 4, when the menu gets its accounts section.
+  - With several accounts, the trust line reads "Each account here has its own PIN".
+- **A fix to step 2, found in the browser check:** `finishWipeOnLoad` runs before
+  `promoteNextAccount`. It took a load with signed-in accounts but nobody open for data a past
+  logout left behind, and swept the whole browser. `accountPresence.signedInHere` now protects
+  those accounts: `hasOrphanedAccountData` and `leftoverAccounts` treat them like kept ones.
+  `accountSwitch.selftest.ts` checks both, and two deliberate breaks each made it fail.
+- **Browser check** (throwaway server and database, incognito tabs). Two accounts were signed in,
+  each with its own PIN:
+  - a reload with nobody open promoted the last account, locked, with its data intact;
+  - the list opened from the chip, and closed on a press outside and on Escape, with focus back
+    on the chip;
+  - picking the other account flew its avatar into the chip and left no clone, and the screen
+    read "Switch to @…" with "Back to @…";
+  - the other account's PIN was refused ("Wrong PIN. 9 attempts left."), and its own opened its
+    chats;
+  - a second tab followed each switch and stayed locked;
+  - the first account still opened with its PIN after the switch back.
+
 ## 6. Account menu (`components/Rail.tsx`, `components/ContextMenu.tsx`)
 
 - **The header becomes the accounts section ("Account menu · Accounts"):**
