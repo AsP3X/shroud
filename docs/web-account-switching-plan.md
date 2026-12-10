@@ -282,6 +282,31 @@ from another account.
 - **Logout** confirmation copy is unchanged ("Log out of Shroud?"); it still says what is deleted
   for this account. The reload lands on the next account's lock screen.
 
+**As built (step 5, 2026-12-10):** the mobile frames in `design/webclient.quill` turned into code,
+so this step is a `TASK:` rather than `DOCS:`.
+
+- **Settings → Account** (`components/settings/AccountView.tsx`) opens with a new profile card
+  (card D): a tinted band, the avatar over its edge, and the QR code and invite link as two round
+  icon buttons (labelled and titled "Show QR code" / "Copy invite link"; a copied link is
+  announced). Under it, **Other accounts** lists the other signed-in accounts ("@alice · PIN to
+  switch") and Add account, with the note on PINs and the limit. It shows on desktop too. A row
+  switches through the shell's `switchAccount`, the same flow as the account menu; the drained
+  avatar is a picture of the row's avatar. The call guard and the 3-account limit apply as in the
+  menu. The list re-reads on `onAccountsChanged`.
+- **Lock screen on a phone** (≤900px, where the rail and its account menu are gone): the chip
+  opens `components/AccountSheet.tsx`, a bottom sheet over a scrim, instead of the list that grows
+  from the chip. It rises on SNAP and closes on the scrim, Escape, a drag down past 80px or a
+  flick. Rows are 60px with 40px avatars; the open one says "current". Crossing the breakpoint
+  while it is open closes it.
+- **Add account** (`AuthLayout` `plain`): when adding, a phone shows no logo or tagline and the
+  form starts at the top with Back. The subtitle ends "…switch between them from the account
+  menu" on desktop and "…in Settings" on a phone.
+- Browser check (throwaway Postgres and server, incognito profile): one account shows only Add
+  account; a second one appears under Other accounts; the Settings row lands on that account's
+  "Switch to @…" screen with "Back to @…"; the phone sheet opens flush with the bottom, closes on
+  the scrim, a short drag springs back and a long one closes, Escape closes, picking an account
+  switches the chip; Add account on a phone shows the new layout and copy.
+
 ## 9. Motion (`web/src/motion/`)
 
 - `spring.ts` samples a spring into a `linear()` easing, with a cubic fallback where `linear()`
@@ -300,7 +325,7 @@ from another account.
 | 2 | Web: signed-in accounts and switching primitives (§2, §3), no UI; `accountSwitch.selftest.ts` | `TASK: Keep several web accounts signed in and switch the open one.` |
 | 3 | Web: lock screen switcher and switch PIN screen with their motion (§5, §9) | `TASK: Switch accounts from the web lock screen with each account's PIN.` |
 | 4 | Web: account menu, Add account, limit, logout promotes (§6–§8). Quill first: the menu's disabled Add account at 3 accounts, the "End the call to switch accounts" hint on the switch rows, and the storyboard's sequence 4 dimming fully to black (§6) | `TASK: Add and switch web accounts from the account menu.` |
-| 5 | Mobile frames in Quill, docs (`web-client.md`, this plan "as built"), browser check | `DOCS: …` |
+| 5 | Mobile frames in Quill and their code (profile card, Other accounts, phone sheet, Add account on a phone), docs (`web-client.md`, this plan "as built"), browser check | `TASK: Switch web accounts from Settings and a phone sheet.` |
 
 Steps 1 and 2 can be built in either order. Step 3 needs step 2. Step 4 needs steps 2 and 3. I
 stop for your approval and the commit after each step, as before.

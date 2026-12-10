@@ -41,6 +41,7 @@ export function AuthLayout({
   onBack,
   backLabel = "Back",
   footer,
+  plain = false,
   children,
 }: {
   title: string;
@@ -50,6 +51,9 @@ export function AuthLayout({
   onBack?: () => void;
   backLabel?: string;
   footer?: ReactNode;
+  /** Adding another account: the person already uses Shroud, so a phone shows no logo or
+   * tagline above the form ("Mobile — Add account"). */
+  plain?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -85,11 +89,15 @@ export function AuthLayout({
       </aside>
 
       <main className="auth-panel">
-        <div className="auth-card">
-          <span className="auth-mark auth-mark-compact" aria-hidden="true">
-            <BrandMark size={52} />
-          </span>
-          <p className="auth-mobile-kicker">Private messaging, fully encrypted</p>
+        <div className={plain ? "auth-card plain" : "auth-card"}>
+          {plain ? null : (
+            <>
+              <span className="auth-mark auth-mark-compact" aria-hidden="true">
+                <BrandMark size={52} />
+              </span>
+              <p className="auth-mobile-kicker">Private messaging, fully encrypted</p>
+            </>
+          )}
           {onBack ? (
             <button type="button" className="auth-back" onClick={onBack}>
               <ChevronLeft size={16} aria-hidden="true" />

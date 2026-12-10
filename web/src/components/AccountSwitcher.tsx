@@ -4,17 +4,21 @@ import { canAddAccount, type SignedInAccount } from "../accountSwitch";
 import { displayName } from "../format";
 import { flyTo, snapshot, takeHandOff, type Snapshot } from "../motion/fly";
 import { CLOSE_EASE, CLOSE_MS, SNAP, reducedMotion } from "../motion/spring";
+import { AccountSheet, type AccountSheetHandle } from "./AccountSheet";
 import { Avatar } from "./Avatar";
 import { RollLine } from "./RollLine";
 
 /** The list's width; the chip grows into it. */
 const PANEL_W = 248;
+/** Where the rail gives way to the tab bar: the list becomes a bottom sheet. */
+const PHONE = "(max-width: 900px)";
 
 /**
  * The lock screen's account chip, with several accounts signed in on this browser: pressed, it
  * grows into the list of them ("Desktop — Unlock · Choose account", "Motion — Account switch"
- * sequences 1 and 2). Picking another account asks the parent to open it; the picked avatar then
- * flies into the chip. Closes on the chip, Escape, or any press outside.
+ * sequences 1 and 2). On a phone it opens a bottom sheet instead (AccountSheet). Picking another
+ * account asks the parent to open it; the picked avatar then flies into the chip. Closes on the
+ * chip, Escape, or any press outside.
  */
 export function AccountSwitcher({
   accounts,
@@ -37,6 +41,20 @@ export function AccountSwitcher({
   /** The picked avatar, on its way into the chip once the chip shows the new account. */
   const flight = useRef<Snapshot | null>(null);
   const closing = useRef(false);
+  const sheet = useRef<AccountSheetHandle>(null);
+  const [phone, setPhone] = useState(() => typeof matchMedia === "function" && matchMedia(PHONE).matches);
+
+  useEffect(() => {
+    if (typeof matchMedia !== "function") return;
+    const query = matchMedia(PHONE);
+    const onChange = () => {
+      setPhone(query.matches);
+      // The open list belongs to the other layout: put it away rather than morph between them.
+      setExpanded(false);
+    };
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
 
   /** Where the panel starts and ends: clipped to the chip, then the whole list centred under it. */
   const geometry = useCallback(() => {
@@ -70,7 +88,7 @@ export function AccountSwitcher({
     );
   }, [expanded, geometry]);
 
-  const close = useCallback(() => {
+  const closePanel = useCallback(() => {
     const node = panel.current;
     if (!node || closing.current) return;
     closing.current = true;
@@ -96,11 +114,19 @@ export function AccountSwitcher({
     shrink.oncancel = done;
   }, [geometry]);
 
+  const close = useCallback(() => {
+    if (phone) sheet.current?.close();
+    else closePanel();
+  }, [phone, closePanel]);
+
   // A press anywhere outside closes it, and so does Escape; focus goes back to the chip.
   useEffect(() => {
     if (!expanded) return;
     const onDown = (event: PointerEvent) => {
-      if (!panel.current?.contains(event.target as Node)) close();
+      const box = phone ? sheet.current?.element() : panel.current;
+      // The sheet's scrim closes it itself.
+      if (phone && (event.target as Element | null)?.closest?.(".acct-sheet-layer")) return;
+      if (!box?.contains(event.target as Node)) close();
     };
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape") return;
@@ -110,12 +136,12 @@ export function AccountSwitcher({
     };
     document.addEventListener("pointerdown", onDown, true);
     document.addEventListener("keydown", onKey);
-    panel.current?.querySelector<HTMLElement>(".acct-row:not([aria-checked='true'])")?.focus();
+    if (!phone) panel.current?.querySelector<HTMLElement>(".acct-row:not([aria-checked='true'])")?.focus();
     return () => {
       document.removeEventListener("pointerdown", onDown, true);
       document.removeEventListener("keydown", onKey);
     };
-  }, [expanded, close]);
+  }, [expanded, close, phone]);
 
   // Arrived from the account menu: the avatar it left on screen flies into the chip, folded into
   // the avatar's circle until it lands, and the chip unfolds out of it (sequence 4).
@@ -185,7 +211,7 @@ export function AccountSwitcher({
         ref={chip}
         type="button"
         className="lock-account acct-chip"
-        aria-haspopup="menu"
+        aria-haspopup={phone ? "dialog" : "menu"}
         aria-expanded={expanded}
         aria-label={`@${current.username} is signed in. Switch account`}
         onPointerDown={(event) => {
@@ -206,7 +232,17 @@ export function AccountSwitcher({
           <ChevronDown size={14} />
         </span>
       </button>
-      {expanded ? (
+      {expanded && phone ? (
+        <AccountSheet
+          ref={sheet}
+          accounts={accounts}
+          canAdd={canAddAccount()}
+          onPick={pick}
+          onAdd={onAdd}
+          onClosed={() => setExpanded(false)}
+        />
+      ) : null}
+      {expanded && !phone ? (
         <div ref={panel} className="acct-panel">
           <div
             className="acct-panel-head"

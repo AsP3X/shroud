@@ -2773,6 +2773,8 @@ export function AppShell({ session }: { session: Session }) {
                 mutedChats={mutedChats}
                 onUnmute={(peerId) => setChatMute(peerId, "off")}
                 onDismissLocked={lockDelete}
+                onSwitchAccount={switchAccount}
+                onAddAccount={() => navigate("/add-account")}
               />
             </Suspense>
           </ChunkBoundary>

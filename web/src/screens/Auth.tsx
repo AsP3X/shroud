@@ -276,10 +276,17 @@ export function Auth({ adding = false }: { adding?: boolean }) {
       <AuthLayout
         title={adding ? "Add an account" : "Welcome back"}
         subtitle={
-          adding && openBefore
-            ? `Sign in to another account on this browser. @${openBefore.user.username} stays signed in; switch between them from the account menu.`
-            : "Use the same username and password as on your phone."
+          adding && openBefore ? (
+            <>
+              Sign in to another account on this browser. @{openBefore.user.username} stays signed in, and you can
+              switch between them <span className="only-desktop">from the account menu</span>
+              <span className="only-phone">in Settings</span>.
+            </>
+          ) : (
+            "Use the same username and password as on your phone."
+          )
         }
+        plain={adding}
         step={1}
         steps={2}
         onBack={adding ? () => navigate("/app", { replace: true }) : () => go("/", { direction: "back" })}
@@ -352,6 +359,7 @@ export function Auth({ adding = false }: { adding?: boolean }) {
 
   return (
     <AuthLayout
+      plain={adding}
       title={creatingPhrase ? "Your new phrase" : "Encryption phrase"}
       subtitle={
         creatingPhrase

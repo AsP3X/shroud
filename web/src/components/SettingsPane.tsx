@@ -7,6 +7,7 @@ import type { IdentityMaterial } from "../crypto/identity";
 import { DEVICE_LIMIT } from "../deviceLimit";
 import { displayName } from "../format";
 import { useNotificationPrefs } from "../notifications/prefs";
+import type { Snapshot } from "../motion/fly";
 import { useThemePref } from "../theme";
 import { Avatar } from "./Avatar";
 import { LogoutDialog } from "./LogoutDialog";
@@ -48,6 +49,8 @@ export function SettingsPane({
   mutedChats,
   onUnmute,
   onDismissLocked,
+  onSwitchAccount,
+  onAddAccount,
 }: {
   session: Session;
   identity: IdentityMaterial | null;
@@ -66,6 +69,9 @@ export function SettingsPane({
   onUnmute: (peerId: string) => Promise<void>;
   /** Delete account is running: the shell must not switch away from settings. */
   onDismissLocked: (locked: boolean) => void;
+  /** Settings → Account → Other accounts: the same switch as the account menu's. */
+  onSwitchAccount: (userId: string, drained: Promise<Snapshot | null>) => void;
+  onAddAccount: () => void;
 }) {
   const [route, setRoute] = useState<SettingsRoute>("account");
   /* A phone shows the list until a section is picked, and again after Back. */
@@ -245,6 +251,8 @@ export function SettingsPane({
               onLogout={() => setConfirmLogout(true)}
               onDeleteAccount={() => setRoute("delete-account")}
               onUnauthorized={forceLogout}
+              onSwitchAccount={onSwitchAccount}
+              onAddAccount={onAddAccount}
             />
           ) : null}
           {route === "devices" ? (
