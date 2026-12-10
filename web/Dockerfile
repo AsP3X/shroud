@@ -39,7 +39,10 @@ RUN wget -qO- "https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz" | tar x
 FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS builder
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci
+# onnxruntime-node (pulled in by @huggingface/transformers) downloads CUDA binaries from a Microsoft
+# server on install. The browser build never loads it (it uses onnxruntime-web), so skip the
+# download: it only slows the build and fails it whenever that server is unreachable.
+RUN ONNXRUNTIME_NODE_INSTALL=skip npm ci
 COPY . .
 COPY --from=link-tls /build/src/linkPreview/tls ./src/linkPreview/tls
 # The build id ./deploy.sh also hands the API; a tab built from another one is offered a reload.
