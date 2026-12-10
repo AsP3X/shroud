@@ -45,6 +45,7 @@ const { accountKey } = await import("./accountStorage");
 const switching = await import("./accountSwitch");
 const { keptAccounts } = await import("./awaitingPhrase");
 const { PHRASE_PENDING_KEY } = await import("./session");
+const { hasOrphanedAccountData, leftoverAccounts } = await import("./deviceWipe");
 
 function check(ok: boolean, message: string): void {
   if (!ok) throw new Error(message);
@@ -146,6 +147,15 @@ setAt(A, Date.now() - 2 * DAY);
 setAt(C, Date.now() - 1 * DAY);
 check(switching.signedInAccounts().map((a) => a.userId).join() === `${B},${C},${A}`, "most recently open first");
 localStorage.removeItem("shroud.session"); // B logged out
+// The load-time sweep runs before anything opens: signed-in accounts are nobody's leftovers.
+const bKept = localStorage.getItem(accountKey(B, "shroud.kept"))!;
+localStorage.removeItem(accountKey(B, "shroud.kept")); // no account waits for its phrase either
+check(!hasOrphanedAccountData(localStorage), "with nobody open, the signed-in accounts keep the browser from a sweep");
+localStorage.setItem(accountKey(B, "shroud.kept"), bKept);
+const D = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+localStorage.setItem(accountKey(D, "shroud.identity." + D), "e1.left-behind"); // a sign-out from before vaults
+check(leftoverAccounts(localStorage).join() === D, "only an account nobody keeps is a leftover; the signed-in ones stay");
+localStorage.removeItem(accountKey(D, "shroud.identity." + D));
 sessionStorage.setItem(PHRASE_PENDING_KEY, B);
 check(switching.promoteNextAccount() === null, "not while this tab waits for an account's phrase");
 sessionStorage.removeItem(PHRASE_PENDING_KEY);

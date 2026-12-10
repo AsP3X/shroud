@@ -12,7 +12,7 @@ import {
   TOKEN_HASH_NAME,
   WIPE_PENDING_NAME,
 } from "./accountStorage";
-import { isPreservedStorageKey, othersHere } from "./accountPresence";
+import { isPreservedStorageKey, othersHere, signedInHere } from "./accountPresence";
 import { api, ApiError } from "./api/client";
 import { clearRemovalMarker } from "./deviceRemoval";
 import { AWAITING_PHRASE_KEY, keptAccounts } from "./awaitingPhrase";
@@ -172,8 +172,8 @@ export function removeKeys(store: KeyStore, match: (key: string) => boolean): nu
  * Account data with no session to go with it, and nothing else in the browser to keep: a logout
  * from before this code existed, or a wipe that never finished. Either way it belongs to nobody
  * who is signed in, and the whole browser is swept, as it always was. Sealed chats that wait for
- * their phrase (`awaitingPhrase.ts`), and a legacy pool waiting for its accounts, are not that,
- * unless a wipe had already started.
+ * their phrase (`awaitingPhrase.ts`), accounts signed in but not open (`accountSwitch.ts`) and a
+ * legacy pool waiting for its accounts are not that, unless a wipe had already started.
  */
 export function hasOrphanedAccountData(store: KeyStore): boolean {
   const keys = storageKeys(store);
@@ -182,20 +182,21 @@ export function hasOrphanedAccountData(store: KeyStore): boolean {
   if (keys.includes(SESSION_KEY)) return false;
   if (keys.includes(PENDING_KEY)) return true;
   if (keptAccounts(store).length > 0 || keys.includes(LEGACY_POOL_KEY)) return false;
+  if (signedInHere(store).length > 0) return false;
   return keys.some(isAccountKey);
 }
 
 /**
- * Accounts with no session and no mark while another account is kept: leftovers of a sign-out
- * without a vault, or sealed items nothing can open. They are erased one account at a time; the
- * kept accounts, the legacy pool and the browser's own items stay.
+ * Accounts with no session and no mark while another account is kept or signed in: leftovers of a
+ * sign-out without a vault, or sealed items nothing can open. They are erased one account at a
+ * time; the kept and signed-in accounts, the legacy pool and the browser's own items stay.
  */
 export function leftoverAccounts(store: KeyStore): string[] {
   const keys = storageKeys(store);
   if (keys.includes(SESSION_KEY) || keys.includes(PENDING_KEY)) return [];
-  const kept = keptAccounts(store);
-  if (kept.length === 0 && !keys.includes(LEGACY_POOL_KEY)) return [];
-  return storedAccounts(store).filter((userId) => !kept.includes(userId));
+  const stay = [...keptAccounts(store), ...signedInHere(store)];
+  if (stay.length === 0 && !keys.includes(LEGACY_POOL_KEY)) return [];
+  return storedAccounts(store).filter((userId) => !stay.includes(userId));
 }
 
 /** What `verify` found in local storage besides the markers; `match` narrows it to one account. */

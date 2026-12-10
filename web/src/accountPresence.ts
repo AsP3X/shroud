@@ -3,6 +3,7 @@ import {
   parseAccountKey,
   parseLegacyName,
   sessionUserId,
+  SIGNED_IN_NAME,
   WIPE_PENDING_NAME,
   type ReadStore,
 } from "./accountStorage";
@@ -55,6 +56,21 @@ export function accountsHere(store: ReadStore = localStorage): string[] {
   const session = sessionUserId(store);
   if (session) here.add(session);
   return [...here];
+}
+
+/**
+ * Accounts signed in here but not open (`accountSwitch.ts`): each keeps its token sealed in its
+ * own vault while another account, or nobody, is open. They belong to someone signed in, so a
+ * load with no session never sweeps them as leftovers.
+ */
+export function signedInHere(store: ReadStore = localStorage): string[] {
+  const found = new Set<string>();
+  for (const key of keysOf(store)) {
+    if (!key.startsWith(ACCOUNT_PREFIX)) continue;
+    const parsed = parseAccountKey(key);
+    if (parsed?.userId && parsed.logicalName === SIGNED_IN_NAME) found.add(parsed.userId);
+  }
+  return [...found];
 }
 
 /** The accounts here other than `userId`. */
