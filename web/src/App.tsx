@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { onAccountsChanged } from "./accountSwitch";
 import { forgetAwaitingPhrase } from "./awaitingPhrase";
 import { hasIdentity } from "./crypto/store";
@@ -26,6 +26,10 @@ import type { Session } from "./api/client";
 
 export function App() {
   const navigate = useNavigate();
+  const location = useLocation();
+  // Create an account, reached from Add account (which keeps to the limit): the open account
+  // stays signed in beside it. Not re-checked here: the new account counts once it is saved.
+  const addingSignUp = Boolean((location.state as { adding?: boolean } | null)?.adding);
   // A switch changes which account `shroud.session` names: read it again.
   const [, setAccountsVersion] = useState(0);
   useEffect(() => onAccountsChanged(() => setAccountsVersion((n) => n + 1)), []);
@@ -98,6 +102,9 @@ export function App() {
   useEffect(() => {
     if (!sessionToken || !keyed || needsPinSetup || removal) return;
     return installAutoLock(() => {
+      // Already there (a switch just opened another account, with the route state saying which
+      // it came from): a second visit would drop that state.
+      if (window.location.pathname === "/unlock") return;
       navigate("/unlock", { replace: true });
     });
   }, [sessionToken, keyed, needsPinSetup, navigate, removal]);
@@ -137,10 +144,14 @@ export function App() {
             )
           }
         />
+        {/* Another account beside the open one (docs/web-account-switching-plan.md §7). */}
+        <Route path="/add-account" element={session ? <Auth adding /> : <Navigate to="/login" replace />} />
         <Route
           path="/signup"
           element={
-            keyed ? (
+            addingSignUp && session ? (
+              <SignUp />
+            ) : keyed ? (
               <Navigate to="/app" replace />
             ) : session ? (
               <Navigate to="/login" replace />

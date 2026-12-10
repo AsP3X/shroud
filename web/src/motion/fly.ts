@@ -23,7 +23,10 @@ export function snapshot(source: HTMLElement): Snapshot {
 /** Flies a snapshot onto `target` (hidden meanwhile). Resolves once the target shows again. */
 export function flyTo(shot: Snapshot, target: HTMLElement, spring: Spring = FLIGHT): Promise<void> {
   const to = target.getBoundingClientRect();
-  if (reducedMotion() || to.width === 0 || typeof shot.clone.animate !== "function") return Promise.resolve();
+  if (reducedMotion() || to.width === 0 || typeof shot.clone.animate !== "function") {
+    shot.clone.remove();
+    return Promise.resolve();
+  }
   target.style.visibility = "hidden";
   document.body.appendChild(shot.clone);
   const scale = to.width / shot.rect.width;
@@ -43,4 +46,36 @@ export function flyTo(shot: Snapshot, target: HTMLElement, spring: Spring = FLIG
     animation.onfinish = land;
     animation.oncancel = land;
   });
+}
+
+/* --- across a route change ----------------------------------------------------------------- */
+
+/** How long a handed-off clone waits for the next screen before it goes on its own. */
+const HAND_OFF_MS = 1500;
+let pending: { shot: Snapshot; timer: number } | null = null;
+
+function dropHandOff(): void {
+  if (!pending) return;
+  window.clearTimeout(pending.timer);
+  pending.shot.clone.remove();
+  pending = null;
+}
+
+/**
+ * Leaves `shot` on screen where it is, over everything, while the route changes under it; the
+ * next screen takes it with `takeHandOff` and flies it on. One at a time; unclaimed, it goes.
+ */
+export function handOff(shot: Snapshot): void {
+  dropHandOff();
+  document.body.appendChild(shot.clone);
+  pending = { shot, timer: window.setTimeout(dropHandOff, HAND_OFF_MS) };
+}
+
+/** The clone a previous screen left on screen, if any: the caller now owns it. */
+export function takeHandOff(): Snapshot | null {
+  if (!pending) return null;
+  window.clearTimeout(pending.timer);
+  const { shot } = pending;
+  pending = null;
+  return shot;
 }

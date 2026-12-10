@@ -37,13 +37,35 @@ async function removedFromAccount(): Promise<boolean> {
 /** Who was open before a switch: the screen offers the way back to it. */
 type SwitchedFrom = { userId: string; username: string };
 
+/**
+ * A switch from the account menu, waiting for this screen. Route state alone isn't enough: the
+ * app's own redirect to /unlock (it sees the new account locked) can replace the entry and drop it.
+ */
+let pendingSwitch: { to: string; from: SwitchedFrom } | null = null;
+
+/** Notes the account a menu switch came from, for the lock screen that opens `to`; null forgets it. */
+export function noteSwitchedFrom(to: string, from: SwitchedFrom | null): void {
+  pendingSwitch = from ? { to: to.toLowerCase(), from } : null;
+}
+
+/** The pending switch's origin when it was for `userId`; read only, cleared once the screen is up. */
+function pendingSwitchFor(userId: string | undefined): SwitchedFrom | null {
+  return pendingSwitch && userId && pendingSwitch.to === userId.toLowerCase() ? pendingSwitch.from : null;
+}
+
 export function Unlock() {
   const navigate = useNavigate();
   const location = useLocation();
   const session = loadSession();
-  const [switchedFrom, setSwitchedFrom] = useState<SwitchedFrom | null>(
-    () => (location.state as { switchedFrom?: SwitchedFrom } | null)?.switchedFrom ?? null,
-  );
+  const routeFrom =
+    (location.state as { switchedFrom?: SwitchedFrom } | null)?.switchedFrom ?? pendingSwitchFor(session?.user.id);
+  const [switchedFrom, setSwitchedFrom] = useState<SwitchedFrom | null>(routeFrom);
+  // A switch from the account menu can land after this screen is up (the locked account's own
+  // redirect gets here first): take the account it came from whenever the route brings one.
+  useEffect(() => {
+    if (routeFrom) setSwitchedFrom(routeFrom);
+    pendingSwitch = null;
+  }, [location.key]);
   const card = useRef<HTMLDivElement>(null);
   const creating = Boolean(session && !hasPin(session.user.id));
   const [phase, setPhase] = useState<"enter" | "confirm">("enter");
@@ -276,9 +298,15 @@ export function Unlock() {
       return true;
     }
     if (outcome === "expired") {
-      navigate("/login", {
-        replace: true,
-        state: { notice: "That account was away for more than 14 days. Sign in with its password and encryption phrase." },
+      // Signed out now, its chats kept for its phrase: logging in again beside this account
+      // brings it back. (The login page would only send an open account back here.)
+      const away = accounts.find((account) => account.userId === userId)?.username;
+      navigate("/add-account", {
+        state: {
+          fromLock: true,
+          username: away,
+          notice: "That account was away for more than 14 days. Log in with its password and encryption phrase.",
+        },
       });
       return false;
     }
@@ -342,7 +370,11 @@ export function Unlock() {
         </div>
 
         {!creating && accounts.length > 1 && !verified ? (
-          <AccountSwitcher accounts={accounts} onPick={pickAccount} />
+          <AccountSwitcher
+            accounts={accounts}
+            onPick={pickAccount}
+            onAdd={() => navigate("/add-account", { state: { fromLock: true } })}
+          />
         ) : (
           <span className="lock-account">
             <Avatar name={username} seed={session.user.id} size="sm" />

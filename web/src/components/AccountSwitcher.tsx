@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Check, ChevronDown } from "lucide-react";
-import type { SignedInAccount } from "../accountSwitch";
+import { Check, ChevronDown, UserPlus } from "lucide-react";
+import { canAddAccount, type SignedInAccount } from "../accountSwitch";
 import { displayName } from "../format";
-import { flyTo, snapshot, type Snapshot } from "../motion/fly";
+import { flyTo, snapshot, takeHandOff, type Snapshot } from "../motion/fly";
 import { CLOSE_EASE, CLOSE_MS, SNAP, reducedMotion } from "../motion/spring";
 import { Avatar } from "./Avatar";
 import { RollLine } from "./RollLine";
@@ -19,11 +19,14 @@ const PANEL_W = 248;
 export function AccountSwitcher({
   accounts,
   onPick,
+  onAdd,
 }: {
   /** The open account first (`signedInAccounts()`). */
   accounts: SignedInAccount[];
   /** Opens that account; false when it did not (the chip stays as it is). */
   onPick: (userId: string) => boolean;
+  /** Goes to Add account; the row shows only while there is room for one more. */
+  onAdd: () => void;
 }) {
   const current = accounts[0];
   const [expanded, setExpanded] = useState(false);
@@ -113,6 +116,29 @@ export function AccountSwitcher({
       document.removeEventListener("keydown", onKey);
     };
   }, [expanded, close]);
+
+  // Arrived from the account menu: the avatar it left on screen flies into the chip, folded into
+  // the avatar's circle until it lands, and the chip unfolds out of it (sequence 4).
+  useLayoutEffect(() => {
+    const shot = takeHandOff();
+    const node = chip.current;
+    const target = chipAvatar.current;
+    if (!shot) return;
+    if (!node || !target) {
+      shot.clone.remove();
+      return;
+    }
+    const a = target.getBoundingClientRect();
+    const c = node.getBoundingClientRect();
+    const circle = `inset(${a.top - c.top}px ${c.right - a.right}px ${c.bottom - a.bottom}px ${a.left - c.left}px round ${a.width / 2}px)`;
+    const whole = `inset(0px 0px 0px 0px round ${c.height / 2}px)`;
+    const animates = !reducedMotion() && typeof node.animate === "function";
+    const folded = animates ? node.animate([{ clipPath: circle }, { clipPath: circle }], { duration: 1, fill: "forwards" }) : null;
+    void flyTo(shot, target).then(() => {
+      folded?.cancel();
+      if (animates) node.animate([{ clipPath: circle }, { clipPath: whole }], { duration: SNAP.ms, easing: SNAP.easing });
+    });
+  }, []);
 
   // The chip shows the picked account now: its avatar lands there.
   useLayoutEffect(() => {
@@ -226,6 +252,26 @@ export function AccountSwitcher({
                 {account.open ? <Check size={16} className="acct-row-check" aria-hidden="true" /> : null}
               </button>
             ))}
+            {canAddAccount() ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="acct-row acct-add"
+                onPointerDown={(event) => {
+                  if (event.button !== 0) return;
+                  event.preventDefault();
+                  onAdd();
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter" && event.key !== " ") return;
+                  event.preventDefault();
+                  onAdd();
+                }}
+              >
+                <UserPlus size={16} aria-hidden="true" />
+                Add account
+              </button>
+            ) : null}
           </div>
         </div>
       ) : null}

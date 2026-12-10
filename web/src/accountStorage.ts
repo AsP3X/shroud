@@ -49,6 +49,20 @@ export const WIPE_PENDING_NAME = "shroud.wipe-pending";
  * in its vault) and when it was last open. docs/web-account-switching-plan.md §2.
  */
 export const SIGNED_IN_NAME = "shroud.signed-in";
+
+/**
+ * Writes `session`'s signed-in note: its facts without the token, and when it was last open.
+ * False when storage refused it (quota), and the caller keeps the account open instead.
+ */
+export function writeSignedInNote(session: { user: { id: string } }, at: number = Date.now()): boolean {
+  try {
+    const stored = { session: { ...session, token: "" }, at };
+    localStorage.setItem(accountKey(session.user.id.toLowerCase(), SIGNED_IN_NAME), JSON.stringify(stored));
+    return true;
+  } catch {
+    return false;
+  }
+}
 const SINGLES = [TOKEN_HASH_NAME, DEVICE_ANCHOR_NAME, KEPT_NAME, WIPE_PENDING_NAME, SIGNED_IN_NAME] as const;
 /** The media database every account shared before this layout (`crypto/mediaCache.ts`). */
 export const LEGACY_MEDIA_DB = "shroud-media";

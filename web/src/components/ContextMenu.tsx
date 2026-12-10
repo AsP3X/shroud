@@ -28,6 +28,26 @@ export type MenuItem<Id extends string = string> = {
   sub?: boolean;
 };
 
+/**
+ * Ways out of the menu for controls in its `section`: `leave` folds it back like a pick from the
+ * list; `drain` shrinks the whole menu into `target` (a picked account's avatar), with no fold
+ * back, and hands `then` the box it ended in ("Motion — Account switch", sequence 4).
+ */
+export type MenuExit = {
+  leave: (then: () => void) => void;
+  drain: (target: HTMLElement, then: (box: DOMRect) => void) => void;
+};
+const MenuExitContext = createContext<MenuExit | null>(null);
+export function useMenuExit(): MenuExit {
+  const exit = useContext(MenuExitContext);
+  if (!exit) throw new Error("useMenuExit outside a ContextMenu");
+  return exit;
+}
+
+/** How long a drained menu takes to shrink into the picked avatar. */
+const DRAIN_MS = 170;
+const DRAIN_EASE = "cubic-bezier(0.5, 0, 0.2, 1)";
+
 /** How long a morphing or lifting menu takes to unfold, and to fold back. */
 const MORPH_MS = 380;
 const FOLD_MS = 300;
@@ -169,6 +189,8 @@ export function ContextMenu<Id extends string>({
   items,
   label,
   header,
+  section,
+  className,
   onSelect,
   onClose,
   trigger,
@@ -184,6 +206,11 @@ export function ContextMenu<Id extends string>({
   label: string;
   /** Optional non-interactive block above the items (the account menu's name and handle). */
   header?: ReactNode;
+  /** Controls of the caller's own above the items, walked with them by the arrow keys (give
+   * them the `ctx-menu-item` class); they leave through `useMenuExit`. */
+  section?: ReactNode;
+  /** Extra class on the menu (its own width, say). */
+  className?: string;
   onSelect: (id: Id) => void;
   onClose: () => void;
   /**
@@ -383,6 +410,40 @@ export function ContextMenu<Id extends string>({
     }
     window.setTimeout(then, wait);
   }
+
+  /* Shrinks into `target` and stays shut: the caller takes it from there (a picked account). */
+  function drain(target: HTMLElement, then: (box: DOMRect) => void): void {
+    const node = menu.current;
+    if (leaving.current) return;
+    const to = target.getBoundingClientRect();
+    if (!node || prefersReducedMotion() || typeof node.animate !== "function") {
+      then(to);
+      return;
+    }
+    leaving.current = true;
+    node.style.pointerEvents = "none";
+    const box = node.getBoundingClientRect();
+    const clip = `inset(${to.top - box.top}px ${box.right - to.right}px ${box.bottom - to.bottom}px ${to.left - box.left}px round ${to.width / 2}px)`;
+    node.animate([{ clipPath: "inset(0 0 0 0 round 14px)" }, { clipPath: clip }], {
+      duration: DRAIN_MS,
+      easing: DRAIN_EASE,
+      fill: "forwards",
+    });
+    // The menu's own shadow would ring the avatar: it goes with the rest.
+    node.animate([{ boxShadow: getComputedStyle(node).boxShadow }, { boxShadow: "none" }], {
+      duration: DRAIN_MS,
+      easing: DRAIN_EASE,
+      fill: "forwards",
+    });
+    window.setTimeout(() => then(target.getBoundingClientRect()), DRAIN_MS);
+  }
+  /* Stable for the section's controls, and always the latest render's closures. */
+  const exits = useRef({ leave, drain });
+  exits.current = { leave, drain };
+  const exit = useMemo<MenuExit>(
+    () => ({ leave: (then) => exits.current.leave(then), drain: (target, then) => exits.current.drain(target, then) }),
+    [],
+  );
 
   const menuFit = useMemo<MenuFit>(
     () => ({
@@ -632,7 +693,7 @@ export function ContextMenu<Id extends string>({
     ) : null}
     <div
       ref={menu}
-      className={morphFrom || lift ? "ctx-menu is-morph" : "ctx-menu"}
+      className={`${morphFrom || lift ? "ctx-menu is-morph" : "ctx-menu"}${className ? ` ${className}` : ""}`}
       role="menu"
       aria-label={label}
       style={{
@@ -646,12 +707,14 @@ export function ContextMenu<Id extends string>({
       onContextMenu={(event) => event.preventDefault()}
     >
       <MenuFitContext.Provider value={menuFit}>
+      <MenuExitContext.Provider value={exit}>
         {header ? (
           <div className="ctx-menu-header" role="none">
             {header}
           </div>
         ) : null}
         <div className="ctx-menu-body" role="none">
+        {section}
         {items.map(({ id, label: text, Icon, danger, separatorBefore, heading, sub }) => (
           <div key={id} role="none">
             {separatorBefore ? <hr className="ctx-menu-sep" /> : null}
@@ -678,6 +741,7 @@ export function ContextMenu<Id extends string>({
           </div>
         ))}
         </div>
+      </MenuExitContext.Provider>
       </MenuFitContext.Provider>
     </div>
     </>

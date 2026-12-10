@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { noteSwitchedFrom } from "./Unlock";
 import { useNavigate } from "react-router-dom";
 import { Bell, BellOff, Phone, Video, X } from "lucide-react";
 import {
@@ -32,6 +33,9 @@ import { ProfileSheet } from "../components/ProfileSheet";
 import { MyQrBody } from "../components/qr/MyQrSheet";
 import { AddContactBody } from "../components/AddContactBody";
 import { Rail, TabBar, type Tab } from "../components/Rail";
+import { openAccount, signedInAccounts } from "../accountSwitch";
+import { handOff, takeHandOff, type Snapshot } from "../motion/fly";
+import { CLOSE_EASE, reducedMotion } from "../motion/spring";
 import { Thread } from "../components/Thread";
 import { listTimestamp, presenceLabel, visiblePresence, type Presence } from "../format";
 import { acceptChangedPeerKey, isPeerKeyBlocked, onPeerKeyBlocked, PEER_KEY_CHANGED } from "../crypto/peerIdentity";
@@ -211,6 +215,8 @@ const MAX_REACTION_REBASES = 3;
 const PREFETCH_MESSAGES = 300;
 /** Pause between those background pages. */
 const PREFETCH_PAUSE_MS = 600;
+/** Switching accounts from the menu: the chats dim to black this fast, under the draining menu. */
+const SWITCH_DIM_MS = 300;
 
 /**
  * Pure (it runs inside `setThread` updaters, which React may call twice). `peerUserId` is the chat
@@ -1819,6 +1825,57 @@ export function AppShell({ session }: { session: Session }) {
       });
   }, [contacts, presenceByUser, query, typingPeers, recordingPeers]);
 
+  /*
+   * Another signed-in account, picked in the account menu ("Motion — Account switch", sequence
+   * 4): the chats lock behind the draining menu and dim all the way to the lock screen's black,
+   * the drained avatar stays on screen over the route change, and the lock screen flies it into
+   * its chip. The account opens locked; its own PIN comes next.
+   */
+  const shell = useRef<HTMLDivElement>(null);
+  const switchAccount = useCallback(
+    (userId: string, drained: Promise<Snapshot | null>) => {
+      const from = { userId: session.user.id.toLowerCase(), username: session.user.username };
+      // Read now: an account away too long is no longer signed in after `openAccount`.
+      const away = signedInAccounts().find((account) => account.userId === userId)?.username;
+      const node = shell.current;
+      const dim =
+        node && !reducedMotion() && typeof node.animate === "function"
+          ? node.animate(
+              [
+                { filter: "blur(0px) brightness(1)", transform: "scale(1)" },
+                { filter: "blur(14px) brightness(0)", transform: "scale(0.985)" },
+              ],
+              { duration: SWITCH_DIM_MS, easing: CLOSE_EASE, fill: "forwards" },
+            )
+          : null;
+      const dimmed = dim ? dim.finished.catch(() => undefined) : Promise.resolve();
+      // On screen before the menu goes: the avatar is never missing for a frame.
+      void drained.then((shot) => {
+        if (shot) handOff(shot);
+      });
+      void Promise.all([drained, dimmed]).then(() => {
+        noteSwitchedFrom(userId, from);
+        const outcome = openAccount(userId);
+        if (outcome === "opened") {
+          navigate("/unlock", { replace: true, state: { switchedFrom: from } });
+          return;
+        }
+        noteSwitchedFrom(userId, null);
+        takeHandOff()?.clone.remove();
+        dim?.cancel();
+        if (outcome === "expired") {
+          navigate("/add-account", {
+            state: {
+              username: away,
+              notice: "That account was away for more than 14 days. Log in with its password and encryption phrase.",
+            },
+          });
+        }
+      });
+    },
+    [navigate, session.user.id, session.user.username],
+  );
+
   const lockNow = useCallback(() => {
     // Locking by hand ends a call first (the automatic lock waits for it instead).
     endCallForLock();
@@ -2679,7 +2736,7 @@ export function AppShell({ session }: { session: Session }) {
   }
 
   return (
-    <div className="shell">
+    <div className="shell" ref={shell}>
       <Rail
         tab={tab}
         onSelect={openTab}
@@ -2694,6 +2751,8 @@ export function AppShell({ session }: { session: Session }) {
           if (deleteLocked.current) return;
           setConfirmLogout(true);
         }}
+        onSwitchAccount={switchAccount}
+        onAddAccount={() => navigate("/add-account")}
       />
 
       <div className="shell-body">

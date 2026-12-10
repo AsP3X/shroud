@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { canAddAccount, openAccount, signedInAccounts } from "../accountSwitch";
 import { TriangleAlert } from "lucide-react";
 import { api, ApiError, type Session } from "../api/client";
 import { generateMnemonic, PhraseError, validateMnemonic, WORD_COUNT } from "../crypto/bip39";
@@ -30,7 +31,7 @@ import {
   type DeviceLimitState,
 } from "../deviceLimit";
 import { markFreshSignIn } from "../deviceNaming";
-import { clearSession, loadDeviceAnchor, loadSession, saveSession } from "../session";
+import { clearSession, loadDeviceAnchor, loadSession, saveSession, storedSessionMeta } from "../session";
 
 const WRONG_PHRASE = "That phrase doesn’t unlock this account. Check the words and their order.";
 
@@ -56,26 +57,36 @@ async function assertMatchesPublishedIdentity(
   }
 }
 
-export function Auth() {
+/**
+ * Logs in: from the welcome page, or (`adding`) as another account beside the open one
+ * ("Desktop — Add account", docs/web-account-switching-plan.md §7). Adding ignores the open
+ * session; that account stays open, and unlocked, until the new login succeeds, then stays
+ * signed in, locked (`saveSession`).
+ */
+export function Auth({ adding = false }: { adding?: boolean }) {
   const navigate = useNavigate();
   // Back to the welcome page, with the transition that brought this page in.
   const go = useLandingNavigate();
   const location = useLocation();
-  const existing = loadSession();
+  const routeState = location.state as { username?: string; notice?: string; fromLock?: boolean } | null;
+  // Who was open when Add account began: a login abandoned halfway opens it again.
+  const [openBefore] = useState(() => (adding ? (storedSessionMeta() ?? null) : null));
+  // At the limit there is no form to fill in: the menu says why.
+  const [full] = useState(() => adding && !canAddAccount());
+  const [already, setAlready] = useState<{ userId: string; username: string; open: boolean } | null>(null);
+  const existing = adding ? null : loadSession();
   const [phase, setPhase] = useState<"credentials" | "phrase">(
     // The phrase step talks to the server, so it needs a token this page can read.
     existing?.token && (!hasIdentity(existing.user.id) || needsPhrase(existing.user.id))
       ? "phrase"
       : "credentials",
   );
-  const [username, setUsername] = useState(
-    existing?.user.username ?? (location.state as { username?: string } | null)?.username ?? "",
-  );
+  const [username, setUsername] = useState(existing?.user.username ?? routeState?.username ?? "");
   const [password, setPassword] = useState("");
   const [words, setWords] = useState<string[]>(Array.from({ length: WORD_COUNT }, () => ""));
   const [busy, setBusy] = useState(false);
   // Set by the unlock screen when the server has stopped accepting this browser's PIN.
-  const notice = (location.state as { notice?: string } | null)?.notice ?? null;
+  const notice = routeState?.notice ?? null;
   const [error, setError] = useState<string | null>(notice);
   const [creatingPhrase, setCreatingPhrase] = useState(false);
   // A login that found every device slot signed in, waiting on the phrase step without a
@@ -113,6 +124,16 @@ export function Auth() {
   async function submitCredentials(event: FormEvent) {
     event.preventDefault();
     setError(null);
+    setAlready(null);
+    if (adding) {
+      // Signed in here already: open it instead of a second login (and a second device).
+      const name = username.trim().toLowerCase();
+      const here = signedInAccounts().find((account) => account.username.toLowerCase() === name);
+      if (here) {
+        setAlready({ userId: here.userId, username: here.username, open: here.open });
+        return;
+      }
+    }
     setBusy(true);
     try {
       const attempt = { username: username.trim().toLowerCase(), password, deviceId: loadDeviceAnchor(username) };
@@ -218,6 +239,10 @@ export function Auth() {
         /* still drop the local token */
       });
       clearSession();
+      // Adding, the account that was open opens again (locked: its PIN next time it is used).
+      if (adding && openBefore && openBefore.user.id.toLowerCase() !== session.user.id.toLowerCase()) {
+        openAccount(openBefore.user.id.toLowerCase());
+      }
     }
     updateLimit({ type: "reset" });
     setPhase("credentials");
@@ -227,17 +252,48 @@ export function Auth() {
     setError(null);
   }
 
+  if (full) return <Navigate to="/app" replace />;
+
+  /** Opens an account that is signed in here already (its PIN next), instead of logging in. */
+  function openExisting(target: { userId: string; open: boolean }) {
+    if (target.open) {
+      navigate("/app", { replace: true });
+      return;
+    }
+    const from = storedSessionMeta();
+    const outcome = openAccount(target.userId);
+    if (outcome === "opened") {
+      navigate("/unlock", {
+        replace: true,
+        state: from ? { switchedFrom: { userId: from.user.id.toLowerCase(), username: from.user.username } } : null,
+      });
+    } else if (outcome === "busy") setError("End the call to switch accounts");
+    else setAlready(null);
+  }
+
   if (phase === "credentials") {
     return (
       <AuthLayout
-        title="Welcome back"
-        subtitle="Use the same username and password as on your phone."
+        title={adding ? "Add an account" : "Welcome back"}
+        subtitle={
+          adding && openBefore
+            ? `Sign in to another account on this browser. @${openBefore.user.username} stays signed in; switch between them from the account menu.`
+            : "Use the same username and password as on your phone."
+        }
         step={1}
         steps={2}
-        onBack={() => go("/", { direction: "back" })}
+        onBack={adding ? () => navigate("/app", { replace: true }) : () => go("/", { direction: "back" })}
+        backLabel={adding ? (routeState?.fromLock ? "Back" : "Back to chats") : undefined}
         footer={
           <>
-            New to Shroud? <LandingLink to="/signup">Create an account</LandingLink>
+            New to Shroud?{" "}
+            {adding ? (
+              <LandingLink to="/signup" state={{ adding: true }}>
+                Create an account
+              </LandingLink>
+            ) : (
+              <LandingLink to="/signup">Create an account</LandingLink>
+            )}
           </>
         }
       >
@@ -267,6 +323,14 @@ export function Auth() {
             required
           />
           {error ? <p className="auth-error" role="alert">{error}</p> : null}
+          {already ? (
+            <div className="auth-already" role="alert">
+              <p>@{already.username} is already on this browser.</p>
+              <button type="button" className="btn btn-secondary" onClick={() => openExisting(already)}>
+                {already.open ? "Back to chats" : `Switch to @${already.username}`}
+              </button>
+            </div>
+          ) : null}
           <button
             className="btn btn-primary"
             type="submit"
@@ -275,7 +339,9 @@ export function Auth() {
             {busy ? "Checking…" : "Continue"}
           </button>
           <p className="auth-note">
-            Next you’ll enter your 12-word encryption phrase. It never leaves this device.
+            {adding
+              ? "Next you’ll enter its 12-word encryption phrase and choose a PIN for it on this browser."
+              : "Next you’ll enter your 12-word encryption phrase. It never leaves this device."}
           </p>
         </form>
       </AuthLayout>

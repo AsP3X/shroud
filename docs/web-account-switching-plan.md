@@ -256,6 +256,32 @@ from another account.
 - **The open account removed:** today's dialog, then `promoteNextAccount()`.
 - A forced sign-out (401) of the open account wipes it, as today, then promotes the next.
 
+**As built (step 4, 2026-12-10):**
+
+- **No explicit stash in Auth.** `saveSession` itself keeps the account it replaces: when the
+  stored session belongs to another user who has a vault here, it locks the tab and writes that
+  account's signed-in note (token cleared) before saving the new one. That covers login, signup
+  and anything else that calls `saveSession`, so `SignUp.tsx` needed no change.
+  `rememberOpenAccount` now writes the same note through `writeSignedInNote`.
+- **Signup from Add account** goes through route state (`/signup` with `{adding: true}`), so the
+  signed-in user can reach it.
+- **"Already on this browser"** is checked against `signedInAccounts()` before the password goes
+  to the server; the switch button opens that account's lock screen.
+- **Back from Add account** reopens the account that was open before (`openAccount`), because a
+  started login may already have cleared the session.
+- **An expired account** (away more than 14 days) goes to `/add-account` with its username and a
+  notice, from the menu and from the lock screen.
+- **`ContextMenu`** gained `section` (rendered above the items), `className`, and a `drain` exit
+  through `useMenuExit()`. Its own open/close `fly` is still separate from `motion/fly.ts`.
+- **The hand-off across the route change** is `handOff`/`takeHandOff` in `motion/fly.ts`: the
+  avatar clone stays on the body (at most 1.5 s) until the lock screen's switcher takes it.
+- **"Switched from" reaches the lock screen** through `noteSwitchedFrom` in `Unlock.tsx` as well as
+  route state: App's own redirect to `/unlock` replaces the history entry and drops the state.
+- **The call guard** is `blockSwitching(() => callHoldsTab() ? "End the call to switch accounts" :
+  null)`. It sees only this tab's call; a call in another tab doesn't block a switch here.
+- **Logout** confirmation copy is unchanged ("Log out of Shroud?"); it still says what is deleted
+  for this account. The reload lands on the next account's lock screen.
+
 ## 9. Motion (`web/src/motion/`)
 
 - `spring.ts` samples a spring into a `linear()` easing, with a cubic fallback where `linear()`

@@ -1,9 +1,21 @@
 import { useRef, useState } from "react";
-import { LogOut, MessageCircle, Settings, User, Users, type LucideIcon } from "lucide-react";
+import {
+  ArrowLeftRight,
+  Check,
+  LogOut,
+  MessageCircle,
+  Settings,
+  User,
+  UserPlus,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
+import { canAddAccount, MAX_ACCOUNTS, signedInAccounts, switchBlockedBy, type SignedInAccount } from "../accountSwitch";
 import { displayName } from "../format";
+import { snapshot, type Snapshot } from "../motion/fly";
 import { Avatar } from "./Avatar";
 import { BrandMark } from "./BrandMark";
-import { ContextMenu, type MenuAnchor, type MenuItem } from "./ContextMenu";
+import { ContextMenu, useMenuExit, type MenuAnchor, type MenuItem } from "./ContextMenu";
 
 export type Tab = "chats" | "contacts" | "settings";
 
@@ -39,11 +51,94 @@ function TabBadge({ id, requestCount, unreadCount }: { id: Tab } & Omit<NavProps
 
 type AccountAction = "profile" | "settings" | "logout";
 
-const ACCOUNT_ITEMS: MenuItem<AccountAction>[] = [
-  { id: "profile", label: "Profile", Icon: User },
-  { id: "settings", label: "Settings", Icon: Settings },
-  { id: "logout", label: "Log out", Icon: LogOut, danger: true, separatorBefore: true },
-];
+function accountItems(username: string): MenuItem<AccountAction>[] {
+  return [
+    { id: "profile", label: "Profile", Icon: User, separatorBefore: true },
+    { id: "settings", label: "Settings", Icon: Settings },
+    // Only the open account: the others stay signed in, and the next one opens.
+    { id: "logout", label: `Log out of @${username}`, Icon: LogOut, danger: true, separatorBefore: true },
+  ];
+}
+
+/**
+ * The account menu's accounts ("Desktop — Account menu · Accounts"): the other accounts signed in
+ * on this browser, each opened with its own PIN, and Add account. A call keeps the open account
+ * open; three accounts is the most.
+ */
+function AccountsSection({
+  others,
+  onSwitch,
+  onAdd,
+}: {
+  others: SignedInAccount[];
+  onSwitch: (userId: string, drained: Promise<Snapshot | null>) => void;
+  onAdd: () => void;
+}) {
+  const exit = useMenuExit();
+  const blocked = switchBlockedBy();
+  const full = !canAddAccount();
+  return (
+    <>
+      {others.map((account) => (
+        <button
+          key={account.userId}
+          type="button"
+          role="menuitem"
+          className="ctx-menu-item acct-menu-row"
+          aria-disabled={blocked ? true : undefined}
+          aria-label={`Switch to @${account.username}${blocked ? `. ${blocked}` : ", with its PIN"}`}
+          onPointerDown={(event) => {
+            // Starts on press: the drain is under way before the finger lifts.
+            if (event.button !== 0 || blocked) return;
+            event.preventDefault();
+            pick(account, event.currentTarget);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            if (!blocked) pick(account, event.currentTarget);
+          }}
+        >
+          <Avatar name={account.username} seed={account.userId} size="sm" />
+          <span className="ctx-menu-who">
+            <strong>{displayName(account.username)}</strong>
+            <span>{blocked ?? `@${account.username} · PIN to switch`}</span>
+          </span>
+          {blocked ? null : <ArrowLeftRight size={16} className="acct-menu-switch" aria-hidden="true" />}
+        </button>
+      ))}
+      <button
+        type="button"
+        role="menuitem"
+        className="ctx-menu-item acct-menu-add"
+        aria-disabled={full || blocked ? true : undefined}
+        aria-describedby={full ? "acct-menu-full" : undefined}
+        onClick={() => {
+          if (full || blocked) return;
+          exit.leave(onAdd);
+        }}
+      >
+        <UserPlus size={16} aria-hidden="true" />
+        Add account
+      </button>
+      {full ? (
+        <p id="acct-menu-full" className="acct-menu-note">
+          {MAX_ACCOUNTS} accounts is the most on one browser
+        </p>
+      ) : null}
+    </>
+  );
+
+  function pick(account: SignedInAccount, row: HTMLElement) {
+    const avatar = row.querySelector<HTMLElement>(".avatar");
+    // The caller starts dimming the chats now; the avatar is pictured once the menu is in it.
+    const drained = new Promise<Snapshot | null>((resolve) => {
+      if (avatar) exit.drain(avatar, () => resolve(snapshot(avatar)));
+      else exit.leave(() => resolve(null));
+    });
+    onSwitch(account.userId, drained);
+  }
+}
 
 export function Rail({
   tab,
@@ -53,12 +148,19 @@ export function Rail({
   user,
   onProfile,
   onLogout,
+  onSwitchAccount,
+  onAddAccount,
 }: NavProps & {
   user: { id: string; username: string };
   /** Opens the profile sheet. */
   onProfile: () => void;
   /** Asks to log out (the caller confirms first). */
   onLogout: () => void;
+  /** Opens another signed-in account. `drained` settles once the menu has shrunk into its avatar,
+   * with a picture of that avatar where it is; the menu closes then. */
+  onSwitchAccount: (userId: string, drained: Promise<Snapshot | null>) => void;
+  /** Goes to Add account. */
+  onAddAccount: () => void;
 }) {
   const me = useRef<HTMLButtonElement>(null);
   /** Where the account menu opens: beside the avatar, bottom edges aligned. */
@@ -118,16 +220,34 @@ export function Rail({
       {accountMenu ? (
         <ContextMenu
           anchor={accountMenu}
-          items={ACCOUNT_ITEMS}
+          items={accountItems(user.username)}
           label="Account"
+          className="acct-menu"
           header={
-            <>
-              <Avatar name={displayName(user.username)} seed={user.id} size="sm" />
-              <span className="ctx-menu-who">
-                <strong>{displayName(user.username)}</strong>
-                <span>@{user.username}</span>
+            <div className="acct-menu-head">
+              <span className="acct-menu-label">Accounts on this browser</span>
+              <span className="acct-menu-open">
+                <Avatar name={displayName(user.username)} seed={user.id} size="sm" />
+                <span className="ctx-menu-who">
+                  <strong>{displayName(user.username)}</strong>
+                  <span>@{user.username} · open</span>
+                </span>
+                <Check size={16} className="acct-menu-check" aria-hidden="true" />
               </span>
-            </>
+            </div>
+          }
+          section={
+            <AccountsSection
+              others={signedInAccounts().filter((account) => !account.open)}
+              onSwitch={(userId, drained) => {
+                onSwitchAccount(userId, drained);
+                void drained.then(() => setAccountMenu(null));
+              }}
+              onAdd={() => {
+                setAccountMenu(null);
+                onAddAccount();
+              }}
+            />
           }
           onSelect={runAccountAction}
           onClose={() => setAccountMenu(null)}

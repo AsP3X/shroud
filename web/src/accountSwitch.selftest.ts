@@ -44,7 +44,7 @@ Object.defineProperty(globalThis, "removeEventListener", {
 const { accountKey } = await import("./accountStorage");
 const switching = await import("./accountSwitch");
 const { keptAccounts } = await import("./awaitingPhrase");
-const { PHRASE_PENDING_KEY } = await import("./session");
+const { PHRASE_PENDING_KEY, saveSession } = await import("./session");
 const { hasOrphanedAccountData, leftoverAccounts } = await import("./deviceWipe");
 
 function check(ok: boolean, message: string): void {
@@ -60,7 +60,7 @@ const meta = (id: string, name: string) => ({ token: "", user: { id, username: n
 /** What an account keeps that a switch must never touch: vault record, sealed token, hash, anchor. */
 function seed(id: string): void {
   const set = (name: string, value: string) => localStorage.setItem(accountKey(id, name), value);
-  set(`shroud.vault.${id}`, `{"v":1,"pin":"wrap-${id}"}`);
+  set(`shroud.vault.${id}`, `{"v":1,"salt":"s","phrase":"p","iter":1,"pin":"wrap-${id}"}`);
   set(`shroud.token.${id}`, `e1.sealed-token-${id}`);
   set(`shroud.identity.${id}`, `e1.identity-${id}`);
   set("shroud.token-hash", `hash-${id}`);
@@ -164,6 +164,21 @@ check(switching.promoteNextAccount() === A, "an account being wiped is skipped; 
 check(openId() === A && sessionStorage.getItem("shroud.locked") === "1", "A opens locked");
 check(switching.promoteNextAccount() === null, "somebody is open: nothing to do");
 localStorage.removeItem(accountKey(C, "shroud.wipe-pending"));
+
+// Add account: a login that replaces the open account keeps it signed in, locked, untouched.
+const E = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const aKept = own(A);
+saveSession({ token: "tok-e", user: { id: E, username: "eve", share_code: "s" }, device: { id: "dev-eve" } } as Parameters<
+  typeof saveSession
+>[0]);
+check(openId() === E, "the new account is open");
+check(switching.signedInAccounts().some((a) => a.userId === A && !a.open), "the account open before stays signed in");
+check(own(A) === aKept, "with its vault, sealed token, hash and anchor byte for byte");
+check(!JSON.parse(localStorage.getItem(accountKey(A, "shroud.signed-in"))!).session.token, "its note holds no token");
+saveSession({ token: "tok-e2", user: { id: E, username: "eve", share_code: "s" }, device: { id: "dev-eve" } } as Parameters<
+  typeof saveSession
+>[0]);
+check(localStorage.getItem(accountKey(E, "shroud.signed-in")) === null, "logging in again as the open account remembers nothing");
 
 // Other tabs: a switch elsewhere locks this one and reloads onto it.
 let followed = 0;

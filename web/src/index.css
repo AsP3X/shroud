@@ -979,6 +979,44 @@ a { color: var(--accent-text); text-decoration: none; }
   .roll-line-out { animation: roll-fade-out 150ms ease-out forwards; }
   .acct-chip:active, .lock-back:active { transform: none; }
 }
+/* Add account at the end of the lock screen's list. */
+.acct-add { color: var(--accent-text); font-size: var(--fs-sm); font-weight: 500; gap: 12px; }
+.acct-add svg { margin: 0 8px 0 6px; }
+
+/* The account menu's accounts ("Desktop — Account menu · Accounts"): the open one in the header,
+   the others to switch to, and Add account, above Profile and Settings. */
+.ctx-menu.acct-menu { width: 248px; max-width: 248px; }
+.ctx-menu-header:has(.acct-menu-head) { display: block; padding: 0; margin-bottom: 0; border-bottom: 0; }
+.acct-menu-head { display: flex; flex-direction: column; gap: 2px; }
+.acct-menu-label {
+  padding: 6px 10px 4px;
+  font-size: var(--fs-2xs); font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+.acct-menu-open, .ctx-menu-item.acct-menu-row {
+  display: flex; align-items: center; gap: 10px;
+  height: auto; padding: 8px 10px; border-radius: var(--r-xs);
+}
+.acct-menu-open { background: var(--hover); }
+.acct-menu-open .ctx-menu-who, .acct-menu-row .ctx-menu-who { flex: 1; }
+.acct-menu-open .avatar-sm, .acct-menu-row .avatar-sm { width: 32px; height: 32px; }
+.acct-menu-check { color: var(--accent-text); flex: none; }
+.acct-menu-switch { color: var(--text-secondary); flex: none; }
+.acct-menu-row[aria-disabled="true"] { cursor: default; }
+.acct-menu-row[aria-disabled="true"] .avatar { opacity: 0.5; }
+.acct-menu-row[aria-disabled="true"] strong { color: var(--text-secondary); }
+.ctx-menu-item.acct-menu-add { color: var(--accent-text); }
+.ctx-menu-item.acct-menu-add[aria-disabled="true"] { color: var(--text-tertiary); cursor: default; }
+.ctx-menu-item.acct-menu-add[aria-disabled="true"]:hover { background: transparent; }
+.acct-menu-note { margin: -2px 0 4px; padding: 0 10px 0 38px; font-size: var(--fs-xs); line-height: 1.35; color: var(--text-secondary); }
+
+/* Add account: the account named is signed in here already. */
+.auth-already {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 10px;
+  padding: 12px 14px; border-radius: var(--r-sm); background: var(--surface-2);
+  font-size: var(--fs-sm); color: var(--text-primary);
+}
+.auth-already p { margin: 0; }
 .lock-trust {
   margin: 4px 0 0;
   display: inline-flex; align-items: center; gap: 6px;

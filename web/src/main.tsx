@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import "@fontsource-variable/inter";
 import "./index.css";
-import { followAccountSwitches, promoteNextAccount } from "./accountSwitch";
+import { blockSwitching, followAccountSwitches, promoteNextAccount } from "./accountSwitch";
 import { App } from "./App";
 import { installUpdateCheck } from "./appVersion";
 import { installRemovalMessages, removedWhileClosed, signalDeviceRemoved } from "./deviceRemoval";
@@ -15,6 +15,7 @@ import { installLogo } from "./logo";
 import { installNotificationClicks, refreshWorker } from "./notifications/push";
 import { mirrorSignedIn } from "./notifications/workerState";
 import { migrateMediaOnLoad } from "./storageMigration";
+import { callHoldsTab } from "./session";
 import { installTheme } from "./theme";
 
 // Before anything reads storage: an interrupted logout is finished, and what an old logout
@@ -27,6 +28,8 @@ void Promise.resolve(finishing)
 followWipesInOtherTabs();
 // Another tab opening another account locks this one onto it: one open account per browser.
 followAccountSwitches();
+// A call needs this account's socket: no switch, and no Add account, while one rings or runs.
+blockSwitching(() => (callHoldsTab() ? "End the call to switch accounts" : null));
 installTheme();
 installLogo();
 // A notification click routes to its chat — also the one that opened this window.

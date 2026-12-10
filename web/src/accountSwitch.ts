@@ -1,4 +1,12 @@
-import { accountKey, ACCOUNT_PREFIX, parseAccountKey, SIGNED_IN_NAME, sessionUserId, WIPE_PENDING_NAME } from "./accountStorage";
+import {
+  accountKey,
+  ACCOUNT_PREFIX,
+  parseAccountKey,
+  SIGNED_IN_NAME,
+  sessionUserId,
+  WIPE_PENDING_NAME,
+  writeSignedInNote,
+} from "./accountStorage";
 import type { Session } from "./api/client";
 import { awaitPhrase } from "./awaitingPhrase";
 import { vaultRemove } from "./crypto/vault";
@@ -138,14 +146,8 @@ export function rememberOpenAccount(): string | null {
   if (!open) return null;
   const userId = open.user.id.toLowerCase();
   lockNow();
-  try {
-    const stored: Stored = { session: { ...open, token: "" }, at: Date.now() };
-    localStorage.setItem(accountKey(userId, SIGNED_IN_NAME), JSON.stringify(stored));
-  } catch {
-    /* quota: the account stays open instead */
-    return null;
-  }
-  return userId;
+  // Quota: the account stays open instead.
+  return writeSignedInNote(open) ? userId : null;
 }
 
 /**

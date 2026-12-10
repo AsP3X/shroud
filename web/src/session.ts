@@ -3,6 +3,7 @@ import {
   readTokenHash,
   removeTokenHash,
   writeDeviceAnchor,
+  writeSignedInNote,
   writeTokenHash,
   type DeviceAnchor,
 } from "./accountStorage";
@@ -159,6 +160,20 @@ export function loadSession(): Session | null {
 export function saveSession(session: Session): void {
   if (storageSealed()) return;
   const userId = session.user.id.toLowerCase();
+  // Another account open here (Add account) stays signed in, locked, instead of being left
+  // behind unreachable: the same as switching away from it (accountSwitch.ts).
+  // Only an account with a vault: its PIN opens it again. Without one there is nothing sealed to
+  // come back to, and it goes the way it always did.
+  let previous: Session | null = null;
+  try {
+    previous = readMeta();
+  } catch {
+    /* unreadable: nothing to keep */
+  }
+  if (previous && previous.user.id.toLowerCase() !== userId && hasVault(previous.user.id.toLowerCase())) {
+    lockNow();
+    writeSignedInNote(previous);
+  }
   liveToken = { userId, token: session.token };
   // A new login supersedes whatever token the vault held; unlocking must not bring it back.
   vaultRemove(sealedTokenKey(userId), userId);
@@ -332,6 +347,11 @@ export function setLocked(locked: boolean): void {
 
 /** Holds that keep the auto-lock off while a call rings or runs (see `holdAutoLock`). */
 let autoLockHolds = 0;
+
+/** A call rings or runs in this tab: nothing may lock it or switch the account under it. */
+export function callHoldsTab(): boolean {
+  return autoLockHolds > 0;
+}
 const onHoldsReleased = new Set<() => void>();
 
 /**
