@@ -159,13 +159,13 @@ export function SignUp() {
           <div className="auth-warn">
             <TriangleAlert size={16} aria-hidden="true" />
             <p>
-              Write them down and keep them somewhere safe. Shroud has no copy and{" "}
+              Keep a paper backup or save the words in your password manager. Shroud has no copy and{" "}
               <strong>cannot recover them for you</strong> — without the phrase your messages are
               gone for good.
             </p>
           </div>
           <button className="btn btn-primary" type="button" onClick={() => setStepIndex(2)}>
-            I’ve written it down
+            I’ve saved my phrase
           </button>
         </div>
       </AuthLayout>

@@ -849,6 +849,22 @@ a { color: var(--accent-text); text-decoration: none; }
   outline: none; padding: 0;
 }
 .phrase-actions { display: flex; justify-content: flex-end; }
+.phrase-copy-dialog {
+  box-sizing: border-box;
+  width: min(360px, calc(100% - 32px));
+  margin: auto;
+  padding: 24px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--surface-2);
+  color: var(--text-primary);
+}
+.phrase-copy-dialog::backdrop { background: var(--scrim); }
+.phrase-copy-dialog h2 { margin: 0; font-size: 22px; font-weight: 600; line-height: 1.25; }
+.phrase-copy-dialog p { margin: 16px 0; font-size: 15px; line-height: 1.45; color: var(--text-secondary); }
+.phrase-copy-buttons { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+.phrase-copy-buttons .btn { height: 44px; border-radius: 22px; font-size: 15px; }
+.phrase-copy-buttons .btn-secondary { background: var(--surface-1); border: 0; }
 .phrase-status { margin: 0; font-size: var(--fs-xs); color: var(--text-tertiary); }
 
 /* --------------------------------------------------------- unlock screen -- */

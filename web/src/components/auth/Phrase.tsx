@@ -1,6 +1,6 @@
-import { useEffect, useRef, type ClipboardEvent, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { WORD_COUNT } from "../../crypto/bip39";
-import { CopyButton } from "../CopyButton";
+import { copyPhrase } from "./copyPhrase";
 
 function splitWords(text: string): string[] {
   return text
@@ -11,6 +11,21 @@ function splitWords(text: string): string[] {
 }
 
 export function PhraseDisplay({ words }: { words: string[] }) {
+  const [copyStatus, setCopyStatus] = useState("");
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const descriptionId = useId();
+
+  function openCopyDialog() {
+    setCopyStatus("");
+    dialog.current?.showModal();
+  }
+
+  async function confirmCopy() {
+    dialog.current?.close();
+    setCopyStatus(await copyPhrase(words));
+  }
+
   return (
     <div className="phrase">
       <ol className="phrase-grid">
@@ -22,8 +37,26 @@ export function PhraseDisplay({ words }: { words: string[] }) {
         ))}
       </ol>
       <div className="phrase-actions">
-        <CopyButton value={words.join(" ")} label="encryption phrase" />
+        <button className="copy-pill" type="button" onClick={openCopyDialog}>
+          Copy for password manager
+        </button>
       </div>
+      <dialog ref={dialog} className="phrase-copy-dialog" aria-labelledby={titleId} aria-describedby={descriptionId}>
+        <h2 id={titleId}>Copy encryption phrase?</h2>
+        <p id={descriptionId}>
+          Your clipboard history may keep these 12 words or sync them to other devices.
+          Paste them only into a password manager you trust.
+        </p>
+        <div className="phrase-copy-buttons">
+          <button type="button" className="btn btn-secondary" onClick={() => dialog.current?.close()}>
+            Cancel
+          </button>
+          <button type="button" className="btn btn-primary" onClick={confirmCopy}>
+            Copy phrase
+          </button>
+        </div>
+      </dialog>
+      <div role="status" className="phrase-status">{copyStatus}</div>
     </div>
   );
 }
