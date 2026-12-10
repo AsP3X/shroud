@@ -1831,17 +1831,23 @@ The browser's `PushSubscription.toJSON()`. The endpoint must be `https` on a kno
 (Google, Mozilla, Apple, Microsoft, plus `WEB_PUSH_ALLOWED_HOSTS`), never an IP address, a port
 or credentials, else `400` — the server must not POST wherever a client points it. It is checked
 and stored as the HTTP client parses it (a `\` ends a host there, as in browsers). `404` when
-Web Push is unavailable. One per device; an endpoint another device held moves here under the
-same rule as an APNs token (`409 PUSH_TOKEN_IN_USE` while another account's signed-in device
-holds it). `DELETE /push/web/subscription` → `204`.
+Web Push is unavailable. One per device. An endpoint this account's other device held moves
+here, as does one a device with no live session held. A browser's endpoint is shared by every
+account signed in on that browser, one row per device (migration `035`): the browser gets each
+account's notifications, and its service worker shows those for an account that is not open as
+a neutral line. A row only adds a recipient, encrypted with that row's keys, so registering
+someone else's endpoint takes nothing from them. An Android app's endpoint stays one account's:
+`409 PUSH_TOKEN_IN_USE` while another account's signed-in device holds it, in either direction
+between an Android row and a browser row. `DELETE /push/web/subscription` → `204`.
 
 #### `PUT /push/web/wake-subscription` → `204`
 
 The same body and the same endpoint checks, browsers only. It registers the browser's endpoint
 for one push only: the `device_removed` push that tells this device it was removed. A browser
 can keep several accounts, and its endpoint carries one account's notifications. When another
-account's signed-in device holds it (`409` above), the web client registers it here instead, so
-this account's removal still reaches the browser at once. Several devices may hold the same
+account's signed-in device held it (`409` above, before browsers could share an endpoint), the
+web client registered it here instead, so this account's removal still reaches the browser at
+once. Newer clients share the endpoint itself, so new rows here are rare. Several devices may hold the same
 endpoint here, because nothing else is ever sent to it. Someone who registers another browser's
 endpoint can only send their own removal notice there, which that browser shows as a neutral
 line and ignores. One per device (`web_push_wake_subscriptions`). Logout and removal delete it,

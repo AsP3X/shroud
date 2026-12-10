@@ -8,7 +8,7 @@
 use sqlx::postgres::PgPoolOptions;
 
 /// Expected number of forward migration files under `server/migrations/postgres/`.
-const EXPECTED_MIGRATION_COUNT: i64 = 33;
+const EXPECTED_MIGRATION_COUNT: i64 = 34;
 
 #[tokio::test]
 async fn all_migrations_apply_and_core_tables_exist() {
@@ -73,4 +73,21 @@ async fn all_migrations_apply_and_core_tables_exist() {
         .expect("table exists check");
         assert!(exists, "missing table {table}");
     }
+
+    // Accounts on one browser share its push endpoint (035): the endpoint index is not unique.
+    let unique_endpoint: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+            SELECT 1 FROM pg_indexes
+            WHERE tablename = 'web_push_subscriptions' AND indexdef ILIKE 'CREATE UNIQUE INDEX%(endpoint)'
+        )
+        "#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("endpoint index check");
+    assert!(
+        !unique_endpoint,
+        "web_push_subscriptions.endpoint must not be unique"
+    );
 }

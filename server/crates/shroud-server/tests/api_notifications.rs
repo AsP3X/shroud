@@ -2463,12 +2463,8 @@ async fn a_second_account_on_one_browser_is_woken_when_it_is_removed() {
         register_web(&app, &alice_browser, &endpoint).await,
         StatusCode::NO_CONTENT
     );
-    // The notification subscription stays one account's per endpoint.
-    assert_eq!(
-        register_web(&app, &bob_browser, &endpoint).await,
-        StatusCode::CONFLICT
-    );
-    // A wake-up is not: both accounts may hold one for the same endpoint.
+    // Bob holds the endpoint for wake-ups only (an older client did this when the notification
+    // subscription was refused); both accounts may hold one for the same endpoint.
     assert_eq!(
         register_wake(&app, &bob_browser, &endpoint).await,
         StatusCode::NO_CONTENT
@@ -2553,4 +2549,143 @@ async fn a_second_account_on_one_browser_is_woken_when_it_is_removed() {
     let (status, _) = call(&app, "POST", "/api/v1/auth/logout", &dave.token, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(wake_rows(&state, dave.device_id).await, 0);
+}
+
+/// One browser, several accounts signed in on it (docs/web-account-switching-plan.md §4): its one
+/// push endpoint carries every account's notifications. Each account's device has its own row,
+/// so nothing one account registers takes the endpoint from another. An Android app's endpoint
+/// still belongs to one account.
+#[tokio::test]
+async fn accounts_on_one_browser_share_its_push_endpoint() {
+    let Some((app, state)) = test_state().await else {
+        eprintln!("skipping accounts_on_one_browser_share_its_push_endpoint: no DATABASE_URL");
+        return;
+    };
+    let alice = register(&app).await;
+    let alice_browser = login_again(&app, &alice).await;
+    let bob = register(&app).await;
+    let bob_browser = login_again(&app, &bob).await;
+    let endpoint = format!("https://fcm.googleapis.com/fcm/send/{}", Uuid::new_v4());
+    assert_eq!(
+        register_web(&app, &alice_browser, &endpoint).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        register_web(&app, &bob_browser, &endpoint).await,
+        StatusCode::NO_CONTENT
+    );
+    // Registering again keeps one row per device.
+    assert_eq!(
+        register_web(&app, &bob_browser, &endpoint).await,
+        StatusCode::NO_CONTENT
+    );
+    let rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM web_push_subscriptions WHERE endpoint = $1")
+            .bind(&endpoint)
+            .fetch_one(&state.pool)
+            .await
+            .expect("count rows");
+    assert_eq!(rows, 2);
+
+    // Each account's message reaches the browser through its own row, naming that account.
+    let carol = register(&app).await;
+    become_contacts(&app, &carol, &alice).await;
+    become_contacts(&app, &carol, &bob).await;
+    send(&app, &carol, &alice.user_id, "text").await;
+    send(&app, &carol, &bob.user_id, "text").await;
+    let messages = |device| {
+        pushes_to(&state, device)
+            .into_iter()
+            .filter(|(_, payload)| payload["kind"] == "message")
+            .collect::<Vec<_>>()
+    };
+    let to_alice = messages(alice_browser.device_id);
+    let to_bob = messages(bob_browser.device_id);
+    assert_eq!(to_alice.len(), 1, "{to_alice:?}");
+    assert_eq!(to_bob.len(), 1, "{to_bob:?}");
+    assert_eq!(to_alice[0].1["user"], alice.user_id);
+    assert_eq!(to_bob[0].1["user"], bob.user_id);
+
+    // Within one account it still moves: Bob's second browser takes it from Bob's first.
+    let bob_laptop = login_again(&app, &bob).await;
+    assert_eq!(
+        register_web(&app, &bob_laptop, &endpoint).await,
+        StatusCode::NO_CONTENT
+    );
+    let holders: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT device_id FROM web_push_subscriptions WHERE endpoint = $1 ORDER BY device_id",
+    )
+    .bind(&endpoint)
+    .fetch_all(&state.pool)
+    .await
+    .expect("holders");
+    let mut expected = vec![alice_browser.device_id, bob_laptop.device_id];
+    expected.sort();
+    assert_eq!(holders, expected);
+
+    // Logging out takes only that device's row.
+    let (status, _) = call(&app, "POST", "/api/v1/auth/logout", &bob_laptop.token, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let left: Vec<Uuid> =
+        sqlx::query_scalar("SELECT device_id FROM web_push_subscriptions WHERE endpoint = $1")
+            .bind(&endpoint)
+            .fetch_all(&state.pool)
+            .await
+            .expect("left");
+    assert_eq!(left, vec![alice_browser.device_id]);
+
+    // An Android app's endpoint is one account's: neither kind may share it with the other.
+    let shared = format!(
+        "https://updates.push.services.mozilla.com/wpush/v2/{}",
+        Uuid::new_v4()
+    );
+    let dave = register(&app).await;
+    let dave_android = login_again(&app, &dave).await;
+    let (p256dh, auth) = browser_keys();
+    let android = |who: &Account| {
+        let body = json!({ "endpoint": shared, "keys": { "p256dh": p256dh, "auth": auth }, "client": "android" });
+        let token = who.token.clone();
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                "PUT",
+                "/api/v1/push/web/subscription",
+                &token,
+                Some(body),
+            )
+            .await
+        }
+    };
+    let (status, body) = android(&dave_android).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let erin = register(&app).await;
+    let erin_browser = login_again(&app, &erin).await;
+    assert_eq!(
+        register_web(&app, &erin_browser, &shared).await,
+        StatusCode::CONFLICT
+    );
+    let (status, body) = android(&erin).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "PUSH_TOKEN_IN_USE");
+
+    let browser_first = format!(
+        "https://updates.push.services.mozilla.com/wpush/v2/{}",
+        Uuid::new_v4()
+    );
+    assert_eq!(
+        register_web(&app, &erin_browser, &browser_first).await,
+        StatusCode::NO_CONTENT
+    );
+    let frank = register(&app).await;
+    let (p, a) = browser_keys();
+    let (status, _) = call(
+        &app,
+        "PUT",
+        "/api/v1/push/web/subscription",
+        &frank.token,
+        Some(json!({ "endpoint": browser_first, "keys": { "p256dh": p, "auth": a }, "client": "android" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
 }

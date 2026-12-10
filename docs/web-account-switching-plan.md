@@ -1,6 +1,6 @@
 # Switching between signed-in accounts in the web client — implementation plan
 
-**Status:** proposed 2026-12-10. Builds on per-account storage
+**Status:** proposed 2026-12-10. Step 1 is built. Builds on per-account storage
 ([web-account-storage-plan.md](./web-account-storage-plan.md), steps 1–9, deployed).
 **Design:** `design/webclient.quill`, approved 2026-12-10:
 
@@ -116,6 +116,24 @@ from another account.
   `migrations_backtest.rs` checks the count and that the index is no longer unique.
 - **Web:** the Settings "in use by another account" note (step 6) can no longer appear with a
   new server, but stays for older ones.
+
+**As built (step 1, 2026-12-10):**
+
+- Migration `035_shared_web_push_endpoints.sql` drops the unique index and adds a plain one.
+- `put_web_subscription` refuses only when an Android row is involved (`client = 'android' OR
+  $3 = 'android'`), under the existing `lock_push_address`. Its comment explains the exception.
+- The step 9 test no longer expects the browser refusal.
+- New test: `accounts_on_one_browser_share_its_push_endpoint`. It covers:
+  - two rows on one endpoint, each account's message reaching its own row;
+  - the move within one account;
+  - logout taking only its own row;
+  - Android refused both ways.
+  `migrations_backtest.rs` checks that the endpoint index is not unique.
+- The server suite has 415 tests, all pass. Each of 3 deliberate breaks made a test fail: no
+  sharing at all, a browser joining an Android endpoint, and the unique index left in place.
+- `sqlx::migrate!` embeds the migration files when the code compiles, so a test binary built
+  while a migration was being edited keeps the old one. `touch` the files that call it before
+  testing again.
 
 ## 5. Lock screen (`screens/Unlock.tsx`)
 

@@ -6,7 +6,9 @@
 //! same account (a reinstall) is taken away from the device that had it, so one person's
 //! notifications never ring on someone else's screen. Another account's signed-in device
 //! keeps it, and the registration is refused (`409 PUSH_TOKEN_IN_USE`): knowing a token must
-//! not be enough to take someone's notifications. Signing out frees it.
+//! not be enough to take someone's notifications. Signing out frees it. A browser endpoint is
+//! the exception: several accounts signed in on one browser share it, one row each, since a row
+//! only adds a recipient and takes nothing from the others.
 //!
 //! A browser can keep several accounts, so a second account may register the same endpoint as
 //! a wake-up (`web_push_wake_subscriptions`): it carries only the push that tells the device it
@@ -309,15 +311,20 @@ pub async fn put_web_subscription(
     .execute(&mut *tx)
     .await
     .map_err(|err| AppError::Internal(format!("release web push endpoint failed: {err}")))?;
+    // A browser's endpoint is shared by the accounts signed in on that browser, one row each. An
+    // Android app's belongs to one account: no other account's live device may hold it beside
+    // an Android row, whichever kind registers second.
     let held: bool = sqlx::query_scalar(
         r#"
         SELECT EXISTS (
-            SELECT 1 FROM web_push_subscriptions WHERE endpoint = $1 AND device_id <> $2
+            SELECT 1 FROM web_push_subscriptions
+            WHERE endpoint = $1 AND device_id <> $2 AND (client = 'android' OR $3 = 'android')
         )
         "#,
     )
     .bind(endpoint)
     .bind(auth.device_id)
+    .bind(client.as_str())
     .fetch_one(&mut *tx)
     .await
     .map_err(|err| AppError::Internal(format!("check web push endpoint holder failed: {err}")))?;
