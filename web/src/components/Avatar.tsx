@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { Bookmark } from "lucide-react";
 import { initials } from "../config";
 
 /* The same eight top-to-bottom pairs as iOS `AvatarView.gradient(for:)`. */
@@ -29,24 +30,34 @@ export function avatarPalette(seed: string): readonly [string, string] {
   return PALETTE[(hash >>> 0) % PALETTE.length];
 }
 
+/* Notes' bookmark avatar sits on the brand gradient, as on iOS (`Theme.brandGradient`). */
+const BOOKMARK_GLYPH = { xs: 10, sm: 15, md: 20, lg: 32 } as const;
+
 export function Avatar({
   name,
   seed,
   size = "md",
   online = false,
+  bookmark = false,
 }: {
   name: string;
   seed?: string;
   size?: "xs" | "sm" | "md" | "lg";
   online?: boolean;
+  /** Notes: a filled bookmark on the brand gradient instead of initials. */
+  bookmark?: boolean;
 }) {
-  const [top, bottom] = avatarPalette(seed ?? name);
+  const [top, bottom] = bookmark ? PALETTE[0] : avatarPalette(seed ?? name);
   /* Set on the element that paints: a var() inside a custom property declared on
      :root resolves there, so a per-avatar value set here would never reach it. */
   const style = { "--avatar-top": top, "--avatar-bottom": bottom } as CSSProperties;
   return (
     <span className={`avatar avatar-${size}`} style={style}>
-      <span aria-hidden="true">{initials(name)}</span>
+      {bookmark ? (
+        <Bookmark size={BOOKMARK_GLYPH[size]} fill="currentColor" aria-hidden="true" />
+      ) : (
+        <span aria-hidden="true">{initials(name)}</span>
+      )}
       {online ? (
         <>
           <span className="avatar-dot" aria-hidden="true" />

@@ -21,6 +21,7 @@ import {
   ImagePlus,
   Info,
   Mic,
+  MoreHorizontal,
   Paperclip,
   Phone,
   Plus,
@@ -28,6 +29,7 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Trash2,
   Video,
   X,
 } from "lucide-react";
@@ -44,6 +46,10 @@ import {
   type FileWarning,
 } from "../files";
 import { isUnsent, type ChatMessage } from "../messaging";
+import { isNotes } from "../notes/identity";
+import { policyFor } from "../notes/policy";
+import { NOTES_EMPTY_LINE, NOTES_SUBTITLE } from "../notes/presentation";
+import { ChatPolicyContext, useChatPolicy } from "./chatPolicy";
 import { isAudioFileName } from "../audioFiles";
 import {
   browserCanPlay,
@@ -104,6 +110,7 @@ import { detectLinks, isOpenableUrl } from "../links";
 import type { LinkPreviewComposerApi } from "../linkPreview/useLinkPreviewComposer";
 import { ContextMenu, type MenuAnchor } from "./ContextMenu";
 import {
+  DeleteAllNotesDialog,
   DeleteMessageDialog,
   MessageMenu,
   suppressClickAfterLongPress,
@@ -268,6 +275,7 @@ function MessageRow({
 }) {
   const { message } = row;
   const canReply = canQuote(message);
+  const reactable = useChatPolicy().allowsReactions && canReact(message);
   const swipe = useSwipeToReply({
     enabled: canReply,
     isMine: message.isMine,
@@ -478,9 +486,9 @@ function MessageRow({
       }}
     >
       {bubble}
-      {canReply || canReact(message) ? (
+      {canReply || reactable ? (
         <span className="bubble-hover-actions">
-          {canReact(message) ? (
+          {reactable ? (
             <button
               className="bubble-reply-btn"
               type="button"
@@ -668,6 +676,7 @@ export function Thread({
   linkPreview = null,
   onCall,
   callsDisabled = false,
+  onDeleteAllNotes,
 }: {
   peer: { id: string; username: string };
   presence: string;
@@ -728,7 +737,12 @@ export function Thread({
   onCall?: (modality: CallModality) => void;
   /** A call already rings or runs, or this browser cannot seal one. */
   callsDisabled?: boolean;
+  /** Notes: the header menu's "Delete All Notes", once confirmed. */
+  onDeleteAllNotes?: () => void;
 }) {
+  /* Notes: a bookmark instead of the peer, no presence, receipts, reactions or delete for everyone. */
+  const notes = isNotes(peer.id);
+  const policy = policyFor(peer.id);
   const threadRoot = useRef<HTMLElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const foot = useRef<HTMLDivElement>(null);
@@ -791,6 +805,9 @@ export function Thread({
   } | null>(null);
   /** Message waiting on the delete confirmation (scope is picked there). */
   const [confirmDelete, setConfirmDelete] = useState<ChatMessage | null>(null);
+  /** Notes' header menu ("Delete All Notes"), and its confirmation. */
+  const [notesMenu, setNotesMenu] = useState<{ anchor: MenuAnchor; trigger: HTMLElement } | null>(null);
+  const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
   /** Short-lived, neutral status line ("Copied"). */
   const [notice, setNotice] = useState<string | null>(null);
   /** A photo, video or file view whose chunk didn't download; stays while this chat is open. */
@@ -1576,6 +1593,8 @@ export function Thread({
     menu !== null ||
     confirmDelete !== null ||
     attachMenu !== null ||
+    notesMenu !== null ||
+    confirmDeleteAll ||
     fileWarning !== null ||
     textViewing !== null ||
     pdfViewing !== null;
@@ -1604,6 +1623,7 @@ export function Thread({
   }, [messages, viewing, watching, textViewing, pdfViewing]);
 
   return (
+    <ChatPolicyContext.Provider value={policy}>
     <section
       ref={threadRoot}
       className="thread"
@@ -1616,7 +1636,7 @@ export function Thread({
         <button className="icon-btn back-mobile" type="button" aria-label="Back to chats" onClick={onBack}>
           <ChevronLeft size={20} />
         </button>
-        <Avatar name={peer.username} seed={peer.id} online={online} />
+        <Avatar name={peer.username} seed={peer.id} online={online} bookmark={notes} />
         <div className="thread-peer">
           <strong>
             <span>{peer.username}</span>
@@ -1625,7 +1645,7 @@ export function Thread({
           {activity ? (
             <TypingLabel word={activity} />
           ) : (
-            <span className={online ? "online" : undefined}>{presence || " "}</span>
+            <span className={online ? "online" : undefined}>{(notes ? NOTES_SUBTITLE : presence) || " "}</span>
           )}
         </div>
         <button
@@ -1666,9 +1686,27 @@ export function Thread({
             </button>
           </>
         ) : null}
-        <button className="icon-btn" type="button" aria-label="Contact info" title="Contact info" onClick={onShowInfo}>
-          <Info size={18} />
-        </button>
+        {notes ? (
+          <button
+            className="icon-btn"
+            type="button"
+            aria-label="More"
+            title="More"
+            aria-haspopup="menu"
+            aria-expanded={notesMenu !== null}
+            onClick={(event) => {
+              const trigger = event.currentTarget;
+              const box = trigger.getBoundingClientRect();
+              setNotesMenu((open) => (open ? null : { anchor: { x: box.right - 12, y: box.bottom + 4 }, trigger }));
+            }}
+          >
+            <MoreHorizontal size={18} />
+          </button>
+        ) : (
+          <button className="icon-btn" type="button" aria-label="Contact info" title="Contact info" onClick={onShowInfo}>
+            <Info size={18} />
+          </button>
+        )}
       </header>
 
       {searchOpen ? (
@@ -1730,10 +1768,12 @@ export function Thread({
             <p className="thread-note">No messages match “{query}”.</p>
           ) : messages.length === 0 ? (
             <div className="thread-empty">
-              <Avatar name={peer.username} seed={peer.id} size="lg" />
+              <Avatar name={peer.username} seed={peer.id} size="lg" bookmark={notes} />
               <strong>{peer.username}</strong>
               <p>
-                Messages here are end-to-end encrypted. Not even the Shroud server can read them.
+                {notes
+                  ? NOTES_EMPTY_LINE
+                  : "Messages here are end-to-end encrypted. Not even the Shroud server can read them."}
               </p>
             </div>
           ) : (
@@ -1902,7 +1942,9 @@ export function Thread({
                 ref={field}
                 className="compose-field"
                 rows={1}
-                placeholder={!canSend ? "Unlock your keys to send" : replyTo ? `Reply to ${peer.username}` : "Message"}
+                placeholder={
+                  !canSend ? "Unlock your keys to send" : replyTo ? (notes ? "Reply" : `Reply to ${peer.username}`) : "Message"
+                }
                 aria-label="Message"
                 value={draft}
                 onChange={(event) => onDraftChange(event.target.value)}
@@ -1976,7 +2018,7 @@ export function Thread({
           trigger={menu.trigger}
           returnFocus={menu.returnFocus}
           header={
-            canReact(menu.message) ? (
+            policy.allowsReactions && canReact(menu.message) ? (
               <ReactionPicker
                 selected={
                   (messages.find((m) => m.id === menu.message.id) ?? menu.message).reactions?.find(
@@ -2016,6 +2058,30 @@ export function Thread({
         />
       ) : null}
 
+      {notesMenu ? (
+        <ContextMenu
+          anchor={notesMenu.anchor}
+          trigger={notesMenu.trigger}
+          label={peer.username}
+          items={[{ id: "deleteAll", label: "Delete All Notes", Icon: Trash2, danger: true }]}
+          onSelect={() => {
+            setNotesMenu(null);
+            setConfirmDeleteAll(true);
+          }}
+          onClose={() => setNotesMenu(null)}
+        />
+      ) : null}
+
+      {confirmDeleteAll ? (
+        <DeleteAllNotesDialog
+          onCancel={() => setConfirmDeleteAll(false)}
+          onDelete={() => {
+            setConfirmDeleteAll(false);
+            onDeleteAllNotes?.();
+          }}
+        />
+      ) : null}
+
       {fileWarning ? (
         <FileWarningDialog
           warning={fileWarning.warning}
@@ -2034,6 +2100,7 @@ export function Thread({
           message={confirmDelete}
           peerName={peer.username}
           preview={copyableText(confirmDelete)}
+          notes={!policy.allowsDeleteForEveryone}
           onCancel={() => setConfirmDelete(null)}
           onDelete={(scope) => {
             const message = confirmDelete;
@@ -2128,5 +2195,6 @@ export function Thread({
         ) : null}
       </Suspense>
     </section>
+    </ChatPolicyContext.Provider>
   );
 }

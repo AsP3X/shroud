@@ -1,6 +1,14 @@
 import { api } from "../api/client";
 import type { IdentityMaterial } from "../crypto/identity";
-import { forgetMessageLocally, loadHistoryPage, type ChatMessage, type HistoryCursor, type HistoryPage } from "../messaging";
+import {
+  fetchLatest,
+  forgetMessageLocally,
+  hydratePreviews,
+  loadHistoryPage,
+  type ChatMessage,
+  type HistoryCursor,
+  type HistoryPage,
+} from "../messaging";
 import { fromServer } from "./codec";
 import { rememberSelfConversation, serverPeer, NOTES_KEY } from "./identity";
 
@@ -16,6 +24,26 @@ export async function loadNotesPage(
   const page = await loadHistoryPage(token, me, serverPeer(NOTES_KEY, me), material, before);
   if (page.conversationId) rememberSelfConversation(page.conversationId);
   return { ...page, messages: page.messages.map(fromServer) };
+}
+
+/** The open Notes thread's poll: notes not in `knownIds` yet, legacy to-dos shown as text. */
+export async function latestNotes(
+  token: string,
+  me: string,
+  material: IdentityMaterial,
+  knownIds: Set<string>,
+): Promise<Awaited<ReturnType<typeof fetchLatest>>> {
+  const latest = await fetchLatest(token, me, serverPeer(NOTES_KEY, me), material, knownIds);
+  return { ...latest, messages: latest.messages.map(fromServer) };
+}
+
+/**
+ * Fills the Notes row's preview from the newest note. The self conversation is not in the chat
+ * list, so the list's own preview pass never reaches it; called once per unlock.
+ */
+export async function refreshNotesPreview(token: string, me: string, material: IdentityMaterial): Promise<void> {
+  // "Now" as the last activity: any stored line is older, so the newest note is read.
+  await hydratePreviews(token, me, [{ id: serverPeer(NOTES_KEY, me), lastMessageAt: new Date().toISOString() }], material);
 }
 
 /** The `peerUserId` every `send*` helper takes for Notes: your own id, so the note seals to you. */
@@ -34,13 +62,14 @@ export function adoptSent(sent: ChatMessage, wire: { conversationId?: string } |
 }
 
 /**
- * Deletes one note for me. A note still sending has no server copy yet, so there is nothing to
- * call; the caller marks it with `markDeletedWhileSending` and deletes the real id once it lands.
+ * Deletes one note for me. A note still sending has no server copy yet, so only its local copy
+ * goes; the caller marks it with `markDeletedWhileSending` and deletes the real id once it lands.
+ * A sent note's local copy goes only once the server's has: a failed call rejects and leaves
+ * both, so the note is still readable where it still exists.
  */
 export async function deleteNote(token: string, messageId: string, opts: { pending: boolean }): Promise<void> {
+  if (!opts.pending) await api.deleteMessage(token, messageId, "me");
   forgetMessageLocally(messageId);
-  if (opts.pending) return;
-  await api.deleteMessage(token, messageId, "me");
 }
 
 /** Deletes every note for me (`DELETE /conversations/{me}?scope=me`); never for everyone. */

@@ -37,6 +37,7 @@ const TOKEN = "session-token-for-the-selftest";
 const SELF_CONVERSATION = "9c5b94b1-35ad-49bb-b118-8e8fc24abf80";
 const NOTE_ID = "a1a1a1a1-0000-4000-8000-000000000001";
 const OPT = "optimistic-1";
+const FAILING_ID = "a1a1a1a1-0000-4000-8000-000000000002";
 
 const calls: { method: string; path: string; query: string }[] = [];
 const note: WireMessage = {
@@ -70,14 +71,26 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return reply(200, { cleared_for_me: true, cleared_for_peer: false, tombstoned: 0, contact_removed: false });
   }
   if (method === "DELETE" && url.pathname === `/api/v1/messages/${NOTE_ID}`) return reply(204, null);
+  if (method === "DELETE" && url.pathname === `/api/v1/messages/${FAILING_ID}`) {
+    return reply(500, { error: { code: "INTERNAL", message: "try again" } });
+  }
   return reply(404, { error: { code: "NOT_FOUND", message: url.pathname } });
 }) as typeof fetch;
 
 const { createVault, derivePinSecrets } = await import("../crypto/vault");
-const { savePlaintext } = await import("../crypto/plaintextCache");
+const { loadPlaintext, loadPreview, replacePreview, savePlaintext } = await import("../crypto/plaintextCache");
 const { forgetSelfConversation, knownSelfConversation } = await import("./identity");
-const { adoptSent, deleteAllNotes, deleteNote, loadNotesPage, markDeletedWhileSending, notesSendTarget, wasDeletedWhileSending } =
-  await import("./sync");
+const {
+  adoptSent,
+  deleteAllNotes,
+  deleteNote,
+  latestNotes,
+  loadNotesPage,
+  markDeletedWhileSending,
+  notesSendTarget,
+  refreshNotesPreview,
+  wasDeletedWhileSending,
+} = await import("./sync");
 
 const secrets = await derivePinSecrets("123456", new Uint8Array(16), 1);
 createVault(ME, { secrets, pepper: new Uint8Array(32).fill(7), guardId: "guard" }, new Uint8Array(32).fill(9));
@@ -102,15 +115,42 @@ check(knownSelfConversation() === null, "no conversation id: nothing remembered"
 adoptSent(sent, { conversationId: SELF_CONVERSATION });
 check(knownSelfConversation() === SELF_CONVERSATION, "a given conversation id is remembered");
 
-// deleteNote: server copy goes with scope me; a note still sending makes no call.
+// The poll: new notes only, legacy to-dos shown as text, read from my own id.
+const fresh = await latestNotes(TOKEN, ME, material, new Set());
+check(fresh.messages.length === 1 && fresh.messages[0].text === "x", "a polled legacy to-do shows as text");
+const known = await latestNotes(TOKEN, ME, material, new Set([NOTE_ID]));
+check(known.messages.length === 0, "a note already in the thread is not polled again");
+
+// The list's preview line on a fresh unlock: read from the newest note, no thread opened.
+replacePreview(ME, ME, null);
+await refreshNotesPreview(TOKEN, ME, material);
+check(loadPreview(ME, ME)?.id === NOTE_ID, "the Notes preview is filled from the newest note");
+
+// deleteNote: a note still sending makes no call and its local copy goes at once.
 calls.length = 0;
+savePlaintext(OPT, ME, "still sending");
 await deleteNote(TOKEN, OPT, { pending: true });
 check(calls.length === 0, "a pending note makes no API call");
+check(loadPlaintext(OPT, ME) === null, "a pending note's local copy goes at once");
+
+// A sent note: the server copy goes with scope me, then the local copy.
 await deleteNote(TOKEN, NOTE_ID, { pending: false });
 check(
   calls.length === 1 && calls[0].method === "DELETE" && calls[0].path === `/api/v1/messages/${NOTE_ID}` && calls[0].query === "?scope=me",
   "a sent note is deleted for me",
 );
+check(loadPlaintext(NOTE_ID, ME) === null, "a deleted note's local copy goes after the server's");
+
+// A failed delete keeps the local copy: the server still has the note.
+savePlaintext(FAILING_ID, ME, "kept");
+let failed = false;
+try {
+  await deleteNote(TOKEN, FAILING_ID, { pending: false });
+} catch {
+  failed = true;
+}
+check(failed, "a failed delete rejects, so the caller can say so");
+check(loadPlaintext(FAILING_ID, ME) === "kept", "a failed delete keeps the local copy");
 
 // deleteAllNotes
 calls.length = 0;

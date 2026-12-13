@@ -87,6 +87,21 @@ import {
   type SealedFile,
 } from "../messaging";
 import { fileTypeOf, sanitizeFileName } from "../files";
+import { isNotes, NOTES_KEY, serverPeer } from "../notes/identity";
+import { routeConversationDeleted, routeDeleted, routeNewMessage } from "../notes/ingest";
+import { policyFor } from "../notes/policy";
+import { NOTES_TITLE } from "../notes/presentation";
+import {
+  adoptSent,
+  deleteAllNotes,
+  deleteNote,
+  latestNotes,
+  loadNotesPage,
+  markDeletedWhileSending,
+  refreshNotesPreview,
+  wasDeletedWhileSending,
+} from "../notes/sync";
+import { chatListWithNotes, notesEntry } from "../notes/ui";
 import { bytesToB64 } from "../crypto/bytes";
 import type { ReplyRef } from "../reply";
 import {
@@ -402,6 +417,32 @@ export function AppShell({ session }: { session: Session }) {
   const pendingMuteHolds = useRef(new Map<string, symbol>());
   const refreshSoonTimer = useRef(0);
 
+  /** The peer the server and the message pipeline know a chat by: Notes is my own id. */
+  function wirePeer(chatKey: string): string {
+    return serverPeer(chatKey, session.user.id);
+  }
+
+  /** A message a send returned, as its chat shows it: a note goes through `adoptSent`. */
+  function shownSent(chatKey: string, msg: ChatMessage): ChatMessage {
+    return isNotes(chatKey) ? adoptSent(msg, null) : msg;
+  }
+
+  /**
+   * The Notes row's line quoted a note that is gone and Notes isn't open to say what is newest
+   * now: read it from the server's newest note again.
+   */
+  function renewNotesPreview() {
+    replacePreview(session.user.id, wirePeer(NOTES_KEY), null);
+    setPreviewRev((n) => n + 1);
+    const material = loadIdentity(session.user.id);
+    if (!material) return;
+    void refreshNotesPreview(session.token, session.user.id, material)
+      .catch(() => undefined)
+      .then(() => {
+        if (alive.current) setPreviewRev((n) => n + 1);
+      });
+  }
+
   function discardMessage(messageId: string) {
     releaseImage(messageId);
     releaseVideo(messageId);
@@ -417,6 +458,7 @@ export function AppShell({ session }: { session: Session }) {
    * server's copy can't pop back into the thread on the next load.
    */
   async function consumeDroppedSend(localId: string, msg: ChatMessage, peerId: string): Promise<boolean> {
+    if (isNotes(peerId)) return consumeDeletedNote(localId, msg);
     if (!droppedSends.current.delete(localId)) return false;
     discardMessage(localId);
     const still = selectedRef.current?.id.toLowerCase() === peerId.toLowerCase();
@@ -426,7 +468,7 @@ export function AppShell({ session }: { session: Session }) {
       // The server still has the message. Keep its decrypted copy so the bubble we
       // put back can still draw, and so a later reload is not stuck unable to cache it.
       if (still) {
-        setThread((prev) => mergeMessages(prev.filter((m) => m.id !== localId), [msg], peerId));
+        setThread((prev) => mergeMessages(prev.filter((m) => m.id !== localId), [msg], wirePeer(peerId)));
         setThreadError(err instanceof ApiError ? err.message : "Could not delete the message.");
       }
       setPreviewRev((n) => n + 1);
@@ -449,6 +491,38 @@ export function AppShell({ session }: { session: Session }) {
     }
     setPreviewRev((n) => n + 1);
     void refresh().catch(() => undefined);
+    return true;
+  }
+  /**
+   * A note deleted while it was sending has landed: its server copy is deleted for me (never for
+   * everyone; Notes has no one else) and it is not shown. A failed delete puts it back, as above.
+   */
+  async function consumeDeletedNote(localId: string, msg: ChatMessage): Promise<boolean> {
+    if (!wasDeletedWhileSending(localId)) return false;
+    droppedSends.current.delete(localId);
+    discardMessage(localId);
+    const still = () => selectedRef.current != null && isNotes(selectedRef.current.id);
+    try {
+      await deleteNote(session.token, msg.id, { pending: false });
+    } catch (err) {
+      if (still()) {
+        setThread((prev) => mergeMessages(prev.filter((m) => m.id !== localId), [msg], wirePeer(NOTES_KEY)));
+        setThreadError(err instanceof ApiError ? err.message : "Could not delete the message.");
+      }
+      setPreviewRev((n) => n + 1);
+      return true;
+    }
+    discardMessage(msg.id);
+    const key = msg.id.toLowerCase();
+    const apply = (list: ChatMessage[]) => list.filter((m) => m.id !== localId && m.id.toLowerCase() !== key);
+    if (still()) {
+      rewritePreview(session.user.id, wirePeer(NOTES_KEY), apply(threadRef.current));
+      setThread(apply);
+      setReplyTo((current) => (current?.id === localId || current?.id === msg.id ? null : current));
+      setPreviewRev((n) => n + 1);
+    } else {
+      renewNotesPreview();
+    }
     return true;
   }
   const lastPresenceSweep = useRef(0);
@@ -795,6 +869,18 @@ export function AppShell({ session }: { session: Session }) {
       });
   }, [session.token]);
 
+  /* The Notes row's line, once per unlock: the self conversation is not in the chat list, so
+     the list's preview pass never reads it. */
+  useEffect(() => {
+    const material = loadIdentity(session.user.id);
+    if (!material) return;
+    void refreshNotesPreview(session.token, session.user.id, material)
+      .catch(() => undefined)
+      .then(() => {
+        if (alive.current) setPreviewRev((n) => n + 1);
+      });
+  }, [session.token, session.user.id]);
+
   /** One roster refresh for a burst of reaction events (their heart badges). */
   const refreshSoon = useCallback(() => {
     if (refreshSoonTimer.current) return;
@@ -931,13 +1017,13 @@ export function AppShell({ session }: { session: Session }) {
   const readingNowRef = useRef(readingNow);
   readingNowRef.current = readingNow;
   useEffect(() => {
-    if (!readingNow) return;
+    if (!readingNow || !policyFor(readingNow).countsUnread) return;
     const conv = conversations.find((c) => c.peer.id.toLowerCase() === readingNow);
     if ((conv?.unread_count ?? 0) > 0) markChatRead(readingNow);
   }, [conversations, readingNow, markChatRead]);
   /* A background window keeps the heart, the same way it keeps the unread count. */
   useEffect(() => {
-    if (!readingNow) return;
+    if (!readingNow || !policyFor(readingNow).allowsReactions) return;
     const conv = conversations.find((c) => c.peer.id.toLowerCase() === readingNow);
     if ((conv?.unseen_reactions ?? 0) > 0) markReactionsSeen(readingNow);
   }, [conversations, readingNow, markReactionsSeen]);
@@ -1240,7 +1326,11 @@ export function AppShell({ session }: { session: Session }) {
     const started = chatEpochOf(open.id);
     const epoch = historyEpoch.current;
     setLoadingOlder(true);
-    const run: Promise<void> = loadHistoryPage(session.token, session.user.id, open.id, material, cursor)
+    const run: Promise<void> = (
+      isNotes(open.id)
+        ? loadNotesPage(session.token, session.user.id, material, cursor)
+        : loadHistoryPage(session.token, session.user.id, open.id, material, cursor)
+    )
       .then((page) => {
         // Decoded across a clear: the page's bodies and the preview it wrote have to go.
         if (dropClearedPage(open.id, started, page.messages)) return;
@@ -1252,7 +1342,7 @@ export function AppShell({ session }: { session: Session }) {
         if (page.reactionSeq != null) {
           lowerReactionCursor(Math.min(page.reactionSeq, (page.reactionUnopened ?? Number.POSITIVE_INFINITY) - 1));
         }
-        setThread((prev) => mergeMessages(prev, page.messages, open.id));
+        setThread((prev) => mergeMessages(prev, page.messages, wirePeer(open.id)));
       })
       .catch(() => {
         /* cursor kept: the next scroll to the top tries again */
@@ -1295,7 +1385,10 @@ export function AppShell({ session }: { session: Session }) {
       if (cancelled || !olderCursor.current || threadRef.current.length >= PREFETCH_MESSAGES) return;
       prefetchTimer = window.setTimeout(() => void loadOlder().then(prefetch), PREFETCH_PAUSE_MS);
     };
-    loadHistoryPage(session.token, session.user.id, peerId, material)
+    (isNotes(peerId)
+      ? loadNotesPage(session.token, session.user.id, material)
+      : loadHistoryPage(session.token, session.user.id, peerId, material)
+    )
       .then((page) => {
         // A page read before the chat was deleted must not bring it back (`forgetChat`).
         if (dropClearedPage(peerId, started, page.messages)) return;
@@ -1309,7 +1402,7 @@ export function AppShell({ session }: { session: Session }) {
             ? Math.min(page.reactionSeq, page.reactionUnopened - 1)
             : page.reactionSeq;
         // A message that arrived over the socket while the page was in flight stays.
-        setThread((prev) => mergeMessages(page.messages, prev, peerId));
+        setThread((prev) => mergeMessages(page.messages, prev, wirePeer(peerId)));
         setPreviewRev((n) => n + 1);
         prefetch();
       })
@@ -1339,9 +1432,32 @@ export function AppShell({ session }: { session: Session }) {
   function dropClearedPage(peerId: string, started: number, messages: { id: string }[]): boolean {
     if (chatEpochOf(peerId) === started) return false;
     for (const message of messages) discardMessage(message.id);
-    replacePreview(session.user.id, peerId, null);
+    replacePreview(session.user.id, wirePeer(peerId), null);
     setPreviewRev((n) => n + 1);
     return true;
+  }
+
+  /**
+   * A note deleted on another device of ours: it goes outright (no tombstone), with its local
+   * copy. One this browser never held changes nothing: no tombstone, no refresh, no request.
+   */
+  function removeNote(messageId: string) {
+    const key = messageId.toLowerCase();
+    const open = selectedRef.current;
+    const notesOpen = open != null && isNotes(open.id);
+    const inThread = notesOpen && threadRef.current.some((m) => m.id.toLowerCase() === key);
+    const quoted = loadPreview(session.user.id, wirePeer(NOTES_KEY))?.id?.toLowerCase() === key;
+    // Idempotent: for an id never held there is nothing to forget.
+    discardMessage(messageId);
+    if (inThread) {
+      const apply = (list: ChatMessage[]) => list.filter((m) => m.id.toLowerCase() !== key);
+      rewritePreview(session.user.id, wirePeer(NOTES_KEY), apply(threadRef.current));
+      setThread(apply);
+      setReplyTo((current) => (current?.id.toLowerCase() === key ? null : current));
+      setPreviewRev((n) => n + 1);
+    } else if (quoted) {
+      renewNotesPreview();
+    }
   }
 
   /** The chat is gone for us: the open thread empties, and nothing this tab kept of it stays. */
@@ -1350,7 +1466,7 @@ export function AppShell({ session }: { session: Session }) {
     // A fetch already running still has the old bodies. A later one can show a new chat.
     bumpChat(key);
     // Its chat-list line quotes the newest message.
-    replacePreview(session.user.id, key, null);
+    replacePreview(session.user.id, wirePeer(key), null);
     setPreviewRev((n) => n + 1);
     if (selectedRef.current?.id.toLowerCase() !== key) return;
     // Pages still on their way were read before the delete; they are dropped when they land.
@@ -1544,6 +1660,25 @@ export function AppShell({ session }: { session: Session }) {
               const convs = await refresh();
               const material = loadIdentity(session.user.id);
               if (!material || !alive.current) return;
+              // Notes first: a note of mine from another device (or the echo of a send) files
+              // under Notes, never under a chat the list resolves it to.
+              const routed = await routeNewMessage(
+                dto,
+                session.user.id,
+                convs.map((c) => c.id),
+                session.token,
+                material,
+              );
+              if (routed.kind === "note") {
+                const note = routed.message;
+                if (dropClearedPage(NOTES_KEY, clearedAt.get(NOTES_KEY) ?? 0, [note])) return;
+                setPreviewRev((n) => n + 1);
+                // Merged by id: a note already in the open thread shows once.
+                if (selectedRef.current && isNotes(selectedRef.current.id)) {
+                  setThread((prev) => mergeMessages(prev, [note], wirePeer(NOTES_KEY)));
+                }
+                return;
+              }
               const peer = peerIdForMessage(dto, session.user.id, convs);
               const started = clearedAt.get(peer.toLowerCase()) ?? 0;
               // Cleared while the roster was loading. Decoding would cache the body.
@@ -1589,6 +1724,11 @@ export function AppShell({ session }: { session: Session }) {
           return;
         }
         if (event.type === "conversation.deleted") {
+          // Delete All Notes on another device of ours: Notes empties here too.
+          if (routeConversationDeleted(event.raw, session.user.id).kind === "cleared") {
+            forgetChat(NOTES_KEY);
+            return;
+          }
           void refresh().catch(() => undefined);
           // From the peer, or from one of our other devices (never the one that deleted it).
           const initiator = String(event.raw.user_id ?? "").toLowerCase();
@@ -1694,6 +1834,15 @@ export function AppShell({ session }: { session: Session }) {
             });
           }
         }
+        if (event.type === "message.deleted") {
+          const open = selectedRef.current;
+          const held = new Set(open && isNotes(open.id) ? threadRef.current.map((m) => m.id.toLowerCase()) : []);
+          const routed = routeDeleted(event.raw, held);
+          if (routed.kind === "removed") {
+            removeNote(routed.messageId);
+            return;
+          }
+        }
         if (event.type.startsWith("contact.") || event.type === "message.deleted") {
           void refresh().catch(() => undefined);
           const open = selectedRef.current;
@@ -1749,7 +1898,10 @@ export function AppShell({ session }: { session: Session }) {
       // Captured before the request. Clearing this chat moves its epoch; switching chats does not.
       const started = chatEpochOf(peerId);
       const epoch = historyEpoch.current;
-      fetchLatest(session.token, session.user.id, peerId, material, known)
+      (isNotes(peerId)
+        ? latestNotes(session.token, session.user.id, material, known)
+        : fetchLatest(session.token, session.user.id, peerId, material, known)
+      )
         .then(({ messages: extra, reactionSeq, reactionUnopened }) => {
           if (cancelled) return;
           // Started before the clear. Drop the bodies this request just cached, including its preview.
@@ -1767,9 +1919,9 @@ export function AppShell({ session }: { session: Session }) {
             }
           }
           // Costs a request only when a reaction changed since the last one we applied.
-          syncReactions(peerId, reactionSeq);
+          if (policyFor(peerId).allowsReactions) syncReactions(peerId, reactionSeq);
           if (extra.length === 0) return;
-          setThread((prev) => mergeMessages(prev, extra, peerId));
+          setThread((prev) => mergeMessages(prev, extra, wirePeer(peerId)));
           // A shared transcript may have filled in the chat preview.
           setPreviewRev((n) => n + 1);
         })
@@ -1784,10 +1936,7 @@ export function AppShell({ session }: { session: Session }) {
   }, [selected?.id, session.token, session.user.id, syncReactions, lowerReactionCursor]);
 
   const chatEntries = useMemo<ListEntry[]>(() => {
-    void previewRev;
-    const q = query.trim().toLowerCase();
-    return conversations
-      .map((c) => ({
+    const chats = conversations.map((c) => ({
         id: c.peer.id,
         username: c.peer.deleted ? "Deleted account" : displayContactName(session.user.id, c.peer.id),
         subtitle: previewLine(session.user.id, c.peer.id),
@@ -1799,13 +1948,9 @@ export function AppShell({ session }: { session: Session }) {
           (c.unseen_reactions ?? 0) > 0 && selected?.id.toLowerCase() !== c.peer.id.toLowerCase(),
         unread: c.unread_count ?? 0,
         muted: isMuted(c.mute),
-      }))
-      .filter(
-        (entry) =>
-          !q ||
-          entry.username.toLowerCase().includes(q) ||
-          entry.subtitle.toLowerCase().includes(q),
-      );
+      }));
+    // "Notes to me" is pinned above the chats; the search filters it like any row.
+    return chatListWithNotes(notesEntry(session.user.id, previewRev), chats, query);
   }, [conversations, contacts, presenceByUser, previewRev, query, session.user.id, typingPeers, recordingPeers, selected?.id]);
 
   const contactEntries = useMemo<ListEntry[]>(() => {
@@ -1974,7 +2119,7 @@ export function AppShell({ session }: { session: Session }) {
           msg = await sendLinkWithImage({
             token: session.token,
             me: session.user.id,
-            peerUserId: peerId,
+            peerUserId: wirePeer(peerId),
             material: identity,
             text,
             replyTo: reference,
@@ -1994,19 +2139,20 @@ export function AppShell({ session }: { session: Session }) {
       msg ??= await sendText({
         token: session.token,
         me: session.user.id,
-        peerUserId: peerId,
+        peerUserId: wirePeer(peerId),
         text,
         material: identity,
         replyTo: reference,
         linkPreview: attachment?.preview ?? null,
       });
+      msg = shownSent(peerId, msg);
       confirmedSends.current.set(localId, msg.id);
       if (await consumeDroppedSend(localId, msg, peerId)) return;
       if (selectedRef.current?.id.toLowerCase() !== peerId.toLowerCase()) return;
       setThread((prev) =>
         droppedSends.current.has(localId)
           ? prev.filter((m) => m.id !== localId)
-          : mergeMessages(prev.filter((m) => m.id !== localId), [msg], peerId),
+          : mergeMessages(prev.filter((m) => m.id !== localId), [msg], wirePeer(peerId)),
       );
       setPreviewRev((n) => n + 1);
       await refresh();
@@ -2111,16 +2257,16 @@ export function AppShell({ session }: { session: Session }) {
       });
     }
     try {
-      const msg = await sendVoice({
+      const msg = shownSent(peerId, await sendVoice({
         token: session.token,
         me: session.user.id,
-        peerUserId: peerId,
+        peerUserId: wirePeer(peerId),
         material,
         take: note,
         replyTo: reference,
         // The same id on every attempt: a retry of a note that did arrive is answered with it.
         clientId: pendingClientId(localId),
-      });
+      }));
       rekeyTranscriptView(localId, msg.id);
       confirmedSends.current.set(localId, msg.id);
       if (await consumeDroppedSend(localId, msg, peerId)) {
@@ -2132,7 +2278,7 @@ export function AppShell({ session }: { session: Session }) {
         setThread((prev) =>
           droppedSends.current.has(localId)
             ? prev.filter((m) => m.id !== localId)
-            : mergeMessages(prev.filter((m) => m.id !== localId), [msg], peerId),
+            : mergeMessages(prev.filter((m) => m.id !== localId), [msg], wirePeer(peerId)),
         );
         setPreviewRev((n) => n + 1);
       }
@@ -2146,7 +2292,7 @@ export function AppShell({ session }: { session: Session }) {
             await shareTranscript({
               token: session.token,
               me: session.user.id,
-              peerUserId: peerId,
+              peerUserId: wirePeer(peerId),
               messageId: msg.id,
               transcript: text,
               material,
@@ -2157,7 +2303,7 @@ export function AppShell({ session }: { session: Session }) {
           setTranscribing(msg.id, false);
           if (!alive.current) return;
           if (selectedRef.current?.id.toLowerCase() === peerId.toLowerCase()) {
-            setThread((prev) => applyAnnotations(prev, peerId));
+            setThread((prev) => applyAnnotations(prev, wirePeer(peerId)));
           }
           setPreviewRev((n) => n + 1);
         });
@@ -2239,17 +2385,17 @@ export function AppShell({ session }: { session: Session }) {
     setThreadError(null);
     for (const draft of drafts) {
       try {
-        const msg = await sendImage({
+        const msg = shownSent(peerId, await sendImage({
           token: session.token,
           me: session.user.id,
-          peerUserId: peerId,
+          peerUserId: wirePeer(peerId),
           material,
           image: draft.image,
           caption: draft.caption,
           clientMessageId: draft.clientId,
           replyTo: draft.optimistic.replyTo ?? null,
           onProgress: (loaded, total) => setTransfer(draft.localId, { direction: "up", loaded, total }),
-        });
+        }));
         rekeyImage(draft.localId, msg.id);
         confirmedSends.current.set(draft.localId, msg.id);
         if (await consumeDroppedSend(draft.localId, msg, peerId)) continue;
@@ -2257,7 +2403,7 @@ export function AppShell({ session }: { session: Session }) {
           setThread((prev) =>
             droppedSends.current.has(draft.localId)
               ? prev.filter((m) => m.id !== draft.localId)
-              : mergeMessages(prev.filter((m) => m.id !== draft.localId), [msg], peerId),
+              : mergeMessages(prev.filter((m) => m.id !== draft.localId), [msg], wirePeer(peerId)),
           );
           setPreviewRev((n) => n + 1);
         }
@@ -2357,10 +2503,10 @@ export function AppShell({ session }: { session: Session }) {
             ),
           );
         }
-        const msg = await sendVideo({
+        const msg = shownSent(peerId, await sendVideo({
           token: session.token,
           me: session.user.id,
-          peerUserId: peerId,
+          peerUserId: wirePeer(peerId),
           material,
           video: encoded,
           caption: job.caption,
@@ -2370,7 +2516,7 @@ export function AppShell({ session }: { session: Session }) {
             setTransfer(job.localId, { direction: "up", phase: "transferring", loaded, total }),
           onUploaded: () =>
             setTransfer(job.localId, { direction: "up", phase: "finishing", loaded: 0, total: null }),
-        });
+        }));
         rekeyVideo(job.localId, msg.id);
         confirmedSends.current.set(job.localId, msg.id);
         if (await consumeDroppedSend(job.localId, msg, peerId)) continue;
@@ -2378,7 +2524,7 @@ export function AppShell({ session }: { session: Session }) {
           setThread((prev) =>
             droppedSends.current.has(job.localId)
               ? prev.filter((m) => m.id !== job.localId)
-              : mergeMessages(prev.filter((m) => m.id !== job.localId), [msg], peerId),
+              : mergeMessages(prev.filter((m) => m.id !== job.localId), [msg], wirePeer(peerId)),
           );
           setPreviewRev((n) => n + 1);
         }
@@ -2530,10 +2676,10 @@ export function AppShell({ session }: { session: Session }) {
       job.sealed ??= await sealForUpload(job.file, (loaded, total) =>
         setTransfer(localId, { direction: "up", phase: "preparing", loaded, total }),
       );
-      const msg = await sendFile({
+      const msg = shownSent(peerId, await sendFile({
         token: session.token,
         me: session.user.id,
-        peerUserId: peerId,
+        peerUserId: wirePeer(peerId),
         material,
         sealed: job.sealed,
         name: job.name,
@@ -2545,7 +2691,7 @@ export function AppShell({ session }: { session: Session }) {
         clientMessageId: job.clientId,
         onProgress: (loaded, total) => setTransfer(localId, { direction: "up", phase: "transferring", loaded, total }),
         onUploaded: () => setTransfer(localId, { direction: "up", phase: "finishing", loaded: 0, total: null }),
-      });
+      }));
       failedFiles.current.delete(localId);
       rekeySentFile(localId, msg.id);
       confirmedSends.current.set(localId, msg.id);
@@ -2554,7 +2700,7 @@ export function AppShell({ session }: { session: Session }) {
         setThread((prev) =>
           droppedSends.current.has(localId)
             ? prev.filter((m) => m.id !== localId)
-            : mergeMessages(prev.filter((m) => m.id !== localId), [msg], peerId),
+            : mergeMessages(prev.filter((m) => m.id !== localId), [msg], wirePeer(peerId)),
         );
         setPreviewRev((n) => n + 1);
       }
@@ -2601,6 +2747,10 @@ export function AppShell({ session }: { session: Session }) {
   async function deleteMessage(message: ChatMessage, scope: "me" | "everyone") {
     if (!selected) return;
     const peerId = selected.id;
+    if (isNotes(peerId)) {
+      await deleteNoteHere(message);
+      return;
+    }
     const localOnly = isUnsent(message);
     const serverId = confirmedSends.current.get(message.id);
     /* The chat this delete started in. Another chat may be open by the time the request
@@ -2666,6 +2816,54 @@ export function AppShell({ session }: { session: Session }) {
     setPreviewRev((n) => n + 1);
   }
 
+  /**
+   * Deletes one note, on every device of ours. One still sending is marked, so the send deletes
+   * its server copy when it lands (`consumeDeletedNote`); one already sent goes from the server
+   * first, and a failed delete keeps it on screen with the error, as any failed delete does.
+   */
+  async function deleteNoteHere(message: ChatMessage) {
+    const serverId = confirmedSends.current.get(message.id);
+    const pending = !serverId && (message.pending === true || isUnsent(message));
+    const stillHere = () => selectedRef.current != null && isNotes(selectedRef.current.id);
+    if (pending) {
+      droppedSends.current.add(message.id);
+      markDeletedWhileSending(message.id);
+    }
+    try {
+      await deleteNote(session.token, serverId ?? message.id, { pending });
+    } catch (err) {
+      if (stillHere()) setThreadError(err instanceof ApiError ? err.message : "Could not delete the message.");
+      return;
+    }
+    discardMessage(message.id);
+    if (serverId) discardMessage(serverId);
+    const gone = new Set([message.id.toLowerCase(), serverId?.toLowerCase()]);
+    const apply = (list: ChatMessage[]) => list.filter((m) => !gone.has(m.id.toLowerCase()));
+    if (stillHere()) {
+      rewritePreview(session.user.id, wirePeer(NOTES_KEY), apply(threadRef.current));
+      setThread(apply);
+      setThreadError(null);
+      setReplyTo((current) => (current && gone.has(current.id.toLowerCase()) ? null : current));
+      setPreviewRev((n) => n + 1);
+    } else {
+      renewNotesPreview();
+    }
+  }
+
+  /** "Delete All Notes": every note goes for me; notes still sending stay (they are newer). */
+  async function clearNotes() {
+    try {
+      await deleteAllNotes(session.token, session.user.id);
+    } catch (err) {
+      if (selectedRef.current && isNotes(selectedRef.current.id)) {
+        setThreadError(err instanceof ApiError ? err.message : "Could not delete the notes.");
+      }
+      return;
+    }
+    forgetChat(NOTES_KEY);
+    setThreadError(null);
+  }
+
   async function respond(id: string, accept: boolean) {
     try {
       if (accept) await api.acceptRequest(session.token, id);
@@ -2696,10 +2894,11 @@ export function AppShell({ session }: { session: Session }) {
     ? conversations.find((c) => c.peer.id.toLowerCase() === selected.id.toLowerCase())
     : undefined;
   const selectedDeleted = Boolean(selectedConversation?.peer.deleted);
-  const selectedPresence = selected
+  const selectedPolicy = policyFor(selected?.id ?? "");
+  const selectedPresence = selected && selectedPolicy.showsPresence
     ? visiblePresence(selectedDeleted, presenceByUser[selected.id.toLowerCase()])
     : undefined;
-  const selectedActivity = selected && !selectedDeleted
+  const selectedActivity = selected && !selectedDeleted && selectedPolicy.sendsTyping
     ? activityFor(selected.id, typingPeers, recordingPeers)
     : undefined;
   const requests = incoming.map((request) => ({
@@ -2715,7 +2914,9 @@ export function AppShell({ session }: { session: Session }) {
     }));
   const selectedLabel = !selected
     ? ""
-    : selectedConversation?.peer.deleted
+    : isNotes(selected.id)
+      ? NOTES_TITLE
+      : selectedConversation?.peer.deleted
       ? "Deleted account"
       : displayContactName(session.user.id, selected.id);
   const selectedPeer = selected ? { ...selected, username: selectedLabel } : null;
@@ -2797,8 +2998,11 @@ export function AppShell({ session }: { session: Session }) {
               onSelect={(entry) => setSelected({ id: entry.id, username: entry.username })}
               onEntryMenu={
                 tab === "chats"
-                  ? (entry, event) =>
-                      openChatMenu(entry.id, entry.username, { x: event.clientX, y: event.clientY }, event.currentTarget)
+                  ? (entry, event) => {
+                      // Notes has nothing to mute or mark read, so no menu.
+                      if (!policyFor(entry.id).allowsMute) return;
+                      openChatMenu(entry.id, entry.username, { x: event.clientX, y: event.clientY }, event.currentTarget);
+                    }
                   : undefined
               }
               banner={
@@ -2864,14 +3068,14 @@ export function AppShell({ session }: { session: Session }) {
                 draft={draft}
                 onDraftChange={(value) => {
                   setDraft(value);
-                  typingSender.input(selected.id, value.trim().length > 0);
+                  if (selectedPolicy.sendsTyping) typingSender.input(selected.id, value.trim().length > 0);
                 }}
                 onSend={() => void submitMessage()}
                 onSendVoice={(notes) => void submitVoice(notes)}
                 onRecordingChange={(recording) => {
                   if (recording) {
                     typingSender.stop();
-                    recordingSender.set(selected.id, true);
+                    if (selectedPolicy.sendsTyping) recordingSender.set(selected.id, true);
                   } else {
                     recordingSender.stop();
                   }
@@ -2896,8 +3100,9 @@ export function AppShell({ session }: { session: Session }) {
                 onReact={react}
                 reactionNotice={reactionNotice}
                 linkPreview={linkPreview}
-                onCall={(modality) => callPeer(selected, modality)}
+                onCall={selectedPolicy.allowsCalls ? (modality) => callPeer(selected, modality) : undefined}
                 callsDisabled={callBusy || !identity}
+                onDeleteAllNotes={() => void clearNotes()}
               />
             ) : (
               <section className="thread thread-placeholder hidden-mobile">
@@ -3007,7 +3212,7 @@ export function AppShell({ session }: { session: Session }) {
       {/* Full screen in a portal; minimized, a pill here (a bar at the top on phones). */}
       <CallOverlay />
 
-      {showInfo && selected ? (
+      {showInfo && selected && !isNotes(selected.id) ? (
         <Modal title="Contact info" onClose={() => setShowInfo(false)}>
           <div className="info-sheet">
             <Avatar

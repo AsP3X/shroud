@@ -93,29 +93,14 @@ function describe(message: ChatMessage, preview: string): string {
 }
 
 /**
- * Asks which way to delete, the way iOS does: "for everyone" only for our own messages that
- * reached the server (the server refuses anything else), "for me" always. A message that never
- * left this browser just goes, with one button.
+ * A confirmation's focus and Escape: the safe choice (`cancel`) has focus, and Escape backs out
+ * without also dropping a reply in progress. Returns the ref for the Cancel button and the
+ * current close.
  */
-export function DeleteMessageDialog({
-  message,
-  peerName,
-  preview,
-  onCancel,
-  onDelete,
-}: {
-  message: ChatMessage;
-  peerName: string;
-  /** The message's own words, if it has any. */
-  preview: string;
-  onCancel: () => void;
-  onDelete: (scope: "me" | "everyone") => void;
-}) {
+function useConfirmKeys(onCancel: () => void) {
   const cancel = useRef<HTMLButtonElement>(null);
   const close = useRef(onCancel);
   close.current = onCancel;
-
-  /* The safe choice has focus; Escape backs out without also dropping a reply in progress. */
   useEffect(() => {
     cancel.current?.focus();
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -128,15 +113,44 @@ export function DeleteMessageDialog({
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
+  return { cancel, close };
+}
+
+/**
+ * Asks which way to delete, the way iOS does: "for everyone" only for our own messages that
+ * reached the server (the server refuses anything else), "for me" always. A message that never
+ * left this browser just goes, with one button. A note has one button too, "Delete": it goes
+ * from every device of ours, and there is nobody else to delete it for.
+ */
+export function DeleteMessageDialog({
+  message,
+  peerName,
+  preview,
+  notes = false,
+  onCancel,
+  onDelete,
+}: {
+  message: ChatMessage;
+  peerName: string;
+  /** The message's own words, if it has any. */
+  preview: string;
+  /** The message is a note (Notes has no delete for everyone). */
+  notes?: boolean;
+  onCancel: () => void;
+  onDelete: (scope: "me" | "everyone") => void;
+}) {
+  const { cancel, close } = useConfirmKeys(onCancel);
 
   const localOnly = isUnsent(message);
-  const forEveryone = message.isMine && !message.deleted && !localOnly;
+  const forEveryone = !notes && message.isMine && !message.deleted && !localOnly;
   const subject = describe(message, preview);
-  const body = localOnly
-    ? `${subject} never reached ${peerName}, so it is only removed from this browser.`
-    : forEveryone
-      ? `${subject} will be removed from this chat. Deleting for everyone also removes it for ${peerName}.`
-      : `${subject} will be removed from your chats. ${peerName} keeps their copy.`;
+  const body = notes
+    ? `${subject} will be removed from your notes on all your devices.`
+    : localOnly
+      ? `${subject} never reached ${peerName}, so it is only removed from this browser.`
+      : forEveryone
+        ? `${subject} will be removed from this chat. Deleting for everyone also removes it for ${peerName}.`
+        : `${subject} will be removed from your chats. ${peerName} keeps their copy.`;
 
   return (
     <div className="modal-scrim" onMouseDown={() => close.current()}>
@@ -163,7 +177,37 @@ export function DeleteMessageDialog({
             className={forEveryone ? "btn btn-secondary danger-text" : "btn btn-destructive"}
             onClick={() => onDelete("me")}
           >
-            {localOnly ? "Delete" : "Delete for me"}
+            {localOnly || notes ? "Delete" : "Delete for me"}
+          </button>
+          <button ref={cancel} type="button" className="btn btn-secondary" onClick={() => close.current()}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** "Delete All Notes" from the Notes header: every note goes, on this browser and the account. */
+export function DeleteAllNotesDialog({ onCancel, onDelete }: { onCancel: () => void; onDelete: () => void }) {
+  const { cancel, close } = useConfirmKeys(onCancel);
+  return (
+    <div className="modal-scrim" onMouseDown={() => close.current()}>
+      <div
+        className="modal"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="delete-notes-title"
+        aria-describedby="delete-notes-body"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <header>
+          <h2 id="delete-notes-title">Delete all notes?</h2>
+        </header>
+        <p id="delete-notes-body">Removes every note from this device and your account.</p>
+        <div className="modal-actions stacked">
+          <button type="button" className="btn btn-destructive" onClick={onDelete}>
+            Delete
           </button>
           <button ref={cancel} type="button" className="btn btn-secondary" onClick={() => close.current()}>
             Cancel

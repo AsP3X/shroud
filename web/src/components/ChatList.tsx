@@ -18,6 +18,8 @@ export type ListEntry = {
   unread?: number;
   /** Notifications for the chat are off: a bell in the row, and a grey count. */
   muted?: boolean;
+  /** The "Notes to me" row: a bookmark avatar instead of initials. */
+  notes?: boolean;
 };
 
 export type RequestEntry = { id: string; username: string };
@@ -134,20 +136,6 @@ export function ChatList({
           </>
         ) : null}
 
-        {loading && entries.length === 0 && !error ? (
-          <ul className="skeletons" aria-hidden="true">
-            {[0, 1, 2, 3, 4].map((n) => (
-              <li key={n} className="row skeleton-row">
-                <span className="skeleton skeleton-avatar" />
-                <span className="row-copy">
-                  <span className="skeleton skeleton-line" style={{ width: `${45 + n * 7}%` }} />
-                  <span className="skeleton skeleton-line short" style={{ width: `${60 - n * 5}%` }} />
-                </span>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-
         {!loading && entries.length === 0 && requests.length === 0 && !error ? (
           <div className="rows-empty">
             <strong>{searching ? "Nothing found" : empty.title}</strong>
@@ -174,7 +162,7 @@ export function ChatList({
                   : undefined
               }
             >
-              <Avatar name={entry.username} seed={entry.id} online={entry.online} />
+              <Avatar name={entry.username} seed={entry.id} online={entry.online} bookmark={entry.notes} />
               <span className="row-copy">
                 {entry.muted ? (
                   <strong className="row-title-muted">
@@ -213,6 +201,21 @@ export function ChatList({
             </button>
           );
         })}
+
+        {/* Under the pinned Notes row, which is there before the chats load. */}
+        {loading && entries.every((entry) => entry.notes) && !error ? (
+          <ul className="skeletons" aria-hidden="true">
+            {[0, 1, 2, 3, 4].map((n) => (
+              <li key={n} className="row skeleton-row">
+                <span className="skeleton skeleton-avatar" />
+                <span className="row-copy">
+                  <span className="skeleton skeleton-line" style={{ width: `${45 + n * 7}%` }} />
+                  <span className="skeleton skeleton-line short" style={{ width: `${60 - n * 5}%` }} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </div>
     </section>
   );
