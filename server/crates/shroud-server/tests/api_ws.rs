@@ -1927,3 +1927,34 @@ async fn a_new_note_reaches_my_other_device() {
     let _ = shutdown_tx.send(());
     let _ = server.await;
 }
+
+/// Human: The server addresses a note to the sender and to the peer, who are the same user;
+/// the other device must still get the note once, not once per entry in that list.
+#[tokio::test]
+async fn a_new_note_reaches_my_other_device_once() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping a_new_note_reaches_my_other_device_once: DATABASE_URL unavailable");
+        return;
+    };
+    let (addr, shutdown_tx, server) = spawn_app(pool).await;
+    let client = reqwest::Client::new();
+    let mut two = alice_on_two_devices(&client, addr, addr).await;
+
+    let note = post_message(&client, addr, &two.phone_token, &two.alice_id).await;
+    let event = next_of_type(&mut two.laptop, "message.new", Duration::from_secs(5))
+        .await
+        .expect("the other device gets the note");
+    assert_eq!(event["message"]["id"], note["id"]);
+    assert!(
+        next_of_type(&mut two.laptop, "message.new", Duration::from_secs(1))
+            .await
+            .is_none(),
+        "the other device got the note twice"
+    );
+
+    for mut socket in [two.phone, two.laptop] {
+        let _ = socket.close(None).await;
+    }
+    let _ = shutdown_tx.send(());
+    let _ = server.await;
+}

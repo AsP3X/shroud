@@ -949,13 +949,21 @@ impl RealtimeHub {
     ///
     /// Previously Redis-only mode silently dropped events when the subscriber lagged
     /// or no local sockets were registered yet after a publish-only path.
+    ///
+    /// A user listed more than once is delivered to once: a note names its sender as both
+    /// author and peer (`[me, me]`), and each device must get the event a single time.
     pub async fn publish_to_users(
         &self,
         user_ids: impl IntoIterator<Item = Uuid>,
         except_device: Option<Uuid>,
         payload: &str,
     ) {
-        let users: Vec<Uuid> = user_ids.into_iter().collect();
+        let mut users: Vec<Uuid> = Vec::new();
+        for user_id in user_ids {
+            if !users.contains(&user_id) {
+                users.push(user_id);
+            }
+        }
 
         // Count local targets for diagnostics (helps spot "send ok but nobody online").
         let local_targets = {
@@ -1202,6 +1210,19 @@ mod tests {
         // The closed socket's own cleanup comes later and changes nothing.
         hub.unsubscribe(user, laptop, laptop_socket.id).await;
         assert!(hub.is_user_online(user).await);
+    }
+
+    /// Human: A note lists its sender twice (author and peer); each device still gets it once.
+    #[tokio::test]
+    async fn a_user_listed_twice_gets_the_event_once() {
+        let hub = Arc::new(RealtimeHub::new());
+        let (user, device, session) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut socket = hub.subscribe(user, device, session).await.expect("socket");
+
+        hub.publish_to_users([user, user], None, "event").await;
+
+        assert_eq!(socket.events.try_recv().as_deref(), Ok("event"));
+        assert_eq!(socket.events.try_recv(), Err(TryRecvError::Empty));
     }
 
     #[tokio::test]
