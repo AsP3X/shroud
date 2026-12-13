@@ -146,39 +146,6 @@ final class LocalMessageStoreTests: XCTestCase {
     }
 }
 
-final class NotesLocalTests: XCTestCase {
-    func testTodoWireFormatRoundTrip() {
-        let wire = NotesLocal.syncedTodoPlaintext(text: "Buy milk", done: false)
-        let parsed = NotesLocal.parseSyncedTodo(wire)
-        XCTAssertEqual(parsed?.text, "Buy milk")
-        XCTAssertEqual(parsed?.done, false)
-        let doneWire = NotesLocal.syncedTodoPlaintext(text: "Buy milk", done: true)
-        XCTAssertEqual(NotesLocal.parseSyncedTodo(doneWire)?.done, true)
-        XCTAssertNil(NotesLocal.parseSyncedTodo("plain note"))
-    }
-
-    func testToggleTodo() {
-        let note = NotesLocal.makeNote(
-            text: "Buy milk",
-            kind: .todo,
-            senderUserID: UUID(),
-            todoDone: false
-        )
-        let toggled = NotesLocal.toggleTodo(messageID: note.id, in: [note])
-        XCTAssertEqual(toggled?.first?.todoDone, true)
-        let again = NotesLocal.toggleTodo(messageID: note.id, in: toggled ?? [])
-        XCTAssertEqual(again?.first?.todoDone, false)
-    }
-
-    func testDeleteNote() {
-        let a = NotesLocal.makeNote(text: "a", kind: .text, senderUserID: UUID())
-        let b = NotesLocal.makeNote(text: "b", kind: .text, senderUserID: UUID())
-        let result = NotesLocal.delete(messageID: a.id, in: [a, b])
-        XCTAssertTrue(result.removed)
-        XCTAssertEqual(result.messages.map(\.id), [b.id])
-    }
-}
-
 final class OutboundPendingTests: XCTestCase {
     func testCollectsPendingInChronologicalOrder() {
         let peer = UUID()
@@ -544,7 +511,7 @@ final class ThreadMessageMergeTests: XCTestCase {
     func testDeletedMediaPresentsAsText() {
         for kind in [
             MessagingController.ChatMessageKind.text,
-            .image, .video, .voice, .todo,
+            .image, .video, .voice,
         ] {
             var message = chatMessage(text: "x")
             message.kind = kind
@@ -559,10 +526,37 @@ final class ThreadMessageMergeTests: XCTestCase {
         XCTAssertEqual(unseen.presentedKind, .text)
     }
 
+    /// A thread file written by a build that had to-dos holds kind `todo` and a `todoDone` flag;
+    /// it loads as plain text with the text unchanged, and the old flag is ignored.
+    @MainActor
+    func testLegacyTodoRowLoadsAsText() throws {
+        let note = chatMessage(text: "Buy milk")
+        let encoded = try JSONEncoder().encode(LocalMessageStore.StoredMessage.from(note))
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        object["kind"] = "todo"
+        object["todoDone"] = true
+        let legacy = try JSONSerialization.data(withJSONObject: object)
+
+        let decoded = try JSONDecoder().decode(LocalMessageStore.StoredMessage.self, from: legacy)
+        let restored = decoded.toChatMessage(media: LocalMediaCache(), historyKey: SymmetricKey(size: .bits256))
+        XCTAssertEqual(restored.kind, .text)
+        XCTAssertEqual(restored.text, "Buy milk")
+    }
+
+    /// An empty Notes thread shows the shared empty-state line in the chat list.
+    func testNotesEmptyPreviewLine() {
+        let preview = ChatListFormatting.preview(
+            forPeer: NotesIdentity.storeKey,
+            threads: [:],
+            isNotes: true
+        )
+        XCTAssertEqual(preview, "Personal notes, photos & files")
+    }
+
     func testTombstoneKinds() {
         for (kind, expected) in [
             (MessagingController.ChatMessageKind.text, MessagingController.ChatMessageKind.text),
-            (.image, .image), (.video, .video), (.voice, .voice), (.todo, .text),
+            (.image, .image), (.video, .video), (.voice, .voice),
         ] {
             var message = chatMessage(text: "x")
             message.kind = kind

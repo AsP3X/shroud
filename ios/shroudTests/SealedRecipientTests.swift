@@ -46,10 +46,10 @@ final class SealedRecipientTests: XCTestCase {
             MessageTextPayload.wire(body: "Yes", replyTo: quote, to: bob)
         )
         XCTAssertEqual(MessageTextPayload.bound("hi", to: bob), MessageTextPayload.wire(body: "hi", replyTo: nil, to: bob))
-        // A Notes todo keeps its marker as the body.
+        // A legacy Notes to-do keeps its marker as the body; `NoteCodec` strips it for display.
         let todo = MessageTextPayload.bound("[todo:0]Buy milk", to: me)
         XCTAssertEqual(MessageTextPayload.parse(todo).body, "[todo:0]Buy milk")
-        XCTAssertEqual(NotesLocal.parseSyncedTodo(MessageTextPayload.parse(todo).body)?.text, "Buy milk")
+        XCTAssertEqual(NoteCodec.stripLegacyTodo(MessageTextPayload.parse(todo).body), "Buy milk")
         XCTAssertTrue(accepts(todo, "text", me))
         // An envelope that already names someone is re-addressed, not doubled.
         XCTAssertEqual(

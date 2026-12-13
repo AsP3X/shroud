@@ -14,8 +14,8 @@ import UIKit
 @Observable
 final class MessagingController {
     /// Local-only "Notes to me" peer — never used as an API peer_user_id.
-    nonisolated static let notesPeerID = NotesLocal.peerID
-    static let notesDisplayName = NotesLocal.displayName
+    nonisolated static let notesPeerID = NotesIdentity.storeKey
+    static let notesDisplayName = NotesPresentation.title
 
     private(set) var contacts: [ContactItemDTO] = []
     private(set) var incomingRequests: [ContactRequestDTO] = []
@@ -202,8 +202,6 @@ final class MessagingController {
         case video
         /// A shared file in its original form (`docs/file-sharing.md`); `text` is its caption.
         case file
-        /// Local Notes checklist item (never sent to the server).
-        case todo
     }
 
     struct ChatMessage: Identifiable, Equatable, Sendable {
@@ -243,8 +241,6 @@ final class MessagingController {
         var transcript: String?
         /// Set when an outbound send failed; bubble stays for retry.
         var sendError: String?
-        /// Notes todo completion (nil unless `kind == .todo`).
-        var todoDone: Bool?
         /// True while this outbound message is waiting for network delivery.
         var pendingSync: Bool
         /// The message this one quotes (sealed inside the plaintext, never server metadata).
@@ -297,7 +293,6 @@ final class MessagingController {
             voiceWaveform: [UInt8]? = nil,
             transcript: String? = nil,
             sendError: String? = nil,
-            todoDone: Bool? = nil,
             pendingSync: Bool = false,
             replyTo: MessageReplyReference? = nil,
             linkPreview: LinkPreview? = nil,
@@ -330,7 +325,6 @@ final class MessagingController {
             self.voiceWaveform = voiceWaveform
             self.transcript = transcript
             self.sendError = sendError
-            self.todoDone = todoDone
             self.pendingSync = pendingSync
             self.replyTo = replyTo
             self.linkPreview = linkPreview
@@ -413,7 +407,7 @@ final class MessagingController {
             case .voice: .voice
             // An audio file quotes as audio (§1), labelled "Audio" by builds that know it.
             case .file: isAudioFile ? .audio : .file
-            case .text, .todo: .text
+            case .text: .text
             }
             // Media bubbles keep a stand-in label in `text` ("Photo", "Video", "Voice message");
             // the quote derives those from `kind`, so only a real caption is worth sealing.
@@ -423,7 +417,7 @@ final class MessagingController {
             case .voice: ""
             // A file is quoted by its name (old builds show `x` as text, the right fallback).
             case .file: isAudioFile ? audioDisplayTitle : (fileName ?? "")
-            case .text, .todo: text
+            case .text: text
             }
             return MessageReplyReference(
                 messageID: id,
@@ -490,7 +484,7 @@ final class MessagingController {
     var myUsername: String? { sessionController?.username }
 
     func isNotesChat(_ peerID: UUID) -> Bool {
-        NotesLocal.isNotes(peerID)
+        NotesIdentity.isNotes(peerID)
     }
 
     func bind(session: SessionController, crypto: CryptoController, calls: CallController? = nil) {
@@ -1286,7 +1280,7 @@ final class MessagingController {
                 continue
             }
             if isNotes {
-                message = notesMessageFromServer(message)
+                message = NoteCodec.fromServer(message)
             }
             // Drop over-retention early so we don't publish then strip.
             if !isNotes, message.createdAt < cutoff, !message.pendingSync {
@@ -1605,63 +1599,6 @@ final class MessagingController {
         loadingOlderPeerIDs.removeAll()
     }
 
-    /// Map server plaintext to Notes todo markers when present.
-    private func notesMessageFromServer(_ message: ChatMessage) -> ChatMessage {
-        guard message.kind == .text else { return message }
-        if let parsed = NotesLocal.parseSyncedTodo(message.text) {
-            return ChatMessage(
-                id: message.id,
-                peerUserID: Self.notesPeerID,
-                senderUserID: message.senderUserID,
-                text: parsed.text,
-                createdAt: message.createdAt,
-                createdAtWire: message.createdAtWire,
-                isMine: true,
-                deleted: message.deleted,
-                receipt: .sent,
-                kind: .todo,
-                todoDone: parsed.done,
-                replyTo: message.replyTo
-            )
-        }
-        var copy = message
-        // Ensure notes always keyed under the local sentinel peer.
-        if copy.peerUserID != Self.notesPeerID {
-            copy = ChatMessage(
-                id: message.id,
-                peerUserID: Self.notesPeerID,
-                senderUserID: message.senderUserID,
-                text: message.text,
-                createdAt: message.createdAt,
-                createdAtWire: message.createdAtWire,
-                isMine: true,
-                deleted: message.deleted,
-                receipt: .sent,
-                kind: message.kind,
-                mediaObjectId: message.mediaObjectId,
-                imageWidth: message.imageWidth,
-                imageHeight: message.imageHeight,
-                imageData: message.imageData,
-                previewData: message.previewData,
-                mediaByteCount: message.mediaByteCount,
-                voiceData: message.voiceData,
-                videoData: message.videoData,
-                voiceDurationMs: message.voiceDurationMs,
-                voiceWaveform: message.voiceWaveform,
-                transcript: message.transcript,
-                replyTo: message.replyTo,
-                linkPreview: message.linkPreview,
-                fileName: message.fileName,
-                fileStored: message.fileStored,
-                filePageCount: message.filePageCount,
-                fileTitle: message.fileTitle,
-                fileArtist: message.fileArtist,
-                voiceTake: message.voiceTake
-            )
-        }
-        return copy
-    }
-
     /// Sends a text message, optionally quoting an earlier one and carrying a link preview.
     ///
     /// Human: A preview with a large image goes out as a media message whose blob is that image
@@ -1684,8 +1621,6 @@ final class MessagingController {
             // Notes sync as text, so their preview is always the inline (small) one.
             await appendAndSyncNote(
                 text: trimmed,
-                kind: .text,
-                todoDone: nil,
                 replyTo: replyTo,
                 linkPreview: linkPreview?.preview
             )
@@ -1900,25 +1835,6 @@ final class MessagingController {
         persistSnapshot()
     }
 
-    /// Adds a checklist item to Notes (synced as text marker when online).
-    func sendTodo(_ text: String, to peerUserID: UUID = MessagingController.notesPeerID) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, isNotesChat(peerUserID) else { return }
-        Task { await appendAndSyncNote(text: trimmed, kind: .todo, todoDone: false) }
-    }
-
-    /// Toggles a Notes todo checkbox (local + re-sync body when possible).
-    func toggleTodo(messageID: UUID, peerUserID: UUID = MessagingController.notesPeerID) {
-        guard isNotesChat(peerUserID),
-              let list = threads[peerUserID],
-              let updated = NotesLocal.toggleTodo(messageID: messageID, in: list)
-        else { return }
-        threads[peerUserID] = updated
-        persistThread(peerUserID)
-        // Todo completion is local-first; multi-device picks it up on next full notes load
-        // only if we re-send — skip re-send to avoid duplicates. Local vault is enough.
-    }
-
     /// Deletes a local Notes message and **all** related local artifacts (media, plaintext,
     /// decode cache, in-flight transfer). Nothing may remain on disk for that note.
     func deleteLocalNote(messageID: UUID) {
@@ -1928,7 +1844,9 @@ final class MessagingController {
             purgeLocalMessageArtifacts(messageIDs: [messageID])
             return
         }
-        let result = NotesLocal.delete(messageID: messageID, in: list)
+        var remaining = list
+        remaining.removeAll { $0.id == messageID }
+        let result = (messages: remaining, removed: remaining.count != list.count)
         // Always purge artifacts even if the row was already gone (stale media after re-key).
         purgeLocalMessageArtifacts(messageIDs: [messageID])
         guard result.removed else {
@@ -5504,7 +5422,6 @@ final class MessagingController {
                 voiceWaveform: message.voiceWaveform,
                 transcript: message.transcript,
                 sendError: message.sendError,
-                todoDone: message.todoDone,
                 pendingSync: message.pendingSync,
                 replyTo: message.replyTo,
                 linkPreview: message.linkPreview,
@@ -5772,33 +5689,33 @@ final class MessagingController {
 
     private func appendAndSyncNote(
         text: String,
-        kind: ChatMessageKind,
-        todoDone: Bool?,
         replyTo: MessageReplyReference? = nil,
         linkPreview: LinkPreview? = nil
     ) async {
         let peerUserID = Self.notesPeerID
         let me = sessionController?.userID ?? peerUserID
-        // A todo keeps its own marker format; only plain notes can carry a quote or a preview.
         let (noteWire, sealedPreview) = Self.textWire(
             body: text,
             replyTo: replyTo,
-            linkPreview: kind == .todo ? nil : linkPreview
+            linkPreview: linkPreview
         )
-        var message = NotesLocal.makeNote(
-            text: text,
-            kind: kind,
+        var message = ChatMessage(
+            id: UUID(),
+            peerUserID: peerUserID,
             senderUserID: me,
-            todoDone: todoDone,
+            text: text,
+            createdAt: Date(),
+            isMine: true,
+            deleted: false,
+            receipt: .sent,
+            kind: .text,
             replyTo: replyTo
         )
         message.linkPreview = sealedPreview
         var list = threads[peerUserID] ?? []
         list.append(message)
         threads[peerUserID] = list
-        let wireText = kind == .todo
-            ? NotesLocal.syncedTodoPlaintext(text: text, done: todoDone ?? false)
-            : noteWire
+        let wireText = noteWire
         local.saveSealedPlaintext(messageID: message.id, senderUserID: me, text: wireText)
         persistThread(peerUserID)
 
@@ -5837,7 +5754,6 @@ final class MessagingController {
                     deleted: false,
                     receipt: .sent,
                     kind: message.kind,
-                    todoDone: message.todoDone,
                     replyTo: message.replyTo,
                     linkPreview: message.linkPreview
                 )
@@ -5879,8 +5795,8 @@ final class MessagingController {
     ) async throws -> ChatMessage {
         let peerPub = try await peerIdentityForSending(peerUserID: peerUserID, token: token)
         // A reply / preview seals body + extras together, and every message names its recipient
-        // (security audit M7): `peerUserID`, me in Notes. A Notes wire comes ready made (quote,
-        // preview or todo marker), so the recipient is added to it rather than wrapped around.
+        // (security audit M7): `peerUserID`, me in Notes. A Notes wire comes ready made (quote
+        // or preview), so the recipient is added to it rather than wrapped around.
         let (unboundWire, sealedPreview) = Self.textWire(
             body: text,
             replyTo: replyTo,
@@ -6180,7 +6096,6 @@ extension MessagingController {
     func canReact(to message: ChatMessage) -> Bool {
         !message.deleted
             && !isNotesChat(message.peerUserID)
-            && message.kind != .todo
             && !message.pendingSync
             && message.receipt != .sending
             && message.receipt != .failed

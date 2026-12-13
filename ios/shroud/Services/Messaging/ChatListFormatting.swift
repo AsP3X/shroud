@@ -19,14 +19,11 @@ enum ChatListFormatting {
                 return "Voice message"
             case .file:
                 return last.filePreviewText
-            case .todo:
-                let mark = (last.todoDone == true) ? "✓ " : "○ "
-                return mark + last.text
             case .text:
                 return last.text
             }
         }
-        if isNotes { return "Personal notes, photos & todos" }
+        if isNotes { return NotesPresentation.emptyLine }
         return "Encrypted conversation"
     }
 

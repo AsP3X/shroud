@@ -159,7 +159,7 @@ nonisolated enum MessageTextPayload {
     }
 
     /// `wire` naming `recipient` as its recipient: an envelope gets `to` added (or replaced) with
-    /// everything else kept as it is; anything else — raw text, a Notes todo marker — becomes the
+    /// everything else kept as it is; anything else — raw text — becomes the
     /// envelope with that text as `c`. What a receiver shows is unchanged: the same `parse` body,
     /// quote and preview.
     static func bound(_ plaintext: String, to recipient: UUID) -> String {

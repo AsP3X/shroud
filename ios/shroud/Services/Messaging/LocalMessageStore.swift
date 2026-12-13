@@ -95,7 +95,6 @@ struct LocalMessageStore: Sendable {
         var voiceWaveform: [UInt8]?
         var transcript: String?
         var sendError: String?
-        var todoDone: Bool?
         var pendingSync: Bool?
         /// Quote carried by a reply. Optional so thread files written before replies existed
         /// still decode (synthesized `Decodable` skips a missing optional).
@@ -139,7 +138,6 @@ struct LocalMessageStore: Sendable {
                 voiceWaveform: message.voiceWaveform,
                 transcript: message.transcript,
                 sendError: message.sendError,
-                todoDone: message.todoDone,
                 pendingSync: message.pendingSync ? true : nil,
                 replyTo: message.replyTo,
                 linkPreview: message.linkPreview,
@@ -183,8 +181,6 @@ struct LocalMessageStore: Sendable {
             case .file:
                 // Only whether the blob is here: a file is never loaded into memory.
                 fileStored = files.hasBlob(id)
-            case .todo:
-                break
             }
             return MessagingController.ChatMessage(
                 id: id,
@@ -207,7 +203,6 @@ struct LocalMessageStore: Sendable {
                 voiceWaveform: voiceWaveform,
                 transcript: transcript,
                 sendError: sendError,
-                todoDone: todoDone,
                 pendingSync: pendingSync == true,
                 replyTo: replyTo,
                 linkPreview: linkPreview,
@@ -584,7 +579,6 @@ extension MessagingController.ChatMessageKind {
         case .voice: "voice"
         case .video: "video"
         case .file: "file"
-        case .todo: "todo"
         }
     }
 
@@ -595,7 +589,8 @@ extension MessagingController.ChatMessageKind {
         case "voice": self = .voice
         case "video": self = .video
         case "file": self = .file
-        case "todo": self = .todo
+        // Builds that had to-dos stored them as kind "todo"; they load as plain text.
+        case "todo": self = .text
         default: return nil
         }
     }

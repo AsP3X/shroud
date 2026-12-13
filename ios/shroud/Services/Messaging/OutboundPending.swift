@@ -51,8 +51,6 @@ enum OutboundPending {
                     item = .voice(messageID: message.id, peerID: peerID)
                 case .file:
                     item = .file(messageID: message.id, peerID: peerID)
-                case .todo:
-                    item = nil
                 }
                 if let item {
                     collected.append((message.createdAt, item))

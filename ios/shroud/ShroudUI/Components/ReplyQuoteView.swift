@@ -125,7 +125,7 @@ extension ReplyQuoteContent {
                 thumbnail: nil,
                 symbolName: "doc.fill"
             )
-        case .text, .todo:
+        case .text:
             return ReplyQuoteContent(
                 author: author,
                 text: MessageBubbleMetrics.normalizedForDisplay(caption),

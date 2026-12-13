@@ -183,7 +183,7 @@ struct ConversationView: View {
     private var presenceLabel: String {
         // Notes are sealed to the account and sync to its other devices, so this says who can
         // read them, not where they are kept.
-        if isNotes { return "Only you · end-to-end encrypted" }
+        if isNotes { return NotesPresentation.subtitle }
         if let peerActivity { return "\(peerActivity.label)…" }
         if isOnline { return "online" }
         if messaging.isOffline { return "offline · local copy" }
@@ -380,9 +380,6 @@ struct ConversationView: View {
             }
             .glassBottomBar {
                 VStack(spacing: 8) {
-                    if isNotes {
-                        notesToolbar
-                    }
                     ChatComposerView(
                         draft: $draft,
                         recorder: voiceRecorder,
@@ -1956,16 +1953,6 @@ struct ConversationView: View {
                     Task { await messaging.ensureLinkImageLoaded(for: message) }
                 }
             }
-        case .todo:
-            TodoMessageBubble(
-                text: message.text,
-                time: messaging.clockTimeLabel(for: message.createdAt),
-                isDone: message.todoDone == true,
-                onToggle: {
-                    messaging.toggleTodo(messageID: message.id, peerUserID: peerUserID)
-                    Haptics.impact(.light)
-                }
-            )
         }
     }
 
@@ -1981,35 +1968,6 @@ struct ConversationView: View {
                 .foregroundStyle(Color.white)
         }
         .accessibilityHidden(true)
-    }
-
-    private var notesToolbar: some View {
-        HStack(spacing: 10) {
-            Button {
-                let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else {
-                    toast = .info("Type a todo, then tap Todo.")
-                    return
-                }
-                messaging.sendTodo(text, to: peerUserID)
-                draft = ""
-                Haptics.notification(.success)
-                pinToBottomToken &+= 1
-            } label: {
-                Label("Todo", systemImage: "checklist")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
-                    .padding(.horizontal, 14)
-                    .frame(height: 36)
-            }
-            .buttonStyle(PressableButtonStyle(scale: 1, dimming: 0))
-            // A small glass capsule, sitting in the same bar as the composer.
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .accessibilityLabel("Add as todo")
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
     }
 
     private func handleAttach(_ option: ChatAttachOption) {
@@ -2570,7 +2528,7 @@ struct ConversationView: View {
     private func copyableText(_ m: MessagingController.ChatMessage) -> String? {
         guard !m.deleted else { return nil }
         let raw: String = switch m.kind {
-        case .text, .todo: (m.text == "[Unable to decrypt]" || m.text == "[Binary message]") ? "" : m.text
+        case .text: (m.text == "[Unable to decrypt]" || m.text == "[Binary message]") ? "" : m.text
         case .image: (m.text == "Photo" || m.text == "Media") ? "" : m.text
         case .video: (m.text == "Video" || m.text == "Media") ? "" : m.text
         case .voice: m.transcript ?? ""

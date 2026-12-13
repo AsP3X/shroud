@@ -648,7 +648,7 @@ struct MessageMenuOverlay<Hero: View, Card: View>: View {
     var onReaction: (String, CGRect?) -> Void
     /// Our reactions on the message, ringed in the bar and the grid.
     var selectedReactions: Set<String> = []
-    /// False for a message that can't take reactions (still sending, failed, a todo): no bar,
+    /// False for a message that can't take reactions (still sending, failed): no bar,
     /// and the bubble no longer makes room for one.
     var showsReactions: Bool = true
     /// A tap outside the stack.
@@ -987,13 +987,6 @@ struct MessageMenuHeroContent: View {
                 linkPreview: message.linkPreview,
                 linkPreviewImage: linkPreviewImage,
                 reactions: reactions
-            )
-        case .todo:
-            TodoMessageBubble(
-                text: message.text,
-                time: timeLabel,
-                isDone: message.todoDone == true,
-                onToggle: {}
             )
         }
     }
