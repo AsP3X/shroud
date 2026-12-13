@@ -80,9 +80,12 @@ export function textPayload(
   replyTo: ReplyRef | null | undefined,
   linkPreview?: LinkPreview | null,
   to?: string | null,
+  /** More envelope keys (Notes' `"n"`, `notes/codec.ts`); never overrides the keys above. */
+  extras?: Record<string, unknown> | null,
 ): string {
-  if (!replyTo && !linkPreview && !to) return text;
-  const envelope: Record<string, unknown> = { t: "text", c: text };
+  const hasExtras = extras != null && Object.keys(extras).length > 0;
+  if (!replyTo && !linkPreview && !to && !hasExtras) return text;
+  const envelope: Record<string, unknown> = { ...(hasExtras ? extras : {}), t: "text", c: text };
   if (replyTo) envelope.re = replyRefWire(replyTo);
   if (linkPreview) envelope.lp = linkPreviewWire(linkPreview);
   if (to) envelope[RECIPIENT_KEY] = recipientWire(to);
@@ -106,20 +109,22 @@ export function textWire(
   linkPreview: LinkPreview | null | undefined,
   /** The recipient's user id, sealed as `to` (`sealedRecipient.ts`). */
   to?: string | null,
+  /** More envelope keys, passed to `textPayload`. */
+  extras?: Record<string, unknown> | null,
 ): { wire: string; sealedPreview: LinkPreview | null } {
-  if (!linkPreview) return { wire: textPayload(text, replyTo, null, to), sealedPreview: null };
+  if (!linkPreview) return { wire: textPayload(text, replyTo, null, to, extras), sealedPreview: null };
   const candidates: LinkPreview[] = [
     linkPreview,
     { ...linkPreview, thumbnail: null },
     { ...linkPreview, thumbnail: null, summary: null },
   ];
   for (const candidate of candidates) {
-    const wire = textPayload(text, replyTo, candidate, to);
+    const wire = textPayload(text, replyTo, candidate, to, extras);
     if (new TextEncoder().encode(wire).byteLength <= MAX_TEXT_PLAINTEXT_BYTES) {
       return { wire, sealedPreview: candidate };
     }
   }
-  return { wire: textPayload(text, replyTo, null, to), sealedPreview: null };
+  return { wire: textPayload(text, replyTo, null, to, extras), sealedPreview: null };
 }
 
 /**

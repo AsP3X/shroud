@@ -191,6 +191,19 @@ check(routeDeleted({ message_id: X, scope: "everyone" }, new Set([X])).kind === 
 check(routeDeleted({ message_id: X }, new Set()).kind === "notNotes", "no scope is not Notes");
 check(routeDeleted({ scope: "me" }, new Set()).kind === "notNotes", "a `me` event without an id is not Notes");
 
+/* With the self conversation known, a `me` delete must name it: another conversation is not Notes. */
+rememberSelfConversation(SELF_CONVERSATION);
+check(
+  routeDeleted({ message_id: X, conversation_id: SELF_CONVERSATION.toUpperCase(), scope: "me" }, new Set()).kind === "removed",
+  "a delete in the known self conversation is removed",
+);
+check(
+  routeDeleted({ message_id: X, conversation_id: BOB_CONVERSATION, scope: "me" }, new Set([X])).kind === "notNotes",
+  "a `me` delete in another conversation is not Notes once the self conversation is known",
+);
+check(routeDeleted({ message_id: X, scope: "me" }, new Set()).kind === "notNotes", "a `me` delete naming no conversation is not Notes once it is known");
+forgetSelfConversation();
+
 check(routeConversationDeleted({ user_id: ME, peer_user_id: ME }, ME).kind === "cleared", "deleting the self conversation clears Notes");
 check(
   routeConversationDeleted({ user_id: ME.toUpperCase(), peer_user_id: ME }, ME.toUpperCase()).kind === "cleared",
@@ -199,6 +212,18 @@ check(
 check(routeConversationDeleted({ user_id: ME, peer_user_id: BOB }, ME).kind === "notNotes", "deleting Bob's chat is not Notes");
 check(routeConversationDeleted({ user_id: BOB, peer_user_id: ME }, ME).kind === "notNotes", "Bob deleting our chat is not Notes");
 check(routeConversationDeleted({}, ME).kind === "notNotes", "a malformed event is not Notes");
+
+/* Note data: a live note carrying "n" keeps it on the message (the codec's decode hook). */
+rememberSelfConversation(SELF_CONVERSATION);
+const withData = wire(
+  ME,
+  SELF_CONVERSATION,
+  await sealed(JSON.stringify({ t: "text", c: "pinned", to: ME, n: { x: 1 } }), MINE, ME_PEER),
+);
+const dataRouted = await routeNewMessage(withData, ME, LISTED, TOKEN, material);
+check(dataRouted.kind === "note" && dataRouted.message.text === "pinned", "a note with n shows its body");
+check(dataRouted.kind === "note" && dataRouted.message.note?.x === 1, "its note data is attached");
+check(routed.kind === "note" && routed.message.note == null, "a v1 note carries no note data");
 
 /* Review Focus 3: a note deleted here never comes back in live, and its body is not cached again. */
 rememberSelfConversation(SELF_CONVERSATION);

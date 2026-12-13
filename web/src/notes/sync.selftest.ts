@@ -38,6 +38,7 @@ const SELF_CONVERSATION = "9c5b94b1-35ad-49bb-b118-8e8fc24abf80";
 const NOTE_ID = "a1a1a1a1-0000-4000-8000-000000000001";
 const OPT = "optimistic-1";
 const FAILING_ID = "a1a1a1a1-0000-4000-8000-000000000002";
+const OTHER_ACCOUNT = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 
 const calls: { method: string; path: string; query: string }[] = [];
 const note: WireMessage = {
@@ -79,9 +80,15 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 
 const { createVault, derivePinSecrets } = await import("../crypto/vault");
 const { loadPlaintext, loadPreview, replacePreview, savePlaintext } = await import("../crypto/plaintextCache");
-const { forgetSelfConversation, knownSelfConversation, markNoteDeleted, unmarkNoteDeleted, wasNoteDeleted } = await import(
-  "./identity"
-);
+const {
+  beginNotesSession,
+  forgetNotesMarks,
+  forgetSelfConversation,
+  knownSelfConversation,
+  markNoteDeleted,
+  unmarkNoteDeleted,
+  wasNoteDeleted,
+} = await import("./identity");
 const { forgetDecryptedState } = await import("../messaging");
 const {
   adoptSent,
@@ -163,12 +170,17 @@ check(
   "delete all is the self conversation, scope me",
 );
 
-// Deleted while sending: marked until the account changes.
+// Deleted while sending: marked across a lock, until the account changes.
+beginNotesSession(ME);
 check(!wasDeletedWhileSending(OPT), "not marked at first");
 markDeletedWhileSending(OPT);
 check(wasDeletedWhileSending(OPT), "marked after delete");
-forgetSelfConversation();
+forgetDecryptedState();
+beginNotesSession(ME.toUpperCase());
+check(wasDeletedWhileSending(OPT), "a lock and unlock keeps the mark: a late send still deletes");
+beginNotesSession(OTHER_ACCOUNT);
 check(!wasDeletedWhileSending(OPT), "an account switch clears the marks");
+beginNotesSession(ME);
 
 // Review Focus 3: a note deleted here stays gone from pages and the poll, even when a response
 // read before the server's delete lands afterwards; what such a page cached goes with it.
@@ -189,7 +201,23 @@ unmarkNoteDeleted(NOTE_ID);
 savePlaintext(NOTE_ID, ME, "[todo:0]x");
 check((await loadNotesPage(TOKEN, ME, material)).messages.length === 1, "an un-marked note shows again");
 
-// The marks are per unlocked session: locking or switching accounts clears them.
+// The marks outlive a lock (a page read before the delete committed may land after it) and go
+// with an account switch or logout.
 markNoteDeleted(NOTE_ID);
 forgetDecryptedState();
-check(!wasNoteDeleted(NOTE_ID), "forgetDecryptedState clears the deleted-note marks");
+check(knownSelfConversation() === null, "a lock forgets the self conversation id");
+check(wasNoteDeleted(NOTE_ID), "a lock keeps the deleted-note marks");
+beginNotesSession(OTHER_ACCOUNT);
+check(!wasNoteDeleted(NOTE_ID), "another account's session clears the deleted-note marks");
+beginNotesSession(ME);
+markNoteDeleted(NOTE_ID);
+forgetNotesMarks();
+check(!wasNoteDeleted(NOTE_ID), "logout clears the deleted-note marks");
+
+// Note data: a cached note carrying "n" comes back from a page with it attached; a v1 note without.
+// (A fresh id: the deletes above withdrew NOTE_ID from the cache for this tab.)
+note.id = "a1a1a1a1-0000-4000-8000-000000000003";
+savePlaintext(note.id, ME, JSON.stringify({ t: "text", c: "with data", to: ME, n: { x: 1 } }));
+const dataPage = await loadNotesPage(TOKEN, ME, material);
+check(dataPage.messages[0]?.text === "with data", "a note with n shows its body");
+check(dataPage.messages[0]?.note?.x === 1, "a page attaches the note data");

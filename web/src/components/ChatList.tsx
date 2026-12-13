@@ -1,6 +1,7 @@
 import type { MouseEvent, ReactNode } from "react";
 import { BellOff, Heart, QrCode, Search, SquarePen, X } from "lucide-react";
 import type { PeerActivity } from "../typing";
+import { onlyNotes } from "../notes/ui";
 import { Avatar } from "./Avatar";
 import { TypingLabel } from "./Typing";
 
@@ -136,13 +137,6 @@ export function ChatList({
           </>
         ) : null}
 
-        {!loading && entries.length === 0 && requests.length === 0 && !error ? (
-          <div className="rows-empty">
-            <strong>{searching ? "Nothing found" : empty.title}</strong>
-            <p>{searching ? `No match for “${query.trim()}”.` : empty.body}</p>
-          </div>
-        ) : null}
-
         {entries.map((entry) => {
           const active = selectedId?.toLowerCase() === entry.id.toLowerCase();
           const unread = entry.unread ?? 0;
@@ -201,6 +195,15 @@ export function ChatList({
             </button>
           );
         })}
+
+        {/* Under the pinned Notes row, which is always there: Notes alone is still no chats. A
+            search that finds only Notes found something. */}
+        {!loading && (searching ? entries.length === 0 : onlyNotes(entries)) && requests.length === 0 && !error ? (
+          <div className="rows-empty">
+            <strong>{searching ? "Nothing found" : empty.title}</strong>
+            <p>{searching ? `No match for “${query.trim()}”.` : empty.body}</p>
+          </div>
+        ) : null}
 
         {/* Under the pinned Notes row, which is there before the chats load. */}
         {loading && entries.every((entry) => entry.notes) && !error ? (

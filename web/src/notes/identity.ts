@@ -65,12 +65,34 @@ export function wasNoteDeleted(messageId: string): boolean {
   return deletedNotes.has(messageId.toLowerCase());
 }
 
+/** The account the deleted marks above belong to; null before the first unlock. */
+let marksOwner: string | null = null;
+
 /**
- * Drops the remembered id, the deleted-while-sending marks and the deleted-note marks; called on
- * lock, logout and account switch so none crosses accounts.
+ * Drops the remembered self-conversation id; called on lock (with the rest of the decrypted
+ * state), logout and account switch. The deleted marks stay across a lock, as on iOS and Android:
+ * a send that lands after the unlock, or a page read before the delete committed, must still not
+ * bring a deleted note back. They go with `beginNotesSession` for another account, or
+ * `forgetNotesMarks`.
  */
 export function forgetSelfConversation(): void {
   selfConversationId = null;
+}
+
+/**
+ * Called when an account's shell opens: the deleted marks are kept for the same account (an
+ * unlock after a lock) and dropped for another one (an account switch), so none crosses accounts.
+ */
+export function beginNotesSession(me: string): void {
+  const owner = me.toLowerCase();
+  if (marksOwner !== null && marksOwner !== owner) forgetNotesMarks();
+  marksOwner = owner;
+}
+
+/** Drops the remembered id and every deleted mark: logout, or a session for another account. */
+export function forgetNotesMarks(): void {
+  selfConversationId = null;
+  marksOwner = null;
   deletedWhileSending.clear();
   deletedNotes.clear();
 }

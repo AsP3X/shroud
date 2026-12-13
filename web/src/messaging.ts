@@ -23,6 +23,7 @@ import {
   type MediaPayload,
   type TakeRef,
 } from "./crypto/mediaPayload";
+import { withNoteData } from "./notes/codec";
 import { forgetSelfConversation } from "./notes/identity";
 import { clampSnippet, parseTextPayload, textWire, type ReplyRef } from "./reply";
 import { RECIPIENT_KEY, recipientAccepted, recipientWire } from "./sealedRecipient";
@@ -144,6 +145,11 @@ export type ChatMessage = {
   read?: boolean;
   /** Everyone's reactions, oldest change first; removals stay as entries with no emoji. */
   reactions?: Reaction[];
+  /**
+   * Note-only data sealed under `"n"` (`notes/codec.ts`), on a message of the self conversation;
+   * null or absent elsewhere and on notes that carry none. Only the notes module reads it.
+   */
+  note?: Record<string, unknown> | null;
 };
 
 /** Annotation ids already decoded, so polling doesn't fetch them again every tick. */
@@ -539,6 +545,9 @@ export async function decodeIncoming(
   const isMine = dto.sender_user_id.toLowerCase() === me.toLowerCase();
   const isMedia = dto.content_type === "media";
   const isAnnotation = dto.content_type === "annotation";
+  // Notes: the codec reads the note-only data of the opened plaintext (once, here).
+  const inNotes = peerUserId.toLowerCase() === me.toLowerCase();
+  const opened = (msg: ChatMessage, plain: string): ChatMessage => (inNotes ? withNoteData(msg, plain) : msg);
   const base = {
     id: dto.id,
     senderUserId: dto.sender_user_id,
@@ -609,18 +618,21 @@ export async function decodeIncoming(
       if (isMedia) {
         const payload = parseMediaPayload(cached);
         if (payload) {
-          const msg = messageFromMediaPayload(base, payload, dto.media_object_id, peerUserId);
+          const msg = opened(messageFromMediaPayload(base, payload, dto.media_object_id, peerUserId), cached);
           rememberPreview(me, peerUserId, msg);
           return msg;
         }
       } else {
         const parsed = parseTextPayload(cached);
-        const msg: ChatMessage = {
-          ...base,
-          text: parsed.text,
-          replyTo: parsed.replyTo,
-          linkPreview: parsed.linkPreview,
-        };
+        const msg: ChatMessage = opened(
+          {
+            ...base,
+            text: parsed.text,
+            replyTo: parsed.replyTo,
+            linkPreview: parsed.linkPreview,
+          },
+          cached,
+        );
         rememberPreview(me, peerUserId, msg);
         return msg;
       }
@@ -663,19 +675,22 @@ export async function decodeIncoming(
       savePlaintext(dto.id, dto.sender_user_id, decoded);
       const payload = parseMediaPayload(decoded);
       const msg = payload
-        ? messageFromMediaPayload(base, payload, dto.media_object_id, peerUserId)
+        ? opened(messageFromMediaPayload(base, payload, dto.media_object_id, peerUserId), decoded)
         : { ...base, text: "Media", kind: "image" as const };
       rememberPreview(me, peerUserId, msg);
       return msg;
     }
     savePlaintext(dto.id, dto.sender_user_id, decoded);
     const parsed = parseTextPayload(decoded);
-    const msg: ChatMessage = {
-      ...base,
-      text: parsed.text,
-      replyTo: parsed.replyTo,
-      linkPreview: parsed.linkPreview,
-    };
+    const msg: ChatMessage = opened(
+      {
+        ...base,
+        text: parsed.text,
+        replyTo: parsed.replyTo,
+        linkPreview: parsed.linkPreview,
+      },
+      decoded,
+    );
     rememberPreview(me, peerUserId, msg);
     return msg;
   } catch {
@@ -984,11 +999,13 @@ export async function sendText(opts: {
   replyTo?: ReplyRef | null;
   /** Link preview built in this browser (see linkPreview/); sealed as `lp`, trimmed to fit. */
   linkPreview?: LinkPreview | null;
+  /** More envelope keys, sealed as given; only Notes passes any (`notes/codec.ts`, `"n"`). */
+  extras?: Record<string, unknown> | null;
 }): Promise<ChatMessage> {
   const peer = opts.peerUserId.toLowerCase();
   const me = opts.me.toLowerCase();
   // Names the recipient inside the sealed text (M7); in Notes that is me.
-  const { wire, sealedPreview } = textWire(opts.text, opts.replyTo, opts.linkPreview, peer);
+  const { wire, sealedPreview } = textWire(opts.text, opts.replyTo, opts.linkPreview, peer, opts.extras);
   return withPeerLock(peer, async () => {
     const peerPub = await peerIdentityForSending(opts.token, peer);
     const envelope = await sealMessage({

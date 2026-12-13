@@ -5,11 +5,12 @@ import {
   forgetMessageLocally,
   hydratePreviews,
   loadHistoryPage,
+  sendText,
   type ChatMessage,
   type HistoryCursor,
   type HistoryPage,
 } from "../messaging";
-import { fromServer } from "./codec";
+import { envelopeExtras, fromServer } from "./codec";
 import { loadPreview, replacePreview } from "../crypto/plaintextCache";
 import { rememberSelfConversation, serverPeer, wasNoteDeleted, NOTES_KEY } from "./identity";
 
@@ -79,6 +80,17 @@ export function notesSendTarget(me: string): string {
 export function adoptSent(sent: ChatMessage, wire: { conversationId?: string } | null): ChatMessage {
   if (wire?.conversationId) rememberSelfConversation(wire.conversationId);
   return fromServer(sent);
+}
+
+/**
+ * The Notes text send: sealed to me like any note, with the codec's note data (`envelopeExtras`,
+ * none in v1, so the wire is the ordinary text envelope), and shown as the server shows it.
+ */
+export async function sendNoteText(
+  opts: Omit<Parameters<typeof sendText>[0], "peerUserId" | "extras">,
+): Promise<ChatMessage> {
+  const sent = await sendText({ ...opts, peerUserId: notesSendTarget(opts.me), extras: envelopeExtras() });
+  return adoptSent(sent, null);
 }
 
 /**

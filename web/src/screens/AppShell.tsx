@@ -87,22 +87,12 @@ import {
   type SealedFile,
 } from "../messaging";
 import { fileTypeOf, sanitizeFileName } from "../files";
-import { isNotes, NOTES_KEY, serverPeer } from "../notes/identity";
+import { notesController } from "../notes/controller";
+import { beginNotesSession, isNotes, NOTES_KEY, serverPeer } from "../notes/identity";
 import { routeConversationDeleted, routeDeleted, routeNewMessage } from "../notes/ingest";
 import { policyFor } from "../notes/policy";
 import { NOTES_TITLE } from "../notes/presentation";
-import {
-  adoptSent,
-  deleteAllNotes,
-  deleteNote,
-  latestNotes,
-  loadNotesPage,
-  markDeletedWhileSending,
-  markNoteDeleted,
-  refreshNotesPreview,
-  unmarkNoteDeleted,
-  wasDeletedWhileSending,
-} from "../notes/sync";
+import { adoptSent, latestNotes, loadNotesPage, refreshNotesPreview, sendNoteText } from "../notes/sync";
 import { chatListWithNotes, notesEntry } from "../notes/ui";
 import { bytesToB64 } from "../crypto/bytes";
 import type { ReplyRef } from "../reply";
@@ -424,38 +414,32 @@ export function AppShell({ session }: { session: Session }) {
     return serverPeer(chatKey, session.user.id);
   }
 
-  /**
-   * A Notes page or poll dropped a note deleted here whose line it had just written
-   * (`withoutDeletedNotes`): the line comes from the thread on screen instead. True when it did.
-   */
-  function healNotesPreview(chatKey: string, thread: () => ChatMessage[]): boolean {
-    if (!isNotes(chatKey) || loadPreview(session.user.id, wirePeer(chatKey))) return false;
-    const shown = thread();
-    if (shown.length === 0) return false;
-    rewritePreview(session.user.id, wirePeer(chatKey), shown);
-    return true;
-  }
-
   /** A message a send returned, as its chat shows it: a note goes through `adoptSent`. */
   function shownSent(chatKey: string, msg: ChatMessage): ChatMessage {
     return isNotes(chatKey) ? adoptSent(msg, null) : msg;
   }
 
-  /**
-   * The Notes row's line quoted a note that is gone and Notes isn't open to say what is newest
-   * now: read it from the server's newest note again.
-   */
-  function renewNotesPreview() {
-    replacePreview(session.user.id, wirePeer(NOTES_KEY), null);
-    setPreviewRev((n) => n + 1);
-    const material = loadIdentity(session.user.id);
-    if (!material) return;
-    void refreshNotesPreview(session.token, session.user.id, material)
-      .catch(() => undefined)
-      .then(() => {
-        if (alive.current) setPreviewRev((n) => n + 1);
-      });
-  }
+  /** The Notes flows (`notes/controller.ts`); this shell only wires them to its state. */
+  const notes = notesController({
+    me: session.user.id,
+    token: session.token,
+    material: () => loadIdentity(session.user.id),
+    notesOpen: () => selectedRef.current != null && isNotes(selectedRef.current.id),
+    thread: () => threadRef.current,
+    setThread: (apply) => setThread(apply),
+    merge: (primary, extra) => mergeMessages(primary, extra, wirePeer(NOTES_KEY)),
+    clearReplyTo: (gone) => setReplyTo((current) => (current && gone(current.id) ? null : current)),
+    showError: (text) => setThreadError(text),
+    bumpPreview: () => setPreviewRev((n) => n + 1),
+    alive: () => alive.current,
+    discard: (messageId) => discardMessage(messageId),
+    confirmedId: (localId) => confirmedSends.current.get(localId),
+    dropSend: (localId) => {
+      droppedSends.current.add(localId);
+    },
+    undropSend: (localId) => droppedSends.current.delete(localId),
+    forgetNotes: () => forgetChat(NOTES_KEY),
+  });
 
   function discardMessage(messageId: string) {
     releaseImage(messageId);
@@ -472,7 +456,7 @@ export function AppShell({ session }: { session: Session }) {
    * server's copy can't pop back into the thread on the next load.
    */
   async function consumeDroppedSend(localId: string, msg: ChatMessage, peerId: string): Promise<boolean> {
-    if (isNotes(peerId)) return consumeDeletedNote(localId, msg);
+    if (isNotes(peerId)) return notes.consumeDeletedSend(localId, msg);
     if (!droppedSends.current.delete(localId)) return false;
     discardMessage(localId);
     const still = selectedRef.current?.id.toLowerCase() === peerId.toLowerCase();
@@ -505,41 +489,6 @@ export function AppShell({ session }: { session: Session }) {
     }
     setPreviewRev((n) => n + 1);
     void refresh().catch(() => undefined);
-    return true;
-  }
-  /**
-   * A note deleted while it was sending has landed: its server copy is deleted for me (never for
-   * everyone; Notes has no one else) and it is not shown. A failed delete puts it back, as above.
-   */
-  async function consumeDeletedNote(localId: string, msg: ChatMessage): Promise<boolean> {
-    if (!wasDeletedWhileSending(localId)) return false;
-    droppedSends.current.delete(localId);
-    discardMessage(localId);
-    const still = () => selectedRef.current != null && isNotes(selectedRef.current.id);
-    // Before the request: a poll read before the delete commits must not bring it back.
-    markNoteDeleted(msg.id);
-    try {
-      await deleteNote(session.token, msg.id, { pending: false });
-    } catch (err) {
-      unmarkNoteDeleted(msg.id);
-      if (still()) {
-        setThread((prev) => mergeMessages(prev.filter((m) => m.id !== localId), [msg], wirePeer(NOTES_KEY)));
-        setThreadError(err instanceof ApiError ? err.message : "Could not delete the message.");
-      }
-      setPreviewRev((n) => n + 1);
-      return true;
-    }
-    discardMessage(msg.id);
-    const key = msg.id.toLowerCase();
-    const apply = (list: ChatMessage[]) => list.filter((m) => m.id !== localId && m.id.toLowerCase() !== key);
-    if (still()) {
-      rewritePreview(session.user.id, wirePeer(NOTES_KEY), apply(threadRef.current));
-      setThread(apply);
-      setReplyTo((current) => (current?.id === localId || current?.id === msg.id ? null : current));
-      setPreviewRev((n) => n + 1);
-    } else {
-      renewNotesPreview();
-    }
     return true;
   }
   const lastPresenceSweep = useRef(0);
@@ -889,6 +838,8 @@ export function AppShell({ session }: { session: Session }) {
   /* The Notes row's line, once per unlock: the self conversation is not in the chat list, so
      the list's preview pass never reads it. */
   useEffect(() => {
+    // Deleted-note marks outlive a lock of this account, never a switch to another.
+    beginNotesSession(session.user.id);
     const material = loadIdentity(session.user.id);
     if (!material) return;
     void refreshNotesPreview(session.token, session.user.id, material)
@@ -1420,7 +1371,7 @@ export function AppShell({ session }: { session: Session }) {
             : page.reactionSeq;
         // A message that arrived over the socket while the page was in flight stays.
         setThread((prev) => mergeMessages(page.messages, prev, wirePeer(peerId)));
-        healNotesPreview(peerId, () => mergeMessages(page.messages, threadRef.current, wirePeer(peerId)));
+        notes.healPreview(peerId, () => mergeMessages(page.messages, threadRef.current, wirePeer(peerId)));
         setPreviewRev((n) => n + 1);
         prefetch();
       })
@@ -1453,29 +1404,6 @@ export function AppShell({ session }: { session: Session }) {
     replacePreview(session.user.id, wirePeer(peerId), null);
     setPreviewRev((n) => n + 1);
     return true;
-  }
-
-  /**
-   * A note deleted on another device of ours: it goes outright (no tombstone), with its local
-   * copy. One this browser never held changes nothing: no tombstone, no refresh, no request.
-   */
-  function removeNote(messageId: string) {
-    const key = messageId.toLowerCase();
-    const open = selectedRef.current;
-    const notesOpen = open != null && isNotes(open.id);
-    const inThread = notesOpen && threadRef.current.some((m) => m.id.toLowerCase() === key);
-    const quoted = loadPreview(session.user.id, wirePeer(NOTES_KEY))?.id?.toLowerCase() === key;
-    // Idempotent: for an id never held there is nothing to forget.
-    discardMessage(messageId);
-    if (inThread) {
-      const apply = (list: ChatMessage[]) => list.filter((m) => m.id.toLowerCase() !== key);
-      rewritePreview(session.user.id, wirePeer(NOTES_KEY), apply(threadRef.current));
-      setThread(apply);
-      setReplyTo((current) => (current?.id.toLowerCase() === key ? null : current));
-      setPreviewRev((n) => n + 1);
-    } else if (quoted) {
-      renewNotesPreview();
-    }
   }
 
   /** The chat is gone for us: the open thread empties, and nothing this tab kept of it stays. */
@@ -1689,12 +1617,7 @@ export function AppShell({ session }: { session: Session }) {
               );
               if (routed.kind === "note") {
                 const note = routed.message;
-                if (dropClearedPage(NOTES_KEY, clearedAt.get(NOTES_KEY) ?? 0, [note])) return;
-                setPreviewRev((n) => n + 1);
-                // Merged by id: a note already in the open thread shows once.
-                if (selectedRef.current && isNotes(selectedRef.current.id)) {
-                  setThread((prev) => mergeMessages(prev, [note], wirePeer(NOTES_KEY)));
-                }
+                notes.absorbLive(note, () => dropClearedPage(NOTES_KEY, clearedAt.get(NOTES_KEY) ?? 0, [note]));
                 return;
               }
               // A note deleted here, arriving late: nothing to show.
@@ -1859,7 +1782,7 @@ export function AppShell({ session }: { session: Session }) {
           const held = new Set(open && isNotes(open.id) ? threadRef.current.map((m) => m.id.toLowerCase()) : []);
           const routed = routeDeleted(event.raw, held);
           if (routed.kind === "removed") {
-            removeNote(routed.messageId);
+            notes.removeRemotely(routed.messageId);
             return;
           }
         }
@@ -1940,7 +1863,7 @@ export function AppShell({ session }: { session: Session }) {
           }
           // Costs a request only when a reaction changed since the last one we applied.
           if (policyFor(peerId).allowsReactions) syncReactions(peerId, reactionSeq);
-          const healed = healNotesPreview(peerId, () => mergeMessages(threadRef.current, extra, wirePeer(peerId)));
+          const healed = notes.healPreview(peerId, () => mergeMessages(threadRef.current, extra, wirePeer(peerId)));
           if (extra.length === 0) {
             if (healed) setPreviewRev((n) => n + 1);
             return;
@@ -2160,15 +2083,17 @@ export function AppShell({ session }: { session: Session }) {
           setThread((prev) => prev.map((m) => (m.id === localId ? { ...m, localLinkImage: false } : m)));
         }
       }
-      msg ??= await sendText({
+      const textSend = {
         token: session.token,
         me: session.user.id,
-        peerUserId: wirePeer(peerId),
         text,
         material: identity,
         replyTo: reference,
         linkPreview: attachment?.preview ?? null,
-      });
+      };
+      msg ??= isNotes(peerId)
+        ? await sendNoteText(textSend)
+        : await sendText({ ...textSend, peerUserId: wirePeer(peerId) });
       msg = shownSent(peerId, msg);
       confirmedSends.current.set(localId, msg.id);
       if (await consumeDroppedSend(localId, msg, peerId)) return;
@@ -2772,7 +2697,7 @@ export function AppShell({ session }: { session: Session }) {
     if (!selected) return;
     const peerId = selected.id;
     if (isNotes(peerId)) {
-      await deleteNoteHere(message);
+      await notes.deleteOne(message);
       return;
     }
     const localOnly = isUnsent(message);
@@ -2838,56 +2763,6 @@ export function AppShell({ session }: { session: Session }) {
       setReplyTo((current) => (current?.id === message.id ? null : current));
     }
     setPreviewRev((n) => n + 1);
-  }
-
-  /**
-   * Deletes one note, on every device of ours. One still sending is marked, so the send deletes
-   * its server copy when it lands (`consumeDeletedNote`); one already sent goes from the server
-   * first, and a failed delete keeps it on screen with the error, as any failed delete does.
-   */
-  async function deleteNoteHere(message: ChatMessage) {
-    const serverId = confirmedSends.current.get(message.id);
-    const pending = !serverId && (message.pending === true || isUnsent(message));
-    const stillHere = () => selectedRef.current != null && isNotes(selectedRef.current.id);
-    if (pending) {
-      droppedSends.current.add(message.id);
-      markDeletedWhileSending(message.id);
-    }
-    if (!pending) markNoteDeleted(serverId ?? message.id);
-    try {
-      await deleteNote(session.token, serverId ?? message.id, { pending });
-    } catch (err) {
-      if (!pending) unmarkNoteDeleted(serverId ?? message.id);
-      if (stillHere()) setThreadError(err instanceof ApiError ? err.message : "Could not delete the message.");
-      return;
-    }
-    discardMessage(message.id);
-    if (serverId) discardMessage(serverId);
-    const gone = new Set([message.id.toLowerCase(), serverId?.toLowerCase()]);
-    const apply = (list: ChatMessage[]) => list.filter((m) => !gone.has(m.id.toLowerCase()));
-    if (stillHere()) {
-      rewritePreview(session.user.id, wirePeer(NOTES_KEY), apply(threadRef.current));
-      setThread(apply);
-      setThreadError(null);
-      setReplyTo((current) => (current && gone.has(current.id.toLowerCase()) ? null : current));
-      setPreviewRev((n) => n + 1);
-    } else {
-      renewNotesPreview();
-    }
-  }
-
-  /** "Delete All Notes": every note goes for me; notes still sending stay (they are newer). */
-  async function clearNotes() {
-    try {
-      await deleteAllNotes(session.token, session.user.id);
-    } catch (err) {
-      if (selectedRef.current && isNotes(selectedRef.current.id)) {
-        setThreadError(err instanceof ApiError ? err.message : "Could not delete the notes.");
-      }
-      return;
-    }
-    forgetChat(NOTES_KEY);
-    setThreadError(null);
   }
 
   async function respond(id: string, accept: boolean) {
@@ -3128,7 +3003,7 @@ export function AppShell({ session }: { session: Session }) {
                 linkPreview={linkPreview}
                 onCall={selectedPolicy.allowsCalls ? (modality) => callPeer(selected, modality) : undefined}
                 callsDisabled={callBusy || !identity}
-                onDeleteAllNotes={() => void clearNotes()}
+                onDeleteAllNotes={() => void notes.deleteAll()}
               />
             ) : (
               <section className="thread thread-placeholder hidden-mobile">

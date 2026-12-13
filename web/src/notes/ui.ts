@@ -43,3 +43,8 @@ function matches(entry: ListEntry, query: string): boolean {
 export function chatListWithNotes(notes: ListEntry, chats: ListEntry[], query: string): ListEntry[] {
   return [notes, ...chats].filter((entry) => matches(entry, query));
 }
+
+/** True when the list holds no chat besides the pinned Notes row: the "No chats yet" state. */
+export function onlyNotes(entries: ListEntry[]): boolean {
+  return entries.every((entry) => entry.notes === true);
+}

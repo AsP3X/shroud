@@ -38,7 +38,7 @@ const { createVault, derivePinSecrets } = await import("../crypto/vault");
 const { replacePreview } = await import("../crypto/plaintextCache");
 const { NOTES_KEY } = await import("./identity");
 const { NOTES_EMPTY_LINE, NOTES_TITLE } = await import("./presentation");
-const { chatListWithNotes, notesEntry, notesPreviewLine } = await import("./ui");
+const { chatListWithNotes, notesEntry, notesPreviewLine, onlyNotes } = await import("./ui");
 
 const secrets = await derivePinSecrets("123456", new Uint8Array(16), 1);
 createVault(ME, { secrets, pepper: new Uint8Array(32).fill(7), guardId: "guard" }, new Uint8Array(32).fill(9));
@@ -80,3 +80,8 @@ check(byTitle.length === 1 && byTitle[0].id === NOTES_KEY, "Notes matches its ti
 const byPreview = chatListWithNotes(notesEntry(ME, 2), [chat], "milk");
 check(byPreview.length === 1 && byPreview[0].id === NOTES_KEY, "Notes matches its preview");
 check(chatListWithNotes(notesEntry(ME, 2), [chat], "todo").length === 0, "the stripped marker is not searchable");
+
+// The empty state: the pinned Notes row alone still counts as "No chats yet".
+check(onlyNotes(alone), "Notes alone is an empty chat list");
+check(onlyNotes([]), "no rows at all is empty");
+check(!onlyNotes(both), "a chat besides Notes is not empty");

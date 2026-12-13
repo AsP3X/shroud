@@ -2,7 +2,7 @@ import type { WireMessage } from "../api/client";
 import type { IdentityMaterial } from "../crypto/identity";
 import { ingestIncoming, sealedForNotes, type ChatMessage } from "../messaging";
 import { fromServer } from "./codec";
-import { maybeSelfConversation, rememberSelfConversation, wasNoteDeleted } from "./identity";
+import { knownSelfConversation, maybeSelfConversation, rememberSelfConversation, wasNoteDeleted } from "./identity";
 
 /** What a live socket event means for Notes. */
 export type NotesEvent =
@@ -38,9 +38,10 @@ export async function routeNewMessage(
 
 /**
  * A `message.deleted`: scope `me` is a note deleted on another device and is removed outright.
- * An id this device never held is still `removed`; removing it is the caller's no-op (Review
- * Focus 4). `heldNoteIds` is part of the contract but does not change the answer. Any other scope
- * is the existing unsend path.
+ * Once the self conversation is known the event must name it; one naming another conversation (or
+ * none) is not Notes. An id this device never held is still `removed`; removing it is the caller's
+ * no-op (Review Focus 4). `heldNoteIds` is part of the contract but does not change the answer.
+ * Any other scope is the existing unsend path.
  */
 export function routeDeleted(
   raw: { message_id?: unknown; conversation_id?: unknown; scope?: unknown },
@@ -48,6 +49,10 @@ export function routeDeleted(
 ): NotesEvent {
   void heldNoteIds;
   if (raw.scope !== "me" || typeof raw.message_id !== "string" || raw.message_id === "") return NOT_NOTES;
+  const self = knownSelfConversation();
+  if (self !== null && (typeof raw.conversation_id !== "string" || raw.conversation_id.toLowerCase() !== self)) {
+    return NOT_NOTES;
+  }
   return { kind: "removed", messageId: raw.message_id };
 }
 
