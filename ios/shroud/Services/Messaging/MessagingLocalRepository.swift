@@ -47,6 +47,9 @@ final class MessagingLocalRepository {
         }
     }
 
+    /// True while the history key is here, so sealed files can be read and written.
+    var isUnlocked: Bool { historyKey != nil }
+
     /// Revoke history key + L1 plaintext so sealed disk files cannot be opened until unlock.
     func lockSensitiveMemory() {
         historyKey = nil
@@ -264,9 +267,9 @@ final class MessagingLocalRepository {
         guard let userID, let key = historyKey else { return }
 
         let stored = messages.map(LocalMessageStore.StoredMessage.from)
-        // Prune this peer alone for retention (notes exempt).
+        // Prune this peer alone for retention, unless its chat is never pruned (`NotesPolicy`).
         let prunedMessages: [LocalMessageStore.StoredMessage]
-        if peerID == LocalMessageStore.notesPeerID {
+        if !NotesPolicy.policy(for: peerID).prunedByRetention {
             prunedMessages = stored
         } else {
             let cutoff = Calendar.current.date(

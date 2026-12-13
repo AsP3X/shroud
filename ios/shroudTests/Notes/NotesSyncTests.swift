@@ -49,6 +49,23 @@ final class NotesSyncTests: XCTestCase {
             deleteCalls.append(messageID)
             return serverAccepts
         }
+
+        var threadsLoaded = true
+        var savedPlaintexts: [UUID: String] = [:]
+        var canSendNotes = false
+        var sentWires: [String] = []
+        /// What the server answers a text note: its copy (`nil` throws, as a failed send).
+        var deliver: ((UUID, String) -> MessagingController.ChatMessage?)?
+
+        func saveNotePlaintext(messageID: UUID, senderUserID: UUID, text: String) {
+            savedPlaintexts[messageID] = text
+        }
+
+        func deliverNoteText(clientID: UUID, wire: String) async throws -> MessagingController.ChatMessage {
+            sentWires.append(wire)
+            guard let sent = deliver?(clientID, wire) else { throw APIError.transport("offline") }
+            return sent
+        }
     }
 
     private func message(
@@ -450,5 +467,126 @@ final class NotesSyncTests: XCTestCase {
         let pending = OutboundPending.items(from: [notes: [oldVoice, failedText, newVoice]])
 
         XCTAssertEqual(pending, [.voice(messageID: newVoice.id, peerID: notes)])
+    }
+
+    // MARK: - Offline delete of a sent note (final review, Important 1)
+
+    /// A sent note deleted while its server copy cannot be deleted goes from this device and is
+    /// owed a server delete: kept in the sealed store, hidden from pages after a restart, and
+    /// deleted on the server once the retry gets through.
+    func testOwedServerDeleteIsPersistedHiddenAndRetried() async {
+        let host = FakeHost(me: me)
+        host.serverAccepts = false
+        let sync = NotesSync(host: host, tracker: SelfConversationTracker())
+        let sent = message(peer: notes)
+        host.threads[notes] = [sent]
+
+        sync.owesServerDelete(sent.id)
+        sync.removeLocally(messageID: sent.id)
+
+        XCTAssertEqual(host.threads[notes], [])
+        XCTAssertEqual(host.storedPendingDeletes, [sent.id], "saved before any network call")
+        XCTAssertTrue(sync.isDeleted(sent.id), "a live echo or page cannot bring it back")
+        let relaunched = NotesSync(host: host, tracker: SelfConversationTracker())
+        XCTAssertTrue(relaunched.absorbHistoryPage([message(id: sent.id, peer: me)], conversationID: nil).isEmpty)
+        host.serverAccepts = true
+        await relaunched.flushPendingDeletes()
+        XCTAssertEqual(host.deleteCalls, [sent.id])
+        XCTAssertEqual(host.storedPendingDeletes, [])
+    }
+
+    /// The same through the controller: offline (here: signed out) the delete of a sent note
+    /// still owes its server copy a delete instead of only dropping the bubble.
+    func testControllerDeleteOfSentNoteOfflineOwesTheServerDelete() async {
+        let controller = MessagingController()
+        await controller.sendText("written offline", to: MessagingController.notesPeerID)
+        guard let note = controller.threads[MessagingController.notesPeerID]?.last else {
+            return XCTFail("the note was not written")
+        }
+
+        let error = await controller.deleteMessage(note, scope: .me)
+
+        XCTAssertNil(error)
+        XCTAssertFalse(controller.threads[MessagingController.notesPeerID]?.contains { $0.id == note.id } ?? false)
+        XCTAssertTrue(controller.notesSync.pendingServerDeletes.contains(note.id))
+        XCTAssertTrue(controller.notesSync.isDeleted(note.id))
+        MessagingLocalRepository().removeCaches(messageIDs: [note.id])
+    }
+
+    // MARK: - Text send (moved from the controller)
+
+    /// The Notes text send writes the bubble at once, sends v1 wire (no `"n"`) and swaps in the
+    /// server copy; the client id's cached plaintext goes.
+    func testSendTextAdoptsTheServerCopyAndSendsNoNoteData() async throws {
+        let host = FakeHost(me: me)
+        host.canSendNotes = true
+        let serverID = UUID()
+        host.deliver = { clientID, _ in
+            self.message(id: serverID, peer: self.me, text: "hello", at: 2_000)
+        }
+        let sync = NotesSync(host: host, tracker: SelfConversationTracker())
+
+        await sync.sendText("hello")
+
+        XCTAssertEqual(host.threads[notes]?.map(\.id), [serverID])
+        XCTAssertEqual(host.threads[notes]?.first?.text, "hello")
+        let wire = try XCTUnwrap(host.sentWires.first)
+        XCTAssertFalse(wire.contains("\"n\""), "v1 sends no note data")
+        XCTAssertEqual(MessageTextPayload.parse(wire).body, "hello")
+        XCTAssertEqual(host.purged.count, 1, "the client id's cached copy goes")
+    }
+
+    /// Offline nothing is sent; a failed send keeps the bubble, marked `pendingSync`.
+    func testSendTextOfflineStaysLocalAndAFailedSendIsMarked() async {
+        let host = FakeHost(me: me)
+        let sync = NotesSync(host: host, tracker: SelfConversationTracker())
+        await sync.sendText("offline")
+        XCTAssertEqual(host.threads[notes]?.count, 1)
+        XCTAssertTrue(host.sentWires.isEmpty)
+        XCTAssertEqual(host.threads[notes]?.first?.pendingSync, false)
+
+        host.canSendNotes = true
+        await sync.sendText("fails")
+        XCTAssertEqual(host.sentWires.count, 1)
+        XCTAssertEqual(host.threads[notes]?.last?.pendingSync, true)
+        XCTAssertFalse(sync.isSending(host.threads[notes]!.last!.id))
+    }
+
+    /// A tracked send deleted while in flight: not kept, and its server copy is deleted.
+    func testTrackingSendDeletedMeanwhileDeletesTheServerCopy() async throws {
+        let host = FakeHost(me: me)
+        let sync = NotesSync(host: host, tracker: SelfConversationTracker())
+        let optimistic = message(peer: notes, kind: .image)
+        host.threads[notes] = [optimistic]
+        let serverID = UUID()
+
+        let kept = try await sync.trackingSend(optimisticID: optimistic.id) {
+            XCTAssertTrue(sync.isSending(optimistic.id))
+            sync.removeLocally(messageID: optimistic.id)
+            return self.message(id: serverID, peer: self.me, kind: .image)
+        }
+
+        XCTAssertFalse(kept)
+        XCTAssertEqual(host.deleteCalls, [serverID])
+        XCTAssertFalse(sync.isSending(optimistic.id))
+    }
+
+    // MARK: - Live session guard
+
+    /// A send that lands while the threads are locked away teaches the session nothing.
+    func testAdoptSentDoesNotRememberTheSelfConversationWhenNotLive() {
+        let host = FakeHost(me: me)
+        let tracker = SelfConversationTracker()
+        let sync = NotesSync(host: host, tracker: tracker)
+        host.threadsLoaded = false
+        _ = sync.adoptSent(message(peer: me), optimisticID: UUID(), conversationID: selfChat)
+        XCTAssertNil(tracker.known)
+        host.threadsLoaded = true
+        _ = sync.adoptSent(message(peer: me), optimisticID: UUID(), conversationID: selfChat)
+        XCTAssertEqual(tracker.known, selfChat)
+        host.currentUserID = nil
+        tracker.forget()
+        _ = sync.adoptSent(message(peer: me), optimisticID: UUID(), conversationID: selfChat)
+        XCTAssertNil(tracker.known, "signed out: nothing learned")
     }
 }

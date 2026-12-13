@@ -55,7 +55,13 @@ enum MessageDecoder {
     ) async -> Outcome {
         var refused = false
         var unopened = false
-        let message = await decode(dto, context: context, refused: &refused, unopened: &unopened)
+        var message = await decode(dto, context: context, refused: &refused, unopened: &unopened)
+        // Notes (chat peer = me): the codec reads the note-only data of what opened, once, here.
+        if context.chatPeerUserID == context.me, !refused, !unopened, !message.deleted,
+           let plain = context.local.sealedPlaintext(for: dto.id, senderUserID: dto.senderUserId)
+        {
+            message = NoteCodec.withNoteData(message, plaintext: plain)
+        }
         return Outcome(message: message, refused: refused, unopened: unopened)
     }
 

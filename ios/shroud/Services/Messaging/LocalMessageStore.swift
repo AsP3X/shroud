@@ -118,6 +118,9 @@ struct LocalMessageStore: Sendable {
         /// A voice note's place in a take (`tk`, `tp`, `tn`). Optional like `fileName`: a note
         /// waiting for a retry must still know its place after a restart.
         var voiceTake: VoiceTakePlace? = nil
+        /// A note's `"n"` data (`NoteCodec`). Optional like `fileName`: rows written before it,
+        /// and every row that is not a note with data, decode without it.
+        var note: [String: NoteValue]? = nil
 
         @MainActor
         static func from(_ message: MessagingController.ChatMessage) -> StoredMessage {
@@ -147,7 +150,8 @@ struct LocalMessageStore: Sendable {
                 filePageCount: message.filePageCount,
                 fileTitle: message.fileTitle,
                 fileArtist: message.fileArtist,
-                voiceTake: message.voiceTake
+                voiceTake: message.voiceTake,
+                note: message.note
             )
         }
 
@@ -212,7 +216,8 @@ struct LocalMessageStore: Sendable {
                 filePageCount: filePageCount,
                 fileTitle: fileTitle,
                 fileArtist: fileArtist,
-                voiceTake: kind == .voice ? voiceTake : nil
+                voiceTake: kind == .voice ? voiceTake : nil,
+                note: note
             )
         }
     }
@@ -436,10 +441,9 @@ struct LocalMessageStore: Sendable {
 
         var dropped: [UUID] = []
         var threads: [String: [StoredMessage]] = [:]
-        let notesKey = Self.notesPeerID.uuidString.lowercased()
-
         for (key, messages) in snapshot.threads {
-            if key == notesKey {
+            // Kept whole when its chat is never pruned (Notes, `NotesPolicy`).
+            if let peerID = UUID(uuidString: key), !NotesPolicy.policy(for: peerID).prunedByRetention {
                 threads[key] = messages
                 continue
             }

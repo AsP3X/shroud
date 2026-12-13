@@ -1,7 +1,7 @@
 import Foundation
 
-/// What `NotesSync` needs from the messaging controller: the threads, saving one, and scrubbing
-/// a message's local leftovers.
+/// What `NotesSync` needs from the messaging controller: the threads, saving one, scrubbing a
+/// message's local leftovers, the owed server deletes, and the shared text send.
 ///
 /// Human: Notes live under the local sentinel key (`NotesIdentity.storeKey`); the shared send
 /// helpers may park a copy under your own id (the server peer), which this module cleans up.
@@ -10,6 +10,9 @@ import Foundation
 protocol NotesThreadHost: AnyObject {
     /// The signed-in user, nil when signed out.
     var currentUserID: UUID? { get }
+    /// The threads are in memory and may be written (unlocked, not locked away). While false,
+    /// nothing learned now belongs to the session.
+    var threadsLoaded: Bool { get }
     /// The thread stored under `key`, empty when there is none.
     func messages(for key: UUID) -> [MessagingController.ChatMessage]
     /// Replaces the thread under `key`. An empty list for any key but Notes drops that key, so
@@ -27,6 +30,13 @@ protocol NotesThreadHost: AnyObject {
     /// Deletes a note's server copy for me (`scope=me`). RETURNS true once the server no longer
     /// has it (a 404 included); false to try again later.
     func deleteNoteOnServer(messageID: UUID) async -> Bool
+    /// Caches a note's sealed plaintext under its id, as a decode would.
+    func saveNotePlaintext(messageID: UUID, senderUserID: UUID, text: String)
+    /// Online and signed in with keys: a note can be sent now.
+    var canSendNotes: Bool { get }
+    /// Seals `wire` to my own identity and sends it to the self conversation through the shared
+    /// text pipeline. RETURNS the server copy (its id, not `clientID`). THROWS when it did not go.
+    func deliverNoteText(clientID: UUID, wire: String) async throws -> MessagingController.ChatMessage
 }
 
 /// Keeps the local Notes thread in step with the server's self conversation.
@@ -102,6 +112,104 @@ final class NotesSync {
         sendingIDs.contains(id)
     }
 
+    /// Whether what is learned now belongs to the session: signed in (as `me`, when given) with
+    /// the threads loaded. `NotesIngest` and `adoptSent` check it before remembering the self
+    /// conversation.
+    func isLive(me: UUID? = nil) -> Bool {
+        guard let host, let current = host.currentUserID else { return false }
+        return host.threadsLoaded && (me == nil || me == current)
+    }
+
+    /// Runs one Notes send marked in flight and adopts what it returns. RETURNS whether the note
+    /// was kept: false when it was deleted meanwhile, and its server copy is then deleted too.
+    ///
+    /// Human: Every Notes sender (text, photo, video, file) goes through here, so deleting a note
+    /// while it uploads behaves the same for all of them.
+    /// Agent: `beginSend`, then `send`; THROWS its error after `endSend` (the note stays local).
+    /// On success CALLS `adoptSentSettling`.
+    @discardableResult
+    func trackingSend(
+        optimisticID: UUID,
+        conversationID: UUID? = nil,
+        _ send: () async throws -> MessagingController.ChatMessage
+    ) async throws -> Bool {
+        beginSend(optimisticID: optimisticID)
+        let sent: MessagingController.ChatMessage
+        do {
+            sent = try await send()
+        } catch {
+            endSend(optimisticID: optimisticID)
+            throw error
+        }
+        return await adoptSentSettling(sent, optimisticID: optimisticID, conversationID: conversationID)
+    }
+
+    /// `adoptSent`, then, for a note deleted while it was sending, the server delete it owes
+    /// (Notes have no one else, so `scope=me`). RETURNS whether the note was kept.
+    ///
+    /// Agent: HTTP DELETE /messages/:id?scope=me via `flushPendingDeletes`, only on false; a
+    /// failure stays pending in the sealed store and is retried on reconnect and before a load.
+    @discardableResult
+    func adoptSentSettling(
+        _ sent: MessagingController.ChatMessage,
+        optimisticID: UUID,
+        conversationID: UUID?
+    ) async -> Bool {
+        if adoptSent(sent, optimisticID: optimisticID, conversationID: conversationID) { return true }
+        await flushPendingDeletes()
+        return false
+    }
+
+    /// Writes a text note to the Notes thread at once, then sends it to the self conversation.
+    ///
+    /// Human: Offline the note stays on this device only. Online it is sealed to my own identity
+    /// (with the codec's note data, none in v1) and its bubble becomes the server copy. A failed
+    /// send marks the bubble `pendingSync`.
+    /// Agent: The single Notes text send. WRITES the Notes thread and the sealed plaintext through
+    /// the host; HTTP through `host.deliverNoteText` (peer = me).
+    func sendText(_ text: String, replyTo: MessageReplyReference? = nil, linkPreview: LinkPreview? = nil) async {
+        guard let host else { return }
+        let key = NotesIdentity.storeKey
+        let me = host.currentUserID ?? key
+        let (wire, sealedPreview) = NoteCodec.textWire(body: text, replyTo: replyTo, linkPreview: linkPreview)
+        var message = MessagingController.ChatMessage(
+            id: UUID(),
+            peerUserID: key,
+            senderUserID: me,
+            text: text,
+            createdAt: Date(),
+            isMine: true,
+            deleted: false,
+            receipt: .sent,
+            kind: .text,
+            replyTo: replyTo
+        )
+        message.linkPreview = sealedPreview
+        host.setMessages(host.messages(for: key) + [message], for: key)
+        host.saveNotePlaintext(messageID: message.id, senderUserID: me, text: wire)
+        host.persistThread(key)
+
+        // Multi-device: sealed to my own identity and sent to the self conversation.
+        guard host.canSendNotes else { return }
+        var sentID: UUID?
+        do {
+            let kept = try await trackingSend(optimisticID: message.id) {
+                let sent = try await host.deliverNoteText(clientID: message.id, wire: wire)
+                sentID = sent.id
+                return sent
+            }
+            // Re-keyed to the server's id: the sealed plaintext is stored under it, and delete
+            // and the next reload match on it. The client id's cached copy goes.
+            if kept, let sentID, sentID != message.id { host.purgeLocalArtifacts(messageIDs: [message.id]) }
+        } catch {
+            var thread = host.messages(for: key)
+            guard let index = thread.firstIndex(where: { $0.id == message.id }) else { return }
+            thread[index].pendingSync = true
+            host.setMessages(thread, for: key)
+            host.persistThread(key)
+        }
+    }
+
     /// Replaces the optimistic note by the server copy; returns false (and the caller deletes the server copy) when it was deleted meanwhile.
     ///
     /// Human: The sent copy takes the server's id and time; what only this device has (the text
@@ -117,7 +225,9 @@ final class NotesSync {
         conversationID: UUID?
     ) -> Bool {
         sendingIDs.remove(optimisticID)
-        if let conversationID { tracker.remember(conversationID) }
+        // Learned only while the session is live (signed in, threads loaded): a send that lands
+        // after a lock or sign-out teaches the next session nothing.
+        if isLive(), let conversationID { tracker.remember(conversationID) }
         guard let host else { return true }
         let ids: Set<UUID> = [optimisticID, sent.id]
         dropStrays(ids)
@@ -200,6 +310,17 @@ final class NotesSync {
         }
         dropStrays([messageID])
         host.purgeLocalArtifacts(messageIDs: [messageID])
+    }
+
+    /// A sent note deleted here while its server copy could not be deleted (offline, signed out,
+    /// or the request failed): its id is kept as a server delete still owed, in memory and in the
+    /// sealed store, so it stays hidden from history pages and live events across restarts and is
+    /// retried by `flushPendingDeletes` (reconnect, start, before a Notes load).
+    ///
+    /// Agent: Call before `removeLocally`. WRITES the sealed store through the host. No network.
+    func owesServerDelete(_ id: UUID) {
+        deletedIDs.insert(id)
+        addPendingDelete(id)
     }
 
     /// A note deleted on another device of mine (`message.deleted`, scope `me`). RETURNS whether

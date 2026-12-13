@@ -85,18 +85,24 @@ final class NotesIngest {
         }
         // Deleted while it was decoding: the caller purges what decoding cached.
         if deletedHere(dto) { return .removed(dto.id) }
-        tracker.remember(dto.conversationId)
+        // Only a live session learns it: an event decoded across a lock or sign-out does not.
+        if sync.isLive(me: me) { tracker.remember(dto.conversationId) }
         return .note(NoteCodec.fromServer(message))
     }
 
     /// A `message.deleted`: scope `me` is a note deleted on another device of mine and is
-    /// `.removed` (an id this device never held is the caller's no-op, Review Focus 4). Any
-    /// other scope is the existing unsend path.
+    /// `.removed` (an id this device never held is the caller's no-op, Review Focus 4). Once the
+    /// self conversation is known the event must name it; one naming another conversation (or
+    /// none) is not Notes. Any other scope is the existing unsend path.
     func routeDeleted(_ json: [String: Any]) -> NotesRoute {
         guard json["scope"] as? String == "me",
               let idString = json["message_id"] as? String,
               let id = UUID(uuidString: idString)
         else { return .notNotes }
+        if let known = tracker.known {
+            let named = (json["conversation_id"] as? String).flatMap(UUID.init(uuidString:))
+            guard named == known else { return .notNotes }
+        }
         return .removed(id)
     }
 

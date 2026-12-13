@@ -250,6 +250,73 @@ final class NotesIngestTests: XCTestCase {
         XCTAssertEqual(ingest.routeDeleted(["scope": "me", "message_id": "nope"]), .notNotes)
     }
 
+    /// Once the self conversation is known, a scope `me` delete naming another conversation (or
+    /// none) is not Notes; one naming it is.
+    func testDeletedScopeMeMustNameTheKnownSelfConversation() {
+        let (ingest, tracker, _, _) = makeIngest()
+        let id = UUID()
+        var elsewhere = deleted(id, scope: "me")
+        elsewhere["conversation_id"] = UUID().uuidString.lowercased()
+        var unnamed = deleted(id, scope: "me")
+        unnamed["conversation_id"] = nil
+
+        XCTAssertEqual(ingest.routeDeleted(elsewhere), .removed(id), "unknown self conversation: as before")
+        tracker.remember(selfChat)
+        XCTAssertEqual(ingest.routeDeleted(deleted(id, scope: "me")), .removed(id))
+        XCTAssertEqual(ingest.routeDeleted(elsewhere), .notNotes)
+        XCTAssertEqual(ingest.routeDeleted(unnamed), .notNotes)
+    }
+
+    // MARK: - Note data and the live-session guard
+
+    /// A live note carrying `"n"` keeps its note data through the real decoder (the codec's
+    /// decode hook) and shows its body; a v1 note carries none.
+    func testLiveNoteCarriesItsNoteData() async throws {
+        let (ingest, _, _, _) = makeIngest()
+        let repository = unlocked()
+        let id = UUID()
+        messageIDs.append(id)
+        let wire = #"{"c":"pinned","n":{"x":1},"t":"text","to":"\#(me.uuidString.lowercased())"}"#
+        let noted = try dto(id: id, sender: me, conversation: selfChat, ciphertext: sealedByMe(wire, for: myPublic))
+
+        let route = await ingest.routeNew(noted, me: me, listed: []) { candidate in
+            await self.decode(candidate, repository: repository)
+        }
+
+        guard case let .note(note) = route else { return XCTFail("expected a note, got \(route)") }
+        XCTAssertEqual(note.text, "pinned")
+        XCTAssertEqual(note.note, ["x": .number(1)])
+
+        let plainID = UUID()
+        messageIDs.append(plainID)
+        let plainWire = MessageTextPayload.wire(body: "v1", replyTo: nil, to: me)
+        let plainDTO = try dto(id: plainID, sender: me, conversation: selfChat, ciphertext: sealedByMe(plainWire, for: myPublic))
+        let plainRoute = await ingest.routeNew(plainDTO, me: me, listed: []) { candidate in
+            await self.decode(candidate, repository: repository)
+        }
+        guard case let .note(plain) = plainRoute else { return XCTFail("expected a note") }
+        XCTAssertNil(plain.note)
+    }
+
+    /// A note decoded while the threads are locked away is still routed, but the session learns
+    /// no self conversation from it.
+    func testNoteRoutedWhileNotLiveTeachesNothing() async throws {
+        let (ingest, tracker, _, host) = makeIngest()
+        host.threadsLoaded = false
+        let repository = unlocked()
+        let id = UUID()
+        messageIDs.append(id)
+        let wire = MessageTextPayload.wire(body: "late", replyTo: nil, to: me)
+        let dto = try dto(id: id, sender: me, conversation: selfChat, ciphertext: sealedByMe(wire, for: myPublic))
+
+        let route = await ingest.routeNew(dto, me: me, listed: []) { candidate in
+            await self.decode(candidate, repository: repository)
+        }
+
+        guard case .note = route else { return XCTFail("expected a note, got \(route)") }
+        XCTAssertNil(tracker.known)
+    }
+
     // MARK: - conversation.deleted
 
     /// "Delete All Notes" on another device: the self conversation (both ids me) clears Notes;
@@ -315,6 +382,12 @@ final class NotesIngestTests: XCTestCase {
         func loadPendingNoteDeletes() -> Set<UUID>? { [] }
         func savePendingNoteDeletes(_ ids: Set<UUID>) {}
         func deleteNoteOnServer(messageID: UUID) async -> Bool { true }
+        var threadsLoaded = true
+        func saveNotePlaintext(messageID: UUID, senderUserID: UUID, text: String) {}
+        var canSendNotes: Bool { false }
+        func deliverNoteText(clientID: UUID, wire: String) async throws -> MessagingController.ChatMessage {
+            throw APIError.transport("not in these tests")
+        }
     }
 
     private func makeIngest() -> (NotesIngest, SelfConversationTracker, NotesSync, FakeHost) {
