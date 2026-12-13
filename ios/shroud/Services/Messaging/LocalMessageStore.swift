@@ -240,6 +240,10 @@ struct LocalMessageStore: Sendable {
         directoryURL(for: userID).appendingPathComponent("reactions.sealed")
     }
 
+    private func pendingNoteDeletesURL(for userID: UUID) -> URL {
+        directoryURL(for: userID).appendingPathComponent("note-deletes.sealed")
+    }
+
     private func rosterURL(for userID: UUID) -> URL {
         directoryURL(for: userID).appendingPathComponent("roster.sealed")
     }
@@ -312,6 +316,24 @@ struct LocalMessageStore: Sendable {
 
     func saveReactionCursors(_ cursors: ReactionCursors, userID: UUID, historyKey: SymmetricKey) {
         encodeSealed(cursors, to: reactionCursorsURL(for: userID), historyKey: historyKey)
+    }
+
+    /// Server ids of notes deleted on this device whose server copy is not deleted yet
+    /// (`NotesSync`). Sealed like every other file here; ids only, never note content.
+    nonisolated struct PendingNoteDeletes: Codable, Equatable, Sendable {
+        var version: Int = 1
+        var ids: [String] = []
+    }
+
+    /// Nil when the file exists but does not open; an empty set when there is none yet.
+    func loadPendingNoteDeletes(userID: UUID, historyKey: SymmetricKey) -> PendingNoteDeletes? {
+        let url = pendingNoteDeletesURL(for: userID)
+        guard fileManager.fileExists(atPath: url.path) else { return PendingNoteDeletes() }
+        return decodeSealed(url, as: PendingNoteDeletes.self, historyKey: historyKey)
+    }
+
+    func savePendingNoteDeletes(_ pending: PendingNoteDeletes, userID: UUID, historyKey: SymmetricKey) {
+        encodeSealed(pending, to: pendingNoteDeletesURL(for: userID), historyKey: historyKey)
     }
 
     func loadRoster(userID: UUID, historyKey: SymmetricKey) -> Roster? {

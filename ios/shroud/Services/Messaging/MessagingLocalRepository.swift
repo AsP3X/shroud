@@ -428,6 +428,23 @@ final class MessagingLocalRepository {
         messageStore.saveReactionCursors(stored, userID: userID, historyKey: key)
     }
 
+    // MARK: - Pending note deletes
+
+    /// Notes whose server copy still has to be deleted. Nil while locked or when the file does
+    /// not open — never an empty set a later save would write over the pending ones with.
+    func pendingNoteDeletes(userID: UUID?) -> Set<UUID>? {
+        guard let userID, let key = historyKey,
+              let stored = messageStore.loadPendingNoteDeletes(userID: userID, historyKey: key)
+        else { return nil }
+        return Set(stored.ids.compactMap(UUID.init(uuidString:)))
+    }
+
+    func savePendingNoteDeletes(_ ids: Set<UUID>, userID: UUID?) {
+        guard let userID, let key = historyKey else { return }
+        let stored = LocalMessageStore.PendingNoteDeletes(ids: ids.map { $0.uuidString.lowercased() }.sorted())
+        messageStore.savePendingNoteDeletes(stored, userID: userID, historyKey: key)
+    }
+
     func clearAll() {
         historyKey = nil
         written = nil

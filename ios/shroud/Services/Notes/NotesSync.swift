@@ -19,6 +19,14 @@ protocol NotesThreadHost: AnyObject {
     func persistThread(_ key: UUID)
     /// Removes every local artifact of these messages: media, plaintext, decode cache, transfers.
     func purgeLocalArtifacts(messageIDs: [UUID])
+    /// Server ids of notes whose server copy still has to be deleted, from the sealed store.
+    /// Nil while the store is locked or unreadable (never an empty set that would overwrite it).
+    func loadPendingNoteDeletes() -> Set<UUID>?
+    /// Saves those ids to the sealed store.
+    func savePendingNoteDeletes(_ ids: Set<UUID>)
+    /// Deletes a note's server copy for me (`scope=me`). RETURNS true once the server no longer
+    /// has it (a 404 included); false to try again later.
+    func deleteNoteOnServer(messageID: UUID) async -> Bool
 }
 
 /// Keeps the local Notes thread in step with the server's self conversation.
@@ -27,8 +35,12 @@ protocol NotesThreadHost: AnyObject {
 /// a sent note replaces its optimistic bubble; a delete takes the note (and any stray copy under
 /// your own id) off this device. A note deleted here stays deleted for the rest of the session,
 /// even when its send lands afterwards or a history page read before the delete lists it.
-/// Agent: Memory only. `reset()` on sign-out / account change. Never calls the network: when
-/// `adoptSent` returns false the caller deletes the server copy (`scope=me`).
+/// A note deleted while it was sending has its server copy deleted once the send lands; until
+/// that delete succeeds its id is kept in the sealed store, filtered out of every history page,
+/// and retried (`flushPendingDeletes`).
+/// Agent: Deleted ids are session memory (`reset()` on sign-out / account change, kept across a
+/// lock); pending server deletes persist via the host. Network only through
+/// `host.deleteNoteOnServer`.
 @MainActor
 final class NotesSync {
     private weak var host: NotesThreadHost?
@@ -38,6 +50,14 @@ final class NotesSync {
     private var deletedIDs: Set<UUID> = []
     /// Optimistic ids of notes whose send is in flight (their bubble may still look sent).
     private var sendingIDs: Set<UUID> = []
+    /// Server ids whose server copy still has to be deleted (mirrors the sealed store).
+    private var pendingDeletes: Set<UUID> = []
+    /// The sealed store was read into `pendingDeletes`; nothing is written before that.
+    private var pendingLoaded = false
+    /// A retry pass is running; a second call waits for the next trigger.
+    private var flushingDeletes = false
+    /// Bumped by `reset()`, so a retry pass in flight stops touching the next account's state.
+    private var generation = 0
 
     init(host: NotesThreadHost, tracker: SelfConversationTracker) {
         self.host = host
@@ -58,9 +78,11 @@ final class NotesSync {
         conversationID: UUID?
     ) -> [MessagingController.ChatMessage] {
         if let conversationID { tracker.remember(conversationID) }
-        let dropped = page.filter { deletedIDs.contains($0.id) }.map(\.id)
+        loadPendingIfNeeded()
+        let hidden = deletedIDs.union(pendingDeletes)
+        let dropped = page.filter { hidden.contains($0.id) }.map(\.id)
         if !dropped.isEmpty { host?.purgeLocalArtifacts(messageIDs: dropped) }
-        return page.filter { !deletedIDs.contains($0.id) }.map(NoteCodec.fromServer)
+        return page.filter { !hidden.contains($0.id) }.map(NoteCodec.fromServer)
     }
 
     // MARK: - Sending
@@ -87,7 +109,8 @@ final class NotesSync {
     /// the send helper parked under your own id goes. Only an explicit delete counts as
     /// "deleted meanwhile": a thread missing because the app locked is not one.
     /// Agent: WRITES the Notes thread and the stray `me` thread; CALLS host.persistThread.
-    /// On false, records `sent.id` as deleted and purges both ids' artifacts.
+    /// On false, records `sent.id` as deleted, saves it as a pending server delete (before any
+    /// await, so it survives a crash or lock) and purges both ids' artifacts.
     func adoptSent(
         _ sent: MessagingController.ChatMessage,
         optimisticID: UUID,
@@ -99,8 +122,10 @@ final class NotesSync {
         let ids: Set<UUID> = [optimisticID, sent.id]
         dropStrays(ids)
 
+        // Checked before anything about the thread: a lock drops threads, not deletes.
         if deletedIDs.contains(optimisticID) || deletedIDs.contains(sent.id) {
             deletedIDs.insert(sent.id)
+            addPendingDelete(sent.id)
             let thread = host.messages(for: NotesIdentity.storeKey)
             let kept = thread.filter { !ids.contains($0.id) }
             if kept.count != thread.count {
@@ -112,9 +137,10 @@ final class NotesSync {
         }
 
         var thread = host.messages(for: NotesIdentity.storeKey)
-        let optimistic = thread.first { $0.id == optimisticID }
-        guard optimistic != nil || thread.contains(where: { $0.id == sent.id }) else {
+        guard let optimistic = thread.first(where: { $0.id == optimisticID }) else {
             // Not in memory (locked meanwhile): the next history page brings the server copy.
+            // Already there under the server id (a page or live event won the race): that row
+            // was decoded from the server and keeps its text; the sealed wire never replaces it.
             return true
         }
         let adopted = Self.merged(sent: sent, optimistic: optimistic)
@@ -136,10 +162,9 @@ final class NotesSync {
     /// The server copy as a note, keeping what only the optimistic bubble had.
     private static func merged(
         sent: MessagingController.ChatMessage,
-        optimistic: MessagingController.ChatMessage?
+        optimistic: MessagingController.ChatMessage
     ) -> MessagingController.ChatMessage {
         var note = NoteCodec.fromServer(sent)
-        guard let optimistic else { return note }
         // The text helpers return the sealed wire as `text`; the note shows what was typed.
         if note.kind == .text { note.text = optimistic.text }
         if note.replyTo == nil { note.replyTo = optimistic.replyTo }
@@ -169,8 +194,10 @@ final class NotesSync {
         guard let host else { return }
         let thread = host.messages(for: NotesIdentity.storeKey)
         let kept = thread.filter { $0.id != messageID }
-        host.setMessages(kept, for: NotesIdentity.storeKey)
-        host.persistThread(NotesIdentity.storeKey)
+        if kept.count != thread.count {
+            host.setMessages(kept, for: NotesIdentity.storeKey)
+            host.persistThread(NotesIdentity.storeKey)
+        }
         dropStrays([messageID])
         host.purgeLocalArtifacts(messageIDs: [messageID])
     }
@@ -197,12 +224,75 @@ final class NotesSync {
         if !purged.isEmpty { host.purgeLocalArtifacts(messageIDs: purged) }
     }
 
-    /// Forgets the session: deleted ids, sends in flight and the self conversation. Called on
-    /// sign-out and account change so nothing crosses accounts.
+    /// The app locked: the self conversation id is forgotten (memory-only per unlocked session),
+    /// but deleted ids stay, so a send landing after the unlock still deletes its server copy.
+    func lock() {
+        tracker.forget()
+    }
+
+    /// Forgets the session: deleted ids, sends in flight, pending deletes in memory and the self
+    /// conversation. Called on sign-out and account change so nothing crosses accounts; the
+    /// sealed store itself goes with the account's local data.
     func reset() {
         deletedIDs.removeAll()
         sendingIDs.removeAll()
+        pendingDeletes.removeAll()
+        pendingLoaded = false
+        flushingDeletes = false
+        generation += 1
         tracker.forget()
+    }
+
+    // MARK: - Pending server deletes
+
+    /// Server ids whose server copy still has to be deleted (store read first when it can be).
+    var pendingServerDeletes: Set<UUID> {
+        loadPendingIfNeeded()
+        return pendingDeletes
+    }
+
+    /// Retries every pending server delete; a success (404 included) drops the id for good.
+    ///
+    /// Human: Called right after a send lands for a note deleted meanwhile, when connectivity
+    /// returns, and before a Notes history load. A failure keeps the id for the next trigger.
+    /// Agent: CALLS host.deleteNoteOnServer per id, sequentially; WRITES the sealed store.
+    func flushPendingDeletes() async {
+        loadPendingIfNeeded()
+        guard !flushingDeletes, !pendingDeletes.isEmpty, let host else { return }
+        flushingDeletes = true
+        let started = generation
+        defer { if generation == started { flushingDeletes = false } }
+        for id in pendingDeletes.sorted(by: { $0.uuidString < $1.uuidString }) {
+            let deleted = await host.deleteNoteOnServer(messageID: id)
+            guard generation == started else { return }
+            if deleted {
+                pendingDeletes.remove(id)
+                savePending()
+            }
+        }
+    }
+
+    /// Records a server copy to delete, in memory and in the sealed store.
+    private func addPendingDelete(_ id: UUID) {
+        loadPendingIfNeeded()
+        guard pendingDeletes.insert(id).inserted else { return }
+        savePending()
+    }
+
+    /// Reads the sealed store once it can be read, merging what was added while it could not.
+    private func loadPendingIfNeeded() {
+        guard !pendingLoaded, let host, let stored = host.loadPendingNoteDeletes() else { return }
+        pendingLoaded = true
+        let merged = pendingDeletes.union(stored)
+        pendingDeletes = merged
+        if merged != stored { host.savePendingNoteDeletes(merged) }
+    }
+
+    /// Saves the pending set; never before the store was read (that would drop stored ids).
+    private func savePending() {
+        loadPendingIfNeeded()
+        guard pendingLoaded else { return }
+        host?.savePendingNoteDeletes(pendingDeletes)
     }
 
     /// Removes copies of `ids` the send helpers parked under your own id (the server peer).

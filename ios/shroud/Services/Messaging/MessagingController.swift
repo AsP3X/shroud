@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 import Security
 import UIKit
 
@@ -571,6 +572,7 @@ final class MessagingController {
     func haltForDeviceWipe() {
         cancelReactionWork()
         stopActivity()
+        notesSync.reset()
         clearInMemoryState()
     }
 
@@ -607,8 +609,6 @@ final class MessagingController {
         lastError = nil
         offlineStatus = OfflineStatus()
         lastPresenceSweep = nil
-        // Notes deleted this session and the self conversation must not cross accounts.
-        notesSync.reset()
         local.setHistoryKey(nil)
     }
 
@@ -620,6 +620,8 @@ final class MessagingController {
         PDFCardPreviewStore.shared.removeAll()
         PDFViewerSession.forgetAll()
         local.clear(userID: sessionController?.userID)
+        // Notes deleted this session and the self conversation must not cross accounts.
+        notesSync.reset()
         clearInMemoryState()
         peerKeys.clear()
         RatchetSessionStore.deleteAll()
@@ -737,8 +739,8 @@ final class MessagingController {
         hydratedAheadOfStart = false
         // Drop message bodies; keep conversation list shells for a less jarring re-unlock.
         threads = [:]
-        // The self conversation id is memory-only per unlocked session (`SelfConversationTracker`).
-        notesSync.tracker.forget()
+        // The self conversation id is memory-only per unlocked session; deleted notes stay deleted.
+        notesSync.lock()
         clearAllTyping()
         unreadCountByPeer = [:]
         reactionCursorCache = nil
@@ -1168,6 +1170,10 @@ final class MessagingController {
         } ?? peerUserID
         let storePeer = peerUserID
         let taskKey = storePeer
+        if isNotesChat(storePeer) {
+            // Retry server deletes still owed; their ids stay out of the pages meanwhile.
+            await notesSync.flushPendingDeletes()
+        }
 
         if let existing = threadLoadTasks[taskKey] {
             let existingReconcile = threadLoadReconciles[taskKey] == true
@@ -5768,10 +5774,14 @@ final class MessagingController {
     }
 
     /// Flushes queued outbound messages after reconnect.
+    ///
+    /// Human: Also retries the server deletes still owed for notes deleted while they were
+    /// sending (`NotesSync.flushPendingDeletes`); this runs on start and whenever we reconnect.
     private func flushPendingSends() async {
         await outboundQueue.flush { [weak self] in
             await self?.performPendingFlush()
         }
+        await notesSync.flushPendingDeletes()
     }
 
     private func performPendingFlush() async {
@@ -7012,20 +7022,48 @@ extension MessagingController: NotesThreadHost {
         purgeLocalMessageArtifacts(messageIDs: messageIDs)
     }
 
+    func loadPendingNoteDeletes() -> Set<UUID>? {
+        local.pendingNoteDeletes(userID: sessionController?.userID)
+    }
+
+    func savePendingNoteDeletes(_ ids: Set<UUID>) {
+        local.savePendingNoteDeletes(ids, userID: sessionController?.userID)
+    }
+
+    /// `DELETE /messages/:id?scope=me`. A 404 means there is nothing left to delete. Failures
+    /// are logged with the status only (never note content) and retried later by `NotesSync`.
+    func deleteNoteOnServer(messageID: UUID) async -> Bool {
+        guard connectivity.isOnline, let token = sessionController?.bearerToken else { return false }
+        do {
+            try await messagesService.delete(messageID: messageID, scope: .me, token: token)
+            return true
+        } catch let APIError.server(_, _, statusCode, _) where statusCode == 404 {
+            return true
+        } catch let APIError.server(code, _, statusCode, _) {
+            Self.notesLog.error("Note server delete failed (\(statusCode, privacy: .public) \(code, privacy: .public)); will retry")
+            return false
+        } catch {
+            Self.notesLog.error("Note server delete failed (network); will retry")
+            return false
+        }
+    }
+
     /// Hands a sent note to `NotesSync`; one deleted while it was sending has its server copy
     /// deleted too (Notes have no one else, so `scope=me`). RETURNS whether the note was kept.
     ///
-    /// Human: A failed delete leaves the server copy; it stays hidden for this session and a
-    /// later session shows it again, which is honest about what the server still holds.
-    /// Agent: HTTP DELETE /messages/:id?scope=me only when `adoptSent` returns false.
+    /// Human: `adoptSent` saves the server id as a pending delete before this runs; a failed
+    /// delete stays pending in the sealed store, hidden from history, and is retried when we
+    /// reconnect and before the next Notes load.
+    /// Agent: HTTP DELETE /messages/:id?scope=me (via `flushPendingDeletes`) only on false.
     @discardableResult
     private func adoptSentNote(_ sent: ChatMessage, optimisticID: UUID, conversationID: UUID?) async -> Bool {
         if notesSync.adoptSent(sent, optimisticID: optimisticID, conversationID: conversationID) {
             return true
         }
-        if let token = sessionController?.bearerToken {
-            try? await messagesService.delete(messageID: sent.id, scope: .me, token: token)
-        }
+        await notesSync.flushPendingDeletes()
         return false
     }
+
+    /// Notes sync diagnostics: statuses only, never note content or keys.
+    private static let notesLog = Logger(subsystem: "de.corespace.shroud", category: "notes")
 }
