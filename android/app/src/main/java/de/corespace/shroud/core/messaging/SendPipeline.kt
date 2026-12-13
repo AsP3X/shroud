@@ -35,9 +35,11 @@ import de.corespace.shroud.core.model.Bytes
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.MediaTransfer
+import de.corespace.shroud.core.notes.NoteTextPipeline
 import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.notes.NotesSync
 import de.corespace.shroud.core.notes.NotesThreadHost
+import de.corespace.shroud.core.notes.PostedNote
 import de.corespace.shroud.core.notes.SelfConversationTracker
 import de.corespace.shroud.core.model.PeerIdentityChangedException
 import de.corespace.shroud.core.model.ReceiptStatus
@@ -352,7 +354,7 @@ class SendPipeline(
         if (trimmed.isEmpty()) return
         if (state.isNotes(storePeer)) {
             // Notes sync as text, so their preview is always the inline (small) one (MC:1599-1608).
-            appendAndSyncNote(trimmed, replyTo, linkPreview?.preview)
+            host().notes.sendText(trimmed, replyTo, linkPreview?.preview, noteTextPipeline)
             return
         }
         val signed = signedIn() ?: return
@@ -565,68 +567,24 @@ class SendPipeline(
     // ---- Notes ----
 
     /**
-     * A text note: shown at once, synced to the server's "Saved Messages" (our own id) when
-     * online, and re-keyed to the server's id in the Notes thread (`appendAndSyncNote`, MC:4724-4817).
-     * A note that cannot sync stays local; one whose sync failed is marked `pendingSync` and never
-     * retried (messaging-core D6, iOS parity).
+     * The shared text pipeline as the Notes text send ([NotesSync.sendText]) uses it: the note's wire
+     * already holds its quote and preview, so it is sealed as it is (MC:4764-4771) to our own id.
      */
-    private suspend fun appendAndSyncNote(
-        text: String,
-        replyTo: MessageReplyReference? = null,
-        linkPreview: LinkPreview? = null,
-    ) {
-        val me = state.myUserId ?: NotesIdentity.STORE_KEY
-        val noteWire = MessageTextPayload.textWire(text, replyTo, linkPreview)
-        val message = ChatMessage(
-            id = UUID.randomUUID(),
-            peerUserId = NotesIdentity.STORE_KEY,
-            senderUserId = me,
-            text = text,
-            createdAt = deps.clock.now(),
-            isMine = true,
-            receipt = ReceiptStatus.Sent,
-            replyTo = replyTo,
-            linkPreview = noteWire.sealedPreview,
-        )
-        val generation = state.lockGeneration
-        state.edit(NotesIdentity.STORE_KEY) { it + message }
-        val wireText = noteWire.wire
-        savePlaintext(message.id, message.senderUserId, wireText.toByteArray(Charsets.UTF_8))
-        if (state.lockGeneration != generation) return
-        state.persistThread(NotesIdentity.STORE_KEY)
+    private val noteTextPipeline = object : NoteTextPipeline {
+        override val lockGeneration: Long get() = state.lockGeneration
 
-        // Multi-device: sealed to our own identity and sent to the self conversation when online.
-        if (!deps.isOnline()) return
-        val signed = signedIn() ?: return
-        try {
-            trackingNoteSend(NotesIdentity.STORE_KEY, message.id) {
-                // The wire already holds the quote and preview: sealed as it is (MC:4764-4771).
-                val posted = postText(message.id, wireText, NotesIdentity.serverPeer(NotesIdentity.STORE_KEY, signed.me), signed, null, null)
-                val dto = posted.dto
-                // Re-keyed to the server's id inside Notes (`NotesSync.adoptSent`): the plaintext is
-                // stored under it, and delete and the next reload match on it.
-                adoptNote(
-                    ChatMessage(
-                        id = dto.id,
-                        peerUserId = NotesIdentity.STORE_KEY,
-                        senderUserId = signed.me,
-                        text = message.text,
-                        createdAt = dto.createdAt,
-                        createdAtWire = dto.createdAtWire,
-                        isMine = true,
-                        receipt = ReceiptStatus.Sent,
-                        replyTo = message.replyTo,
-                        linkPreview = message.linkPreview,
-                    ),
-                    message.id,
-                    dto.conversationId,
-                )
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            if (state.lockGeneration != generation) return
-            if (state.update(message.id) { it.copy(pendingSync = true) }) state.persistThread(NotesIdentity.STORE_KEY)
+        override fun now(): Instant = deps.clock.now()
+
+        override fun canSend(): Boolean = deps.isOnline() && signedIn() != null
+
+        override suspend fun savePlaintext(messageId: UUID, senderUserId: UUID, plaintext: ByteArray) =
+            this@SendPipeline.savePlaintext(messageId, senderUserId, plaintext)
+
+        override suspend fun deliver(clientId: UUID, wire: String): PostedNote {
+            val signed = signedIn() ?: throw IllegalStateException("signed out")
+            val apiPeer = NotesIdentity.serverPeer(NotesIdentity.STORE_KEY, signed.me)
+            val dto = postText(clientId, wire, apiPeer, signed, null, null).dto
+            return PostedNote(dto.id, dto.createdAt, dto.createdAtWire, dto.conversationId)
         }
     }
 
@@ -638,32 +596,15 @@ class SendPipeline(
     override fun deleteLocalNote(messageId: UUID) = host().notes.removeLocally(messageId)
 
     /**
-     * Runs a Notes send marked in flight ([NotesSync.beginSend]), so deleting the note meanwhile skips
-     * the server and its send deletes the server copy instead; a peer chat's send runs as it is.
+     * Runs a Notes send marked in flight ([NotesSync.trackingSend]), so deleting the note meanwhile
+     * skips the server and its send deletes the server copy instead; a peer chat's send runs as it is.
      */
-    private suspend fun <T> trackingNoteSend(storePeer: UUID, optimisticId: UUID, block: suspend () -> T): T {
-        if (!state.isNotes(storePeer)) return block()
-        val notes = host().notes
-        notes.beginSend(optimisticId)
-        try {
-            return block()
-        } finally {
-            notes.endSend(optimisticId)
-        }
-    }
+    private suspend fun <T> trackingNoteSend(storePeer: UUID, optimisticId: UUID, block: suspend () -> T): T =
+        if (state.isNotes(storePeer)) host().notes.trackingSend(optimisticId, block) else block()
 
-    /**
-     * Hands a sent note to [NotesSync.adoptSent]. One deleted while it was sending has its server copy
-     * deleted (Notes have no one else, so `scope=me`): `adoptSent` saved its id as a pending delete
-     * first, so a failed delete stays owed and is retried on reconnect and beside the next Notes load.
-     * Returns whether the note was kept.
-     */
-    private suspend fun adoptNote(sent: ChatMessage, optimisticId: UUID, conversationId: UUID?): Boolean {
-        val notes = host().notes
-        if (notes.adoptSent(sent, optimisticId, conversationId)) return true
-        notes.flushPendingDeletes()
-        return false
-    }
+    /** Hands a sent note to [NotesSync.adoptSentSettling]; returns whether the note was kept. */
+    private suspend fun adoptNote(sent: ChatMessage, optimisticId: UUID, conversationId: UUID?): Boolean =
+        host().notes.adoptSentSettling(sent, optimisticId, conversationId)
 
     // ---- photos ----
 

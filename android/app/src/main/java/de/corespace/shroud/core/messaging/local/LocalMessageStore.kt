@@ -4,6 +4,7 @@ import de.corespace.shroud.core.crypto.LocalHistoryCrypto
 import de.corespace.shroud.core.keys.LocalNames
 import de.corespace.shroud.core.model.AppClock
 import de.corespace.shroud.core.notes.NotesIdentity
+import de.corespace.shroud.core.notes.NotesPolicy
 import de.corespace.shroud.core.storage.StorageSeal
 import kotlinx.serialization.KSerializer
 import java.io.File
@@ -258,7 +259,8 @@ class LocalMessageStore(
         val dropped = ArrayList<UUID>()
         val threads = LinkedHashMap<UUID, List<StoredMessage>>()
         for ((peer, messages) in snapshot.threads) {
-            if (peer == NotesIdentity.STORE_KEY) {
+            // Kept whole when its chat is never pruned (Notes, [NotesPolicy]).
+            if (!NotesPolicy.policyFor(peer).prunedByRetention) {
                 threads[peer] = messages
                 continue
             }
@@ -278,7 +280,7 @@ class LocalMessageStore(
      * Notes keep everything; others keep recent and pending rows. Dropped ids go into [dropped].
      */
     fun pruneThread(peerId: UUID, messages: List<StoredMessage>, dropped: MutableList<UUID>, now: Instant = clock.now()): List<StoredMessage> =
-        if (peerId == NotesIdentity.STORE_KEY) messages else keepRecent(messages, cutoff(now), dropped)
+        if (!NotesPolicy.policyFor(peerId).prunedByRetention) messages else keepRecent(messages, cutoff(now), dropped)
 
     /** `Calendar.current.date(byAdding: .day, value: -90, to: now)`. */
     fun cutoff(now: Instant): Instant = ZonedDateTime.ofInstant(now, zone()).minusDays(RETENTION_DAYS.toLong()).toInstant()

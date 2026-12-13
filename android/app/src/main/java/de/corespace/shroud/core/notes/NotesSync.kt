@@ -2,7 +2,12 @@ package de.corespace.shroud.core.notes
 
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
+import de.corespace.shroud.core.model.ReceiptStatus
+import de.corespace.shroud.core.net.wire.LinkPreview
+import de.corespace.shroud.core.net.wire.MessageReplyReference
+import java.time.Instant
 import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * What [NotesSync] needs from the messaging state: the threads, saving one, scrubbing a message's
@@ -63,6 +68,36 @@ interface NotesThreadHost {
      */
     suspend fun deleteNoteOnServer(messageId: UUID): Boolean
 }
+
+/**
+ * What the Notes text send needs from the shared send pipeline (`SendPipeline`): sealing and posting
+ * the wire to the self conversation, the plaintext cache, and whether a send can go now (iOS puts
+ * the same members on `NotesThreadHost`).
+ *
+ * Agent: Main-confined. Network only in [deliver].
+ */
+interface NoteTextPipeline {
+    /** Changes on every lock; a send that sees it change leaves the threads alone. */
+    val lockGeneration: Long
+
+    /** Now, for the optimistic bubble's time. */
+    fun now(): Instant
+
+    /** Online and signed in with keys: a note can go to the server now. */
+    fun canSend(): Boolean
+
+    /** Caches the plaintext to be sealed under the note's id, as a decode would. */
+    suspend fun savePlaintext(messageId: UUID, senderUserId: UUID, plaintext: ByteArray)
+
+    /**
+     * Seals [wire] to my own identity and posts it to the self conversation under [clientId] through
+     * the shared text pipeline. Returns what the server stored. Throws when it did not go.
+     */
+    suspend fun deliver(clientId: UUID, wire: String): PostedNote
+}
+
+/** A text note as the server stored it: its id and time, and the self conversation it landed in. */
+data class PostedNote(val id: UUID, val createdAt: Instant, val createdAtWire: String?, val conversationId: UUID?)
 
 /**
  * Keeps the local Notes thread in step with the server's self conversation (iOS `NotesSync`).
@@ -131,6 +166,88 @@ class NotesSync(private val host: NotesThreadHost, val tracker: SelfConversation
 
     /** Whether a send for this optimistic note is still in flight. */
     fun isSending(id: UUID): Boolean = id in sendingIds
+
+    /**
+     * Runs one Notes send marked in flight ([beginSend]), so deleting the note meanwhile skips the
+     * server and its send deletes the server copy instead; the mark ends with [block], whatever it
+     * returns or throws. Every Notes sender (text, photo, video, voice, file) goes through here.
+     */
+    suspend fun <T> trackingSend(optimisticId: UUID, block: suspend () -> T): T {
+        beginSend(optimisticId)
+        try {
+            return block()
+        } finally {
+            endSend(optimisticId)
+        }
+    }
+
+    /**
+     * [adoptSent], then, for a note deleted while it was sending, the server delete it owes (Notes have
+     * no one else, so `scope=me`): `adoptSent` saved its id as a pending delete first, so a failed
+     * delete stays owed and is retried on reconnect and beside the next Notes load. Returns whether
+     * the note was kept.
+     */
+    suspend fun adoptSentSettling(sent: ChatMessage, optimisticId: UUID, conversationId: UUID?): Boolean {
+        if (adoptSent(sent, optimisticId, conversationId)) return true
+        flushPendingDeletes()
+        return false
+    }
+
+    /**
+     * A text note: shown at once, sent to the self conversation when it can go, and re-keyed to the
+     * server's id in the Notes thread. A note that cannot go now stays local; one whose send failed
+     * is marked `pendingSync` (iOS parity).
+     *
+     * Human: The wire is the ordinary text envelope plus the codec's note data (none in v1).
+     * Agent: The single Notes text send. WRITES the Notes thread (host) and the plaintext cache
+     * ([pipeline]); network only through [NoteTextPipeline.deliver].
+     */
+    suspend fun sendText(
+        text: String,
+        replyTo: MessageReplyReference?,
+        linkPreview: LinkPreview?,
+        pipeline: NoteTextPipeline,
+    ) {
+        val key = NotesIdentity.STORE_KEY
+        val me = host.currentUserId ?: key
+        val noteWire = NoteCodec.textWire(text, replyTo, linkPreview)
+        val message = ChatMessage(
+            id = UUID.randomUUID(),
+            peerUserId = key,
+            senderUserId = me,
+            text = text,
+            createdAt = pipeline.now(),
+            isMine = true,
+            receipt = ReceiptStatus.Sent,
+            replyTo = replyTo,
+            linkPreview = noteWire.sealedPreview,
+        )
+        val generation = pipeline.lockGeneration
+        host.setMessages(key, host.messages(key) + message)
+        pipeline.savePlaintext(message.id, me, noteWire.wire.toByteArray(Charsets.UTF_8))
+        if (pipeline.lockGeneration != generation) return
+        host.persistThread(key)
+
+        // Multi-device: sealed to our own identity and sent to the self conversation.
+        if (!pipeline.canSend()) return
+        try {
+            trackingSend(message.id) {
+                val posted = pipeline.deliver(message.id, noteWire.wire)
+                // Re-keyed to the server's id inside Notes: the plaintext is stored under it, and
+                // delete and the next reload match on it.
+                val sent = message.copy(id = posted.id, createdAt = posted.createdAt, createdAtWire = posted.createdAtWire)
+                adoptSentSettling(sent, message.id, posted.conversationId)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (pipeline.lockGeneration != generation) return
+            val thread = host.messages(key)
+            if (thread.none { it.id == message.id }) return
+            host.setMessages(key, thread.map { if (it.id == message.id) it.copy(pendingSync = true) else it })
+            host.persistThread(key)
+        }
+    }
 
     /**
      * Replaces the optimistic note by the server copy; returns false (and the caller deletes the
@@ -215,6 +332,19 @@ class NotesSync(private val host: NotesThreadHost, val tracker: SelfConversation
         }
         dropStrays(setOf(messageId))
         host.purgeLocalArtifacts(listOf(messageId))
+    }
+
+    /**
+     * A sent note deleted here while its server copy could not be deleted (offline, signed out, or the
+     * request failed): its id is kept as a server delete still owed, in memory and in the sealed
+     * store, so it stays hidden from history pages and live events across restarts and is retried by
+     * [flushPendingDeletes] (reconnect, start, beside a Notes load).
+     *
+     * Agent: Call before [removeLocally]. WRITES the sealed store through the host. No network.
+     */
+    fun owesServerDelete(id: UUID) {
+        deletedIds += id
+        addPendingDelete(id)
     }
 
     /**

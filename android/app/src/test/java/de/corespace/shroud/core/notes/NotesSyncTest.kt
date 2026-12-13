@@ -3,6 +3,7 @@ package de.corespace.shroud.core.notes
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.ReceiptStatus
+import de.corespace.shroud.core.net.wire.MessageTextPayload
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -529,5 +530,117 @@ class NotesSyncTest {
         assertNull(host.threads[me])
         assertEquals(setOf(first.id, second.id, stray.id), host.purged.toSet())
         assertTrue(sync.isDeleted(stray.id))
+    }
+
+    // ---- Offline delete of a sent note (final review, Important 1) ----
+
+    /**
+     * A sent note deleted while its server copy cannot be deleted is owed a server delete: saved in
+     * the sealed store, hidden from pages after a restart, and deleted once the retry gets through.
+     */
+    @Test
+    fun anOwedServerDeleteIsPersistedHiddenAndRetried() = runTest {
+        val host = FakeHost(me)
+        host.serverAccepts = false
+        val sync = NotesSync(host, SelfConversationTracker())
+        val sent = message(peer = notes)
+        host.threads[notes] = listOf(sent)
+
+        sync.owesServerDelete(sent.id)
+        sync.removeLocally(sent.id)
+
+        assertEquals(emptyList<ChatMessage>(), host.threads[notes])
+        assertEquals(setOf(sent.id), host.storedPendingDeletes)
+        assertTrue(sync.isDeleted(sent.id))
+        val relaunched = NotesSync(host, SelfConversationTracker())
+        assertTrue(relaunched.absorbHistoryPage(listOf(message(id = sent.id, peer = me)), null).isEmpty())
+        host.serverAccepts = true
+        relaunched.flushPendingDeletes()
+        assertEquals(listOf(sent.id), host.deleteCalls)
+        assertEquals(emptySet<UUID>(), host.storedPendingDeletes)
+    }
+
+    // ---- Text send (moved from SendPipeline) ----
+
+    /** The shared pipeline as the Notes text send sees it; records what was sent and cached. */
+    private class FakePipeline : NoteTextPipeline {
+        override var lockGeneration = 0L
+        var online = true
+        val sentWires = ArrayList<String>()
+        val cached = HashMap<UUID, String>()
+        var answer: ((UUID) -> PostedNote)? = null
+
+        override fun now(): Instant = Instant.ofEpochSecond(5_000)
+
+        override fun canSend(): Boolean = online
+
+        override suspend fun savePlaintext(messageId: UUID, senderUserId: UUID, plaintext: ByteArray) {
+            cached[messageId] = plaintext.toString(Charsets.UTF_8)
+        }
+
+        override suspend fun deliver(clientId: UUID, wire: String): PostedNote {
+            sentWires += wire
+            return answer?.invoke(clientId) ?: throw IllegalStateException("offline")
+        }
+    }
+
+    /** The Notes text send shows the note at once, sends v1 wire (no `"n"`) and adopts the server copy. */
+    @Test
+    fun sendTextAdoptsTheServerCopyAndSendsNoNoteData() = runTest {
+        val host = FakeHost(me)
+        val tracker = SelfConversationTracker()
+        val sync = NotesSync(host, tracker)
+        val pipeline = FakePipeline()
+        val serverId = UUID.randomUUID()
+        pipeline.answer = { PostedNote(serverId, Instant.ofEpochSecond(5_001), "wire-time", selfChat) }
+
+        sync.sendText("hello", null, null, pipeline)
+
+        assertEquals(listOf(serverId), host.threads[notes]?.map { it.id })
+        assertEquals("hello", host.threads[notes]?.single()?.text)
+        val wire = pipeline.sentWires.single()
+        assertFalse("v1 sends no note data", wire.contains("\"n\""))
+        assertEquals("hello", MessageTextPayload.parse(wire).body)
+        assertEquals(selfChat, tracker.known)
+        assertFalse(sync.isSending(pipeline.cached.keys.single()))
+    }
+
+    /** Offline nothing is sent; a failed send keeps the bubble, marked `pendingSync`. */
+    @Test
+    fun sendTextOfflineStaysLocalAndAFailedSendIsMarked() = runTest {
+        val host = FakeHost(me)
+        val sync = NotesSync(host, SelfConversationTracker())
+        val pipeline = FakePipeline()
+        pipeline.online = false
+        sync.sendText("offline", null, null, pipeline)
+        assertEquals(1, host.threads[notes]?.size)
+        assertTrue(pipeline.sentWires.isEmpty())
+        assertFalse(host.threads[notes]!!.single().pendingSync)
+
+        pipeline.online = true
+        sync.sendText("fails", null, null, pipeline)
+        assertEquals(1, pipeline.sentWires.size)
+        val failed = host.threads[notes]!!.last()
+        assertTrue(failed.pendingSync)
+        assertFalse(sync.isSending(failed.id))
+    }
+
+    /** A note deleted while its text send is in flight: not shown, and its server copy is deleted. */
+    @Test
+    fun sendTextDeletedMeanwhileDeletesTheServerCopy() = runTest {
+        val host = FakeHost(me)
+        val sync = NotesSync(host, SelfConversationTracker())
+        val pipeline = FakePipeline()
+        val serverId = UUID.randomUUID()
+        pipeline.answer = { clientId ->
+            assertTrue(sync.isSending(clientId))
+            sync.removeLocally(clientId)
+            PostedNote(serverId, Instant.ofEpochSecond(5_001), null, null)
+        }
+
+        sync.sendText("gone", null, null, pipeline)
+
+        assertEquals(emptyList<ChatMessage>(), host.threads[notes])
+        assertEquals(listOf(serverId), host.deleteCalls)
     }
 }

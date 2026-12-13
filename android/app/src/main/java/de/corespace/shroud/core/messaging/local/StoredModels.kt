@@ -148,6 +148,11 @@ data class StoredMessage(
     val voiceTakeId: String? = null,
     val voiceTakePart: Int? = null,
     val voiceTakeCount: Int? = null,
+    /**
+     * A note's `"n"` data ([de.corespace.shroud.core.notes.NoteCodec]). Absent on rows written before
+     * it and on every row that is not a note with data.
+     */
+    val note: JsonObject? = null,
 ) {
     override fun toString(): String = "StoredMessage(id=$id, kind=$kind, deleted=$deleted, receipt=$receipt)"
 
@@ -197,6 +202,7 @@ data class StoredMessage(
             pageCount = if (kind == ChatMessageKind.File) filePages?.takeIf { it >= 1 } else null,
             audioTitle = if (kind == ChatMessageKind.File) AudioTags.clean(fileTitle) else null,
             audioArtist = if (kind == ChatMessageKind.File) AudioTags.clean(fileArtist) else null,
+            note = note,
         )
     }
 
@@ -236,6 +242,7 @@ data class StoredMessage(
             voiceTakeId = if (message.kind == ChatMessageKind.Voice) message.voiceTake?.id else null,
             voiceTakePart = if (message.kind == ChatMessageKind.Voice) message.voiceTake?.part else null,
             voiceTakeCount = if (message.kind == ChatMessageKind.Voice) message.voiceTake?.count else null,
+            note = message.note,
         )
 
         /** A stored waveform outside 0…255 (iOS would refuse the row) is dropped, the message kept. */

@@ -89,11 +89,16 @@ class NotesIngest(private val tracker: SelfConversationTracker, private val sync
 
     /**
      * A `message.deleted`: scope `me` is a note deleted on another device of mine and is
-     * [NotesRoute.Removed] (an id this device never held is the caller's no-op, Review Focus 4). Any
-     * other scope, or none, is the existing unsend path.
+     * [NotesRoute.Removed] (an id this device never held is the caller's no-op, Review Focus 4). Once
+     * the self conversation is known the event must name it; one naming another conversation (or
+     * none) is not Notes. Any other scope, or none, is the existing unsend path.
      */
-    fun routeDeleted(event: RealtimeEvent.MessageDeleted): NotesRoute =
-        if (event.scope == SCOPE_ME) NotesRoute.Removed(event.messageId) else NotesRoute.NotNotes
+    fun routeDeleted(event: RealtimeEvent.MessageDeleted): NotesRoute {
+        if (event.scope != SCOPE_ME) return NotesRoute.NotNotes
+        val known = tracker.known
+        if (known != null && event.conversationId != known) return NotesRoute.NotNotes
+        return NotesRoute.Removed(event.messageId)
+    }
 
     /**
      * A `conversation.deleted` of the self conversation (initiator and other participant both [me])

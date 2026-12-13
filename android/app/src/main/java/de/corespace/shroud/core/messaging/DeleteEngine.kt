@@ -77,11 +77,14 @@ class DeleteEngine(
      *
      * Human: Notes are the self conversation; the server permanently removes the row and its media.
      * A note still sending has no server copy yet: it disappears at once, and its send deletes the
-     * server copy when it lands ([NotesSync.adoptSent]). A sent note goes from the server first, so
-     * a failed delete leaves it readable here. A 404 is a note that never reached the server.
-     * Offline, only the local copy goes — the server's stays (iOS behaviour).
+     * server copy when it lands ([NotesSync.adoptSent]). A sent note whose server copy cannot be
+     * deleted now (offline, signed out, or the request failed) still goes from this device: its server
+     * delete is owed, kept in the sealed store and retried ([NotesSync.owesServerDelete]), so it never
+     * comes back here and leaves the other devices once the delete goes through. A 404 is a note that
+     * never reached the server (iOS behaviour).
      * Agent: HTTP DELETE /messages/{id}?scope=me (skipped while sending or offline); then CALLS
-     * notes.removeLocally, which drops strays under our own id and purges every artifact.
+     * notes.owesServerDelete when it did not go through, and notes.removeLocally, which drops strays
+     * under our own id and purges every artifact.
      */
     private suspend fun deleteNote(message: ChatMessage): String? {
         val token = state.session?.token
@@ -89,18 +92,20 @@ class DeleteEngine(
             message.receipt == ReceiptStatus.Sending ||
             message.receipt == ReceiptStatus.Failed ||
             notes.isSending(message.id)
-        if (!sending && token != null && isOnline()) {
-            try {
-                backend.deleteMessage(token, message.id, MessageDeleteScope.Me)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (!(e is ApiError && e.isNotFound)) {
-                    val text = messagingUserMessage(e)
-                    state.setLastError(text)
-                    return text
+        if (!sending) {
+            var deleted = false
+            if (token != null && isOnline()) {
+                try {
+                    backend.deleteMessage(token, message.id, MessageDeleteScope.Me)
+                    deleted = true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // A 404 is a note the server never had; anything else is retried later.
+                    deleted = e is ApiError && e.isNotFound
                 }
             }
+            if (!deleted) notes.owesServerDelete(message.id)
         }
         // The Notes thread, and a copy a half-finished send parked under our own id.
         notes.removeLocally(message.id)

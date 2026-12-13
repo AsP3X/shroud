@@ -9,7 +9,10 @@ import de.corespace.shroud.core.net.wire.LinkPreview
 import de.corespace.shroud.core.net.wire.MessageReplyReference
 import de.corespace.shroud.core.net.wire.MessageTextPayload
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -99,5 +102,37 @@ class NoteCodecTest {
         assertEquals(4_200, out.durationMs)
         assertEquals(waveform, out.voiceWaveform)
         assertEquals("hello", out.transcript)
+    }
+
+    // ---- The "n" extension point ----
+
+    @Test
+    fun withNoteDataAttachesN() {
+        val message = ChatMessage(UUID.randomUUID(), NotesIdentity.STORE_KEY, UUID.randomUUID(), "hi", Instant.ofEpochSecond(1), isMine = true)
+        val noted = NoteCodec.withNoteData(message, """{"t":"text","c":"hi","n":{"x":1}}""".toByteArray())
+        assertEquals(buildJsonObject { put("x", 1) }, noted.note)
+        assertEquals(message, NoteCodec.withNoteData(message, """{"t":"text","c":"hi"}""".toByteArray()))
+        assertEquals(message, NoteCodec.withNoteData(message, "plain".toByteArray()))
+        // fromServer keeps what the decode hook attached.
+        assertEquals(noted.note, NoteCodec.fromServer(noted).note)
+    }
+
+    @Test
+    fun v1SendsNoNoteData() {
+        assertNull(NoteCodec.envelopeExtras())
+        assertNull(NoteCodec.envelopeExtras(buildJsonObject { }))
+        val wire = NoteCodec.textWire("hi", null, null)
+        assertEquals(MessageTextPayload.textWire("hi", null, null), wire)
+        assertFalse(wire.wire.contains("\"n\""))
+    }
+
+    @Test
+    fun noteDataIsSealedUnderNAndReadersWithoutTheHookShowTheBody() {
+        val wire = NoteCodec.textWire("hi", null, null, buildJsonObject { put("x", 1) }).wire
+        assertEquals("""{"c":"hi","n":{"x":1},"t":"text"}""", wire)
+        // A reader without the hook (any build's text parser) still shows the body.
+        assertEquals("hi", MessageTextPayload.parse(wire).body)
+        // Binding the recipient for the send keeps the note data.
+        assertTrue(MessageTextPayload.bound(wire, UUID.randomUUID()).contains(""""n":{"x":1}"""))
     }
 }

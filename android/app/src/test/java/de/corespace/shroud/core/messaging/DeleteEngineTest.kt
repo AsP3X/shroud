@@ -224,21 +224,36 @@ class DeleteEngineTest {
         assertEquals(listOf(true), refreshes)
     }
 
+    /**
+     * Final review, Important 1: a sent note deleted while its server copy cannot be deleted (the
+     * call failed, or offline) goes from this device and is owed a server delete, kept in the sealed
+     * store and retried, so it neither comes back after a restart nor stays on the other devices.
+     */
     @Test
-    fun anOfflineNoteDeleteIsLocalAndAnErrorKeepsTheNote() = engineTest {
+    fun aSentNoteDeletedOfflineOrOnAFailedCallIsOwedAServerDelete() = engineTest {
         val deletes = engine()
-        val note = mine(1, peerId = NotesIdentity.STORE_KEY)
-        state.setThread(NotesIdentity.STORE_KEY, listOf(note))
+        val failing = mine(1, peerId = NotesIdentity.STORE_KEY)
+        val offline = mine(2, peerId = NotesIdentity.STORE_KEY)
+        state.setThread(NotesIdentity.STORE_KEY, listOf(failing, offline))
         backend.deleteMessageError = FakeBackend.offline()
-        val error = deletes.deleteMessage(note, MessageDeleteScope.Me)
-        assertTrue(error != null)
-        assertEquals(listOf(note), state.messages(NotesIdentity.STORE_KEY))
 
+        assertNull(deletes.deleteMessage(failing, MessageDeleteScope.Me))
         online = false
-        assertNull(deletes.deleteMessage(note, MessageDeleteScope.Me))
+        assertNull(deletes.deleteMessage(offline, MessageDeleteScope.Me))
+        advanceUntilIdle()
+
         assertEquals(emptyList<ChatMessage>(), state.messages(NotesIdentity.STORE_KEY))
-        // One server call: the first; offline only the local copy goes (iOS behaviour).
-        assertEquals(1, backend.deletedMessages.size)
+        // One server call, the failing one; offline none is tried.
+        assertEquals(listOf(failing.id to MessageDeleteScope.Me), backend.deletedMessages)
+        assertEquals(setOf(failing.id, offline.id), store.pendingNoteDeletes)
+        assertTrue(notes.isDeleted(failing.id) && notes.isDeleted(offline.id))
+
+        // Back online: the owed deletes go through and leave the sealed store.
+        online = true
+        backend.deleteMessageError = null
+        notes.flushPendingDeletes()
+        assertEquals(emptySet<UUID>(), store.pendingNoteDeletes)
+        assertEquals(setOf(failing.id, offline.id), backend.deletedMessages.drop(1).map { it.first }.toSet())
     }
 
     @Test

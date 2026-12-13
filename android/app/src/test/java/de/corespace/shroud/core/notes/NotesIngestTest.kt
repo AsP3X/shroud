@@ -15,6 +15,8 @@ import de.corespace.shroud.core.realtime.RealtimeEvent
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -340,6 +342,44 @@ class NotesIngestTest {
 
         assertEquals(NotesRoute.NotNotes, e.ingest.routeDeleted(RealtimeEvent.MessageDeleted(kept.id, selfChat, scope = "everyone")))
         assertEquals(NotesRoute.NotNotes, e.ingest.routeDeleted(RealtimeEvent.MessageDeleted(kept.id, selfChat)))
+    }
+
+    /**
+     * Once the self conversation is known, a scope `me` delete naming another conversation (or none)
+     * is not Notes; one naming it is. Unknown: as before.
+     */
+    @Test
+    fun deletedScopeMeMustNameTheKnownSelfConversation() {
+        val e = env()
+        val id = UUID.randomUUID()
+        val elsewhere = RealtimeEvent.MessageDeleted(id, UUID.randomUUID(), scope = "me")
+        val unnamed = RealtimeEvent.MessageDeleted(id, null, scope = "me")
+
+        assertEquals(NotesRoute.Removed(id), e.ingest.routeDeleted(elsewhere))
+        e.tracker.remember(selfChat)
+        assertEquals(NotesRoute.Removed(id), e.ingest.routeDeleted(RealtimeEvent.MessageDeleted(id, selfChat, scope = "me")))
+        assertEquals(NotesRoute.NotNotes, e.ingest.routeDeleted(elsewhere))
+        assertEquals(NotesRoute.NotNotes, e.ingest.routeDeleted(unnamed))
+    }
+
+    // ---- note data ----
+
+    /**
+     * A live note carrying `"n"` keeps its note data through the real decoder (the codec's decode
+     * hook) and shows its body; a v1 note carries none.
+     */
+    @Test
+    fun liveNoteCarriesItsNoteData() = runTest {
+        val e = env()
+        val wire = """{"c":"pinned","n":{"x":1},"t":"text","to":"$me"}"""
+        val route = e.ingest.routeNew(dto(ciphertext = Dtos.sealed(wire)), me, emptySet()) { decode(it) }
+
+        val note = (route as? NotesRoute.Note)?.message ?: return@runTest fail("expected a note, got $route")
+        assertEquals("pinned", note.text)
+        assertEquals(buildJsonObject { put("x", 1) }, note.note)
+
+        val plain = e.ingest.routeNew(dto(ciphertext = Dtos.sealed(MessageTextPayload.wire("v1", null, null, me))), me, emptySet()) { decode(it) }
+        assertNull((plain as NotesRoute.Note).message.note)
     }
 
     // ---- conversation.deleted ----

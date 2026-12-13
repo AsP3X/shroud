@@ -10,7 +10,6 @@ import de.corespace.shroud.core.media.files.FileNames
 import de.corespace.shroud.core.model.Bytes
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
-import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.model.hasLargeLinkImage
 import de.corespace.shroud.core.net.ContentType
@@ -24,10 +23,12 @@ import de.corespace.shroud.core.net.wire.MessageTextPayload
 import de.corespace.shroud.core.net.wire.SealedRecipient
 import de.corespace.shroud.core.net.wire.VoiceTake
 import de.corespace.shroud.core.net.wire.WireText
+import de.corespace.shroud.core.notes.NoteCodec
+import de.corespace.shroud.core.notes.NotesIdentity
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
-import java.util.UUID
 
 /**
  * Our identity keys, for opening envelopes (`IdentityKeyMaterial` behind `CryptoController.withMaterial`).
@@ -127,9 +128,15 @@ class MessageDecoder(
         } else {
             decodeAsIs(dto, context, chatPeer)
         }
-        val message = decoded.message
+        var message = decoded.message
+        // Notes (chat peer = me): the codec reads the note-only data of what opened, once, here.
+        if (chatPeer != null && chatPeer == context.me && !decoded.refused && !decoded.unopened && !message.deleted) {
+            withContext(io) { store.plaintext(dto.id, dto.senderUserId) }?.let { message = NoteCodec.withNoteData(message, it) }
+        }
         return if (forcePeer != null && message.peerUserId != forcePeer) {
             Decoded(message.copy(peerUserId = forcePeer), decoded.refused, decoded.unopened)
+        } else if (message !== decoded.message) {
+            Decoded(message, decoded.refused, decoded.unopened)
         } else {
             decoded
         }

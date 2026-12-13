@@ -11,6 +11,7 @@ import de.corespace.shroud.core.net.wire.MessageReplyReference
 import de.corespace.shroud.core.net.wire.VoiceTake
 import java.time.Instant
 import java.util.UUID
+import kotlinx.serialization.json.JsonObject
 
 // The bubble model every engine and screen shares (plan §1.7.5, messaging-core §2.1 with C1 and C8).
 // Seam published by W1-INT; W2-MSG-CORE builds and merges these, W3 draws them.
@@ -124,6 +125,11 @@ data class ChatMessage(
     val linkPreview: LinkPreview? = null,
     /** Everyone's reactions; removals stay as entries with no emoji. */
     val reactions: List<MessageReaction> = emptyList(),
+    /**
+     * Note-only data sealed under `"n"` ([de.corespace.shroud.core.notes.NoteCodec]), on a note of the
+     * self conversation; null elsewhere and on notes that carry none. Only the notes module reads it.
+     */
+    val note: JsonObject? = null,
 ) {
     override fun toString(): String =
         "ChatMessage(id=$id, kind=$kind, mine=$isMine, deleted=$deleted, receipt=$receipt, pendingSync=$pendingSync)"

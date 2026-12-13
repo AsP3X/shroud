@@ -13,6 +13,9 @@ import de.corespace.shroud.core.net.wire.Icu4jTextUnitsRule
 import de.corespace.shroud.core.net.wire.LinkPreview
 import de.corespace.shroud.core.net.wire.MessageReplyReference
 import de.corespace.shroud.core.net.wire.VoiceTake
+import de.corespace.shroud.core.notes.NotesIdentity
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -63,6 +66,35 @@ class StoredModelsTest {
         assertNull(decoded.replyTo)
         assertEquals("before replies", decoded.text)
         assertEquals(Instant.parse("2026-09-19T10:00:00Z"), decoded.createdAt)
+    }
+
+    // ---- Note data (`"n"`, NoteCodec) ----
+
+    /** A note's `"n"` data survives the sealed store; a row written before it loads without it. */
+    @Test
+    fun noteDataRoundTripsAndOldRowsLoadWithoutIt() {
+        val data = buildJsonObject {
+            put("x", 1)
+            put("deep", buildJsonObject { put("y", true) })
+        }
+        val message = ChatMessage(
+            id = UUID.randomUUID(),
+            peerUserId = NotesIdentity.STORE_KEY,
+            senderUserId = UUID.randomUUID(),
+            text = "pinned",
+            createdAt = Instant.now(),
+            isMine = true,
+            note = data,
+        )
+
+        val json = LocalStoreJson.encodeToString(StoredMessage.serializer(), StoredMessage.from(message))
+        val restored = LocalStoreJson.decodeFromString(StoredMessage.serializer(), json).toChatMessage { false }
+
+        assertEquals(data, restored.note)
+        val legacy = "{\"createdAt\":\"2026-09-19T10:00:00.000Z\",\"deleted\":false,\"id\":\"${uuidString()}\"," +
+            "\"isMine\":true,\"kind\":\"text\",\"peerUserID\":\"${uuidString()}\",\"receipt\":\"sent\"," +
+            "\"senderUserID\":\"${uuidString()}\",\"text\":\"before note data\"}"
+        assertNull(LocalStoreJson.decodeFromString(StoredMessage.serializer(), legacy).toChatMessage { false }.note)
     }
 
     // ---- Files (docs/file-sharing.md) ----
