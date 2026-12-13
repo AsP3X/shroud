@@ -26,6 +26,9 @@ class MessagingNotesHost(
 ) : NotesThreadHost {
     override val currentUserId: UUID? get() = state.myUserId
 
+    /** Memory holds the hydrated threads: false before the sealed cache was read and after a lock or stop. */
+    override val threadsLoaded: Boolean get() = state.writable
+
     override fun messages(key: UUID): List<ChatMessage> = state.messages(key).orEmpty()
 
     override fun setMessages(key: UUID, messages: List<ChatMessage>) {

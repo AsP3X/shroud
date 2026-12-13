@@ -5,6 +5,7 @@ import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.net.wire.LinkPreview
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.MessageDeleteScope
+import de.corespace.shroud.core.notes.ChatPolicy
 import de.corespace.shroud.ui.conversation.ConversationFixtures.message
 import de.corespace.shroud.ui.conversation.gestures.SwipeToReplyMetrics
 import de.corespace.shroud.ui.conversation.gestures.SwipeToReplyMetrics.Decision
@@ -93,21 +94,21 @@ class ConversationRulesTest {
 
     @Test
     fun deleteForEveryoneIsTheSendersOnceTheServerHasIt() {
-        assertTrue(MessageActions.canDeleteForEveryone(message(0, mine = true), isNotes = false))
-        assertFalse(MessageActions.canDeleteForEveryone(message(0, mine = false), isNotes = false))
-        assertFalse(MessageActions.canDeleteForEveryone(message(0, mine = true), isNotes = true))
-        assertFalse(MessageActions.canDeleteForEveryone(message(0, mine = true, deleted = true), isNotes = false))
-        assertFalse(MessageActions.canDeleteForEveryone(message(0, mine = true, pendingSync = true), isNotes = false))
-        assertFalse(MessageActions.canDeleteForEveryone(message(0, mine = true, receipt = ReceiptStatus.Failed), isNotes = false))
+        assertTrue(MessageActions.canDeleteForEveryone(message(0, mine = true), ChatPolicy.PEER))
+        assertFalse(MessageActions.canDeleteForEveryone(message(0, mine = false), ChatPolicy.PEER))
+        assertFalse(MessageActions.canDeleteForEveryone(message(0, mine = true), ChatPolicy.NOTES))
+        assertFalse(MessageActions.canDeleteForEveryone(message(0, mine = true, deleted = true), ChatPolicy.PEER))
+        assertFalse(MessageActions.canDeleteForEveryone(message(0, mine = true, pendingSync = true), ChatPolicy.PEER))
+        assertFalse(MessageActions.canDeleteForEveryone(message(0, mine = true, receipt = ReceiptStatus.Failed), ChatPolicy.PEER))
     }
 
     @Test
     fun theDeleteSheetOffersEveryoneFirstThenMeAndJustDeleteInNotes() {
-        val own = DeleteMessageCopy.options(message(0, mine = true), isNotes = false)
+        val own = DeleteMessageCopy.options(message(0, mine = true), ChatPolicy.PEER)
         assertEquals(listOf("Delete for everyone", "Delete for me"), own.map { it.title })
         assertEquals(listOf(MessageDeleteScope.Everyone, MessageDeleteScope.Me), own.map { it.scope })
-        assertEquals(listOf("Delete for me"), DeleteMessageCopy.options(message(0), isNotes = false).map { it.title })
-        assertEquals(listOf("Delete"), DeleteMessageCopy.options(message(0, mine = true), isNotes = true).map { it.title })
+        assertEquals(listOf("Delete for me"), DeleteMessageCopy.options(message(0), ChatPolicy.PEER).map { it.title })
+        assertEquals(listOf("Delete"), DeleteMessageCopy.options(message(0, mine = true), ChatPolicy.NOTES).map { it.title })
         assertEquals("Deleted for everyone", DeleteMessageCopy.deleted(MessageDeleteScope.Everyone))
         assertEquals("Deleted", DeleteMessageCopy.deleted(MessageDeleteScope.Me))
     }
@@ -116,10 +117,10 @@ class ConversationRulesTest {
     fun theMenuCardOffersWhatTheLiveMessageCanDoAndOnlyOwnTicks() {
         val sending = message(0, mine = true, receipt = ReceiptStatus.Sending, text = "Photo", kind = ChatMessageKind.Image)
         assertEquals(listOf(MessageMenuAction.Pin, MessageMenuAction.Forward, MessageMenuAction.Delete), MessageActions.menuActions(sending, hasLink = false))
-        assertEquals(ReceiptStatus.Read, MessageActions.menuReceipt(message(0, mine = true, receipt = ReceiptStatus.Read), isNotes = false))
-        assertNull(MessageActions.menuReceipt(message(0, mine = false, receipt = ReceiptStatus.Read), isNotes = false))
-        assertNull(MessageActions.menuReceipt(message(0, mine = true), isNotes = true))
-        assertNull(MessageActions.menuReceipt(message(0, mine = true, deleted = true), isNotes = false))
+        assertEquals(ReceiptStatus.Read, MessageActions.menuReceipt(message(0, mine = true, receipt = ReceiptStatus.Read), ChatPolicy.PEER))
+        assertNull(MessageActions.menuReceipt(message(0, mine = false, receipt = ReceiptStatus.Read), ChatPolicy.PEER))
+        assertNull(MessageActions.menuReceipt(message(0, mine = true), ChatPolicy.NOTES))
+        assertNull(MessageActions.menuReceipt(message(0, mine = true, deleted = true), ChatPolicy.PEER))
     }
 
     @Test

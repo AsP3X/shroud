@@ -112,8 +112,13 @@ class MessageDecoder(
     suspend fun decode(dto: MessageDto, context: Context, forcePeer: UUID? = null, chatPeer: UUID? = null): ChatMessage =
         decodeChecked(dto, context, forcePeer, chatPeer).message
 
-    /** A decoded bubble, and whether it was refused: from outside the chat or misaddressed. Neither is delivered here. */
-    class Decoded(val message: ChatMessage, val refused: Boolean)
+    /**
+     * A decoded bubble, and whether it was refused: from outside the chat or misaddressed. Neither is
+     * delivered here. [unopened]: nothing readable was found for it (no ciphertext, or the envelope
+     * did not open and nothing was cached or held), so the bubble is a stand-in and whom it was for
+     * is unknown (iOS `Outcome.unopened`; `NotesIngest` needs it).
+     */
+    class Decoded(val message: ChatMessage, val refused: Boolean, val unopened: Boolean = false)
 
     /** [decode], saying whether the message was refused (no delivery ack for it, security audit M7). */
     suspend fun decodeChecked(dto: MessageDto, context: Context, forcePeer: UUID? = null, chatPeer: UUID? = null): Decoded {
@@ -123,7 +128,11 @@ class MessageDecoder(
             decodeAsIs(dto, context, chatPeer)
         }
         val message = decoded.message
-        return if (forcePeer != null && message.peerUserId != forcePeer) Decoded(message.copy(peerUserId = forcePeer), decoded.refused) else decoded
+        return if (forcePeer != null && message.peerUserId != forcePeer) {
+            Decoded(message.copy(peerUserId = forcePeer), decoded.refused, decoded.unopened)
+        } else {
+            decoded
+        }
     }
 
     /** A text bubble saying it cannot be read, with no media to fetch: the existing failed-decrypt state. */
@@ -192,7 +201,7 @@ class MessageDecoder(
             return Decoded(if (isMedia) decodeMedia(base, cached) else textMessage(base, cached), refused = false)
         }
 
-        // `:168-184`.
+        // `:168-184`. Nothing to open and nothing held: whom it was for is unknown.
         val envelope = dto.ciphertext?.let(MessageCrypto::fromWire)
             ?: return Decoded(
                 base.message(
@@ -201,6 +210,7 @@ class MessageDecoder(
                     mediaObjectId = dto.mediaObjectId,
                 ),
                 refused = false,
+                unopened = true,
             )
 
         return try {
@@ -221,6 +231,7 @@ class MessageDecoder(
             if (existing != null && !existing.deleted && !ThreadMessageMerge.isFailedDecryptText(existing.text)) {
                 return Decoded(existing, refused = false)
             }
+            // Did not open, nothing cached or held: whom it was for is unknown.
             Decoded(
                 base.message(
                     text = if (isMedia) ThreadMessageMerge.MEDIA_PLACEHOLDER else ThreadMessageMerge.UNABLE_TO_DECRYPT,
@@ -229,6 +240,7 @@ class MessageDecoder(
                     hasFullMedia = hasMedia(dto.id),
                 ),
                 refused = false,
+                unopened = true,
             )
         }
     }

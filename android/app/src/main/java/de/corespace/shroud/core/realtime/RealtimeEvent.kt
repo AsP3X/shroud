@@ -55,8 +55,12 @@ sealed interface RealtimeEvent {
         val marked: Long?,
     ) : RealtimeEvent
 
-    /** `message.deleted`, scope `everyone`, to all devices of both users (`messages.rs:1473-1485`). Requires `message_id` (MC:4170-4176). */
-    data class MessageDeleted(val messageId: UUID, val conversationId: UUID?) : RealtimeEvent
+    /**
+     * `message.deleted` (`messages.rs`). Scope `everyone`: unsent, to all devices of both users.
+     * Scope `me`: a note deleted on another device of ours, to our other devices only. [scope] is
+     * null from a server that sends none (treated as `everyone`). Requires `message_id` (MC:4170-4176).
+     */
+    data class MessageDeleted(val messageId: UUID, val conversationId: UUID?, val scope: String? = null) : RealtimeEvent
 
     /**
      * `message.reaction` (`reactions.rs:965-995`): [reaction] must decode (MC:5417-5424);

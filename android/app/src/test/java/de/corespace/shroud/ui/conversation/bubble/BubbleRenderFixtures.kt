@@ -147,7 +147,7 @@ internal object BubbleRenderFixtures {
         isNotes: Boolean = false,
     ): MessageRowModel = MessageRowModel(
         message = message,
-        isNotes = isNotes,
+        showsReceipts = !isNotes,
         peerName = PEER_NAME,
         replyQuote = quote,
         transfer = transfer,

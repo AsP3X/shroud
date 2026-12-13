@@ -22,7 +22,8 @@ import java.util.UUID
  *
  * **Seam (W2-INT), owner W3-THREAD-LIST in wave 3.**
  *
- * @property isNotes the row is in Saved Messages (no receipts, to-dos allowed).
+ * @property showsReceipts the chat shows receipts ([de.corespace.shroud.core.notes.ChatPolicy]);
+ *   off in Notes, where every note draws as sent.
  * @property replyQuote the quoted message's header, resolved against the thread (null: no reply).
  * @property transfer the running upload or download of this message's media.
  * @property showsTranscriptTail a voice note whose transcript is disclosed below it.
@@ -32,7 +33,7 @@ import java.util.UUID
 @Immutable
 data class MessageRowModel(
     val message: ChatMessage,
-    val isNotes: Boolean,
+    val showsReceipts: Boolean,
     val peerName: String,
     val replyQuote: ReplyQuoteContent?,
     val transfer: MediaTransfer?,
@@ -110,7 +111,7 @@ object MessageRows {
      */
     fun model(
         message: ChatMessage,
-        isNotes: Boolean,
+        showsReceipts: Boolean,
         peerName: String,
         myUserId: UUID?,
         quoted: Map<UUID, ChatMessage>,
@@ -119,7 +120,7 @@ object MessageRows {
         highlightedId: UUID?,
     ): MessageRowModel = MessageRowModel(
         message = message,
-        isNotes = isNotes,
+        showsReceipts = showsReceipts,
         peerName = peerName,
         replyQuote = replyQuote(message, quoted, peerName, myUserId),
         transfer = transfers[message.id],

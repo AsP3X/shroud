@@ -3,6 +3,7 @@ package de.corespace.shroud.ui.chats
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import de.corespace.shroud.core.net.ConversationDeleteScope
+import de.corespace.shroud.core.notes.NotesPolicy
 import de.corespace.shroud.ui.components.ActionSheet
 import de.corespace.shroud.ui.components.ActionSheetItem
 import java.util.UUID
@@ -42,15 +43,18 @@ object ChatDeleteCopy {
                 "messages stay unless they allow chats to be cleared for them. They stay in your contacts."
         }
 
-    /** "Delete for me and {username}" (everyone) then "Delete for me" (me); Notes: "Delete" (me) (CV:205-213). */
+    /**
+     * "Delete for me and {username}" (everyone) then "Delete for me" (me); a chat without delete for
+     * everyone (Notes, `NotesPolicy`): "Delete" (me) (CV:205-213).
+     */
     fun choices(pending: PendingChatDelete): List<Choice> =
-        if (pending.isNotes) {
-            listOf(Choice("Delete", ConversationDeleteScope.Me))
-        } else {
+        if (NotesPolicy.policyFor(pending.peerId).allowsDeleteForEveryone) {
             listOf(
                 Choice("Delete for me and ${pending.username}", ConversationDeleteScope.Everyone),
                 Choice("Delete for me", ConversationDeleteScope.Me),
             )
+        } else {
+            listOf(Choice("Delete", ConversationDeleteScope.Me))
         }
 }
 

@@ -147,10 +147,23 @@ class RealtimeEventParserTest {
     @Test
     fun messageDeleted() {
         assertEquals(
-            RealtimeEvent.MessageDeleted(uuid(message), uuid(conversation)),
+            RealtimeEvent.MessageDeleted(uuid(message), uuid(conversation), scope = "everyone"),
             event("""{"type":"message.deleted","message_id":"$message","conversation_id":"$conversation","scope":"everyone"}"""),
         )
         assertNull(event("""{"type":"message.deleted","conversation_id":"$conversation"}"""))
+    }
+
+    /** A note deleted on another device of mine carries scope `me`; an older server sends no scope. */
+    @Test
+    fun parserReadsDeleteScope() {
+        assertEquals(
+            RealtimeEvent.MessageDeleted(uuid(message), uuid(conversation), scope = "me"),
+            event("""{"type":"message.deleted","message_id":"$message","conversation_id":"$conversation","scope":"me"}"""),
+        )
+        assertEquals(
+            RealtimeEvent.MessageDeleted(uuid(message), uuid(conversation), scope = null),
+            event("""{"type":"message.deleted","message_id":"$message","conversation_id":"$conversation"}"""),
+        )
     }
 
     // ---- Reactions ----

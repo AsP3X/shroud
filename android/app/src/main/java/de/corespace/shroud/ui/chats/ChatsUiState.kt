@@ -2,8 +2,8 @@ package de.corespace.shroud.ui.chats
 
 import androidx.compose.runtime.Immutable
 import de.corespace.shroud.core.model.ChatPeerActivity
-import de.corespace.shroud.core.notes.NotesPresentation
 import de.corespace.shroud.core.notes.NotesIdentity
+import de.corespace.shroud.core.notes.NotesPresentation
 import de.corespace.shroud.core.net.ConversationItemDto
 import de.corespace.shroud.ui.components.AvatarPalette
 import java.time.Instant

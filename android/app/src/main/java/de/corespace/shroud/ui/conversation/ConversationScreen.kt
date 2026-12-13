@@ -234,7 +234,7 @@ internal fun ConversationContent(
         ReactionFlightLayer(vm.flights.flight, onLanded = vm.flights::landed)
         DeleteMessageSheet(
             pending = vm.pendingDelete,
-            isNotes = vm.isNotes,
+            policy = vm.policy,
             onDelete = vm::performDelete,
             onDismiss = vm::cancelDelete,
         )
@@ -323,13 +323,13 @@ private fun MessageMenuLayer(vm: ConversationViewModel, rowWidth: Dp) {
         val reduceMotion = ShroudTheme.reduceMotion
         val messages = vm.messages
         val live = vm.live(message)
-        val receipt = MessageActions.menuReceipt(live, vm.isNotes)
+        val receipt = MessageActions.menuReceipt(live, vm.policy)
         val actions = MessageActions.menuActions(live, hasLink = MessageActions.copyableLink(message) != null, testModel = vm.testModel)
         val hero = remember(message, messages, vm.transfers) {
             MessageRows.hero(
                 MessageRows.model(
                     message = message,
-                    isNotes = vm.isNotes,
+                    showsReceipts = vm.policy.showsReceipts,
                     peerName = vm.username,
                     myUserId = vm.myUserId,
                     quoted = Timeline.quotedMessages(messages),

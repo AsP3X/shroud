@@ -3,6 +3,7 @@ package de.corespace.shroud.core.messaging
 import de.corespace.shroud.core.model.ChatDeleteOutcome
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.notes.NotesIdentity
+import de.corespace.shroud.core.notes.NotesPolicy
 import de.corespace.shroud.core.notes.NotesSync
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ApiError
@@ -128,7 +129,11 @@ class DeleteEngine(
         state.persistThread(peer)
     }
 
-    /** `message.deleted`: the peer or our other device deleted for everyone (`handleDeletedEvent`, `:4211-4218`). */
+    /**
+     * `message.deleted`: the peer or our other device deleted for everyone (`handleDeletedEvent`,
+     * `:4211-4218`). A note deleted on another device of ours (scope `me`) never gets here: the
+     * controller routes it through `NotesIngest` to [NotesSync.removeRemotely] first.
+     */
     fun onMessageDeleted(event: RealtimeEvent.MessageDeleted) {
         val peer = state.peerFor(event.messageId) ?: return
         tombstoneMessage(event.messageId, peer)
@@ -137,12 +142,12 @@ class DeleteEngine(
 
     /**
      * Deletes a whole chat here and on the server (`deleteConversation`, `MessagingController.swift:2014-2060`).
-     * The contact stays either way; Saved Messages only accept `me`.
+     * The contact stays either way. Notes have no second party, so they only accept `me`
+     * (`NotesPolicy.allowsDeleteForEveryone`).
      */
     suspend fun deleteConversation(peer: UUID, scope: ConversationDeleteScope): ChatDeleteOutcome {
-        val isNotes = state.isNotes(peer)
-        if (isNotes && scope == ConversationDeleteScope.Everyone) {
-            return ChatDeleteOutcome.Failed("Saved Messages can only be deleted for you.")
+        if (!NotesPolicy.policyFor(peer).allowsDeleteForEveryone && scope == ConversationDeleteScope.Everyone) {
+            return ChatDeleteOutcome.Failed("Notes can only be deleted for you.")
         }
         val token = state.session?.token
         val me = state.myUserId
@@ -207,8 +212,9 @@ class DeleteEngine(
         val initiatedHere = event.initiatorUserId == me
         // The chat is always "the participant that isn't me".
         val peer = if (initiatedHere) event.otherUserId else event.initiatorUserId
-        // Saved Messages arrive as the self conversation; they live under the sentinel.
-        val threadPeer = if (peer == me) NotesIdentity.STORE_KEY else peer
+        // Notes arrive as the self conversation; they live under the sentinel. "Delete All Notes"
+        // on another device is routed by the controller through `NotesIngest` before this runs.
+        val threadPeer = NotesIdentity.storeKey(peer, me)
         if (initiatedHere || event.clearedForPeer) {
             clearChatLocally(threadPeer)
         } else {

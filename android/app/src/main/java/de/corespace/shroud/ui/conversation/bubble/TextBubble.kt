@@ -61,8 +61,8 @@ internal fun TextMessageBubble(parts: BubbleParts, services: BubbleServices, mod
     val displayText = remember(message.text, deleted) {
         if (deleted) "Message deleted" else MessageBubbleMetrics.normalizedForDisplay(message.text)
     }
-    // Saved Messages draws its own text bubbles as sent (`ConversationView.swift:1647`).
-    val receipt = if (parts.row.isNotes) ReceiptStatus.Sent else message.receipt
+    // A chat without receipts (Notes) draws its own text bubbles as sent (`ConversationView.swift:1647`).
+    val receipt = if (parts.row.showsReceipts) message.receipt else ReceiptStatus.Sent
     val showsReceipt = isMine && !deleted
     val fill = if (isMine) colors.bubbleOutgoing else colors.bubbleIncoming
     val textColor = when {

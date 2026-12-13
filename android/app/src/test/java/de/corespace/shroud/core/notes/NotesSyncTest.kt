@@ -25,6 +25,7 @@ class NotesSyncTest {
     /** Threads in a map; records what was persisted, purged and handed off; a sealed store that can lock. */
     private class FakeHost(me: UUID) : NotesThreadHost {
         override var currentUserId: UUID? = me
+        override var threadsLoaded = true
         val threads = HashMap<UUID, List<ChatMessage>>()
         val persisted = ArrayList<UUID>()
         val purged = ArrayList<UUID>()
@@ -213,6 +214,103 @@ class NotesSyncTest {
         )
         assertTrue(host.purged.isEmpty())
         assertTrue(host.storedPendingDeletes.isEmpty())
+    }
+
+    /** A send landing after the chats locked, or after a sign-out, teaches the tracker nothing (Task 12 carry). */
+    @Test
+    fun adoptAfterLockOrResetDoesNotRememberTheSelfConversation() {
+        val host = FakeHost(me)
+        val tracker = SelfConversationTracker()
+        val sync = NotesSync(host, tracker)
+
+        val locked = message(peer = notes, receipt = ReceiptStatus.Sending)
+        sync.beginSend(locked.id)
+        sync.lock()
+        host.threadsLoaded = false
+        host.threads.clear()
+        assertTrue(sync.adoptSent(message(peer = me), locked.id, selfChat))
+        assertNull("locked: threads not loaded", tracker.known)
+
+        host.threadsLoaded = true
+        val signedOut = message(peer = notes, receipt = ReceiptStatus.Sending)
+        host.threads[notes] = listOf(signedOut)
+        sync.beginSend(signedOut.id)
+        sync.reset()
+        sync.adoptSent(message(peer = me), signedOut.id, selfChat)
+        assertNull("after a reset", tracker.known)
+
+        val live = message(peer = notes, receipt = ReceiptStatus.Sending)
+        host.threads[notes] = listOf(live)
+        sync.beginSend(live.id)
+        host.currentUserId = null
+        sync.adoptSent(message(peer = me), live.id, selfChat)
+        assertNull("signed out", tracker.known)
+    }
+
+    // ---- Live ----
+
+    /** A note deleted on another device leaves this one; one never held changes nothing (Review Focus 4). */
+    @Test
+    fun removeRemotelyDropsHeldNotesAndStraysOnly() {
+        val host = FakeHost(me)
+        val sync = NotesSync(host, SelfConversationTracker())
+        val kept = message(peer = notes)
+        val stray = message(peer = me, at = 2_000)
+        host.threads[notes] = listOf(kept)
+        host.threads[me] = listOf(stray)
+
+        assertFalse(sync.removeRemotely(UUID.randomUUID()))
+        assertTrue(host.persisted.isEmpty())
+        assertTrue(host.purged.isEmpty())
+
+        assertTrue(sync.removeRemotely(stray.id))
+        assertNull(host.threads[me])
+        assertEquals(listOf(stray.id), host.purged)
+        assertTrue(sync.isDeleted(stray.id))
+        // A page read before the delete does not bring it back.
+        assertTrue(sync.absorbHistoryPage(listOf(message(id = stray.id, peer = me)), null).isEmpty())
+    }
+
+    /** A live note is added once, in time order; a deleted one never. */
+    @Test
+    fun absorbLiveAddsOnceAndNeverADeletedNote() {
+        val host = FakeHost(me)
+        val sync = NotesSync(host, SelfConversationTracker())
+        val later = message(peer = notes, at = 3_000)
+        host.threads[notes] = listOf(later)
+        val live = message(peer = notes, at = 2_000)
+
+        assertTrue(sync.absorbLive(live, UUID.randomUUID()))
+        assertFalse(sync.absorbLive(live, UUID.randomUUID()))
+        assertEquals(listOf(live.id, later.id), host.threads[notes]!!.map { it.id })
+
+        val gone = message(peer = notes, at = 4_000)
+        sync.removeLocally(gone.id)
+        assertFalse(sync.absorbLive(gone, UUID.randomUUID()))
+        val deletedSend = UUID.randomUUID()
+        sync.removeLocally(deletedSend)
+        assertFalse(sync.absorbLive(message(peer = notes, at = 5_000), deletedSend))
+        assertEquals(listOf(live.id, later.id), host.threads[notes]!!.map { it.id })
+    }
+
+    /** The pending deletes read off the main thread are adopted once; a read on main is not repeated. */
+    @Test
+    fun storedPendingDeletesReadOffMainAreAdopted() {
+        val host = FakeHost(me)
+        val owed = UUID.randomUUID()
+        host.storedPendingDeletes = setOf(owed)
+        host.locked = true
+        val sync = NotesSync(host, SelfConversationTracker())
+        assertTrue(sync.needsPendingLoad)
+
+        sync.adoptStoredPendingDeletes(setOf(owed))
+
+        assertFalse(sync.needsPendingLoad)
+        // The store stays locked: the adopted set answers without another read.
+        assertTrue(sync.isDeleted(owed))
+        assertEquals(setOf(owed), sync.pendingServerDeletes)
+        sync.adoptStoredPendingDeletes(setOf(UUID.randomUUID()))
+        assertEquals("a second read is ignored", setOf(owed), sync.pendingServerDeletes)
     }
 
     /** A note re-added under its server id before the send returned keeps the text that page decoded. */

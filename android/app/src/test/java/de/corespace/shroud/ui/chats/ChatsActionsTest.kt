@@ -91,8 +91,8 @@ class ChatsActionsTest {
             ChatsFeedbackRules.deleted(ChatDeleteOutcome.UnsentForPeer, "jane"),
         )
         assertEquals(
-            ChatsFeedback(Toast("Saved Messages can only be deleted for you.", Toast.Style.Failure, 2_400), Haptic.Error),
-            ChatsFeedbackRules.deleted(ChatDeleteOutcome.Failed("Saved Messages can only be deleted for you."), "Notes to me"),
+            ChatsFeedback(Toast("Notes can only be deleted for you.", Toast.Style.Failure, 2_400), Haptic.Error),
+            ChatsFeedbackRules.deleted(ChatDeleteOutcome.Failed("Notes can only be deleted for you."), "Notes to me"),
         )
     }
 

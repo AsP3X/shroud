@@ -85,7 +85,6 @@ internal class DeviceConversationBackend : ConversationBackend {
     val log: MutableList<String> = Collections.synchronizedList(ArrayList())
 
     override val myUserId: UUID = DeviceThread.ME
-    override fun isNotesChat(peer: UUID): Boolean = false
     override val threads = MutableStateFlow<Map<UUID, List<ChatMessage>>>(emptyMap())
     override val presence = MutableStateFlow<Map<UUID, PresenceDto>>(emptyMap())
     override val peerActivities = MutableStateFlow<Map<UUID, ChatPeerActivity>>(emptyMap())

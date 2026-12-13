@@ -53,7 +53,6 @@ internal object ConversationFixtures {
 internal class FakeConversationBackend(override val myUserId: UUID? = ConversationFixtures.ME) : ConversationBackend {
     val log = ArrayList<String>()
 
-    override fun isNotesChat(peer: UUID): Boolean = peer == NotesIdentity.STORE_KEY
 
     override val threads = MutableStateFlow<Map<UUID, List<ChatMessage>>>(emptyMap())
     override val presence = MutableStateFlow<Map<UUID, PresenceDto>>(emptyMap())

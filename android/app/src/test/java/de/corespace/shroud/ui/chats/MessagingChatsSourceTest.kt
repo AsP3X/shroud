@@ -231,7 +231,7 @@ class MessagingChatsSourceTest {
 
         // Notes cannot be deleted for both (MC:1975-1977); the engine says why.
         assertEquals(
-            ChatDeleteOutcome.Failed("Saved Messages can only be deleted for you."),
+            ChatDeleteOutcome.Failed("Notes can only be deleted for you."),
             source.deleteConversation(NotesIdentity.STORE_KEY, ConversationDeleteScope.Everyone),
         )
         assertEquals(ChatDeleteOutcome.ClearedForMe, source.deleteConversation(jane, ConversationDeleteScope.Me))

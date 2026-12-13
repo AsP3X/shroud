@@ -18,6 +18,13 @@ interface NotesThreadHost {
     /** The signed-in user, null when signed out. */
     val currentUserId: UUID?
 
+    /**
+     * The threads are in memory and may be written (read from the sealed store, not locked away).
+     * While false nothing learned now belongs to the session. Hosts that are always live keep the
+     * default.
+     */
+    val threadsLoaded: Boolean get() = true
+
     /** The thread stored under [key], empty when there is none. */
     fun messages(key: UUID): List<ChatMessage>
 
@@ -134,12 +141,16 @@ class NotesSync(private val host: NotesThreadHost, val tracker: SelfConversation
      * parked under your own id goes. Only an explicit delete counts as "deleted meanwhile": a
      * thread missing because the app locked is not one, so the deleted set is checked first.
      * Agent: WRITES the Notes thread and the stray `me` thread; CALLS host.persistThread and
-     * host.handOff. On false, records `sent.id` as deleted, saves it as a pending server delete
+     * host.handOff. Remembers [conversationId] only for a send begun this session while the threads
+     * are loaded ([isLive]). On false, records `sent.id` as deleted, saves it as a pending server delete
      * (before any suspension, so it survives a crash or lock) and purges both ids' artifacts.
      */
     fun adoptSent(sent: ChatMessage, optimisticId: UUID, conversationId: UUID?): Boolean {
+        // A send that outlived a lock or a sign-out (its id is gone from the in-flight set then)
+        // teaches the tracker nothing: the self conversation is per unlocked session.
+        val learns = optimisticId in sendingIds && isLive()
         sendingIds -= optimisticId
-        conversationId?.let(tracker::remember)
+        if (learns) conversationId?.let(tracker::remember)
         val ids = setOf(optimisticId, sent.id)
         dropStrays(ids)
 
@@ -207,6 +218,56 @@ class NotesSync(private val host: NotesThreadHost, val tracker: SelfConversation
     }
 
     /**
+     * A note deleted on another device of mine (`message.deleted`, scope `me`). Returns whether this
+     * device held it; one it never had changes nothing (Review Focus 4).
+     *
+     * Human: The id is remembered as deleted either way, so a history page read before the delete
+     * cannot bring it back.
+     * Agent: When held, same as [removeLocally] (WRITES threads, CALLS persist + purge); when not,
+     * no host write at all. No network: the server copy is already gone.
+     */
+    fun removeRemotely(messageId: UUID): Boolean {
+        deletedIds += messageId
+        val inNotes = host.messages(NotesIdentity.STORE_KEY).any { it.id == messageId }
+        val me = host.currentUserId
+        val stray = me != null && !NotesIdentity.isNotes(me) && host.messages(me).any { it.id == messageId }
+        if (!inNotes && !stray) return false
+        removeLocally(messageId)
+        return true
+    }
+
+    // ---- Live notes ----
+
+    /**
+     * Adds a live note (from another device, or the echo of a send from here) to the Notes thread.
+     * Returns whether the thread changed.
+     *
+     * Human: Shows once (Review Focus 5): a note already there by id is left as it is, and the echo
+     * of a send still in flight here is left to [adoptSent], which swaps the bubble in place when the
+     * send's response lands. A deleted note is never added.
+     * Agent: [clientMessageId] is the echo's client id (our optimistic id for sends from here).
+     * WRITES the Notes thread and CALLS host.persistThread only on a change.
+     */
+    fun absorbLive(note: ChatMessage, clientMessageId: UUID): Boolean {
+        if (isDeleted(note.id) || isDeleted(clientMessageId)) return false
+        val thread = host.messages(NotesIdentity.STORE_KEY)
+        if (thread.any { it.id == note.id }) return false
+        if (clientMessageId in sendingIds && thread.any { it.id == clientMessageId }) return false
+        host.setMessages(NotesIdentity.STORE_KEY, (thread + note).sortedBy { it.createdAt })
+        host.persistThread(NotesIdentity.STORE_KEY)
+        return true
+    }
+
+    /**
+     * Whether what is learned now belongs to the session: signed in (as [me], when given) with the
+     * threads loaded. `NotesIngest` and [adoptSent] check it before remembering the self conversation.
+     */
+    fun isLive(me: UUID? = null): Boolean {
+        val current = host.currentUserId ?: return false
+        return host.threadsLoaded && (me == null || me == current)
+    }
+
+    /**
      * Empties Notes on this device (after "Delete All Notes"), strays under `me` included. Notes
      * still sending count as deleted, so their send deletes its server copy on landing.
      *
@@ -271,6 +332,19 @@ class NotesSync(private val host: NotesThreadHost, val tracker: SelfConversation
 
     // ---- Pending server deletes ----
 
+    /** The sealed store's pending deletes have not been read yet (or must be read again after a lock). */
+    val needsPendingLoad: Boolean get() = !pendingLoaded
+
+    /**
+     * The pending deletes the caller read off the main thread (Android: the store's read waits for its
+     * queued writes, and [isDeleted] runs for every live event). Merged as a read on main would be;
+     * ignored once the store was read.
+     */
+    fun adoptStoredPendingDeletes(stored: Set<UUID>) {
+        if (pendingLoaded) return
+        mergeStored(stored)
+    }
+
     /** Server ids whose server copy still has to be deleted (the store is read first when it can be). */
     val pendingServerDeletes: Set<UUID>
         get() {
@@ -321,7 +395,11 @@ class NotesSync(private val host: NotesThreadHost, val tracker: SelfConversation
     /** Reads the sealed store once it can be read, merging what was added while it could not. */
     private fun loadPendingIfNeeded() {
         if (pendingLoaded) return
-        val stored = host.loadPendingNoteDeletes() ?: return
+        mergeStored(host.loadPendingNoteDeletes() ?: return)
+    }
+
+    /** Takes the stored ids in, keeping (and saving) what was added while the store could not be read. */
+    private fun mergeStored(stored: Set<UUID>) {
         pendingLoaded = true
         val before = pendingDeletes.toSet()
         pendingDeletes += stored

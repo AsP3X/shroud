@@ -22,7 +22,10 @@ import de.corespace.shroud.core.model.ListStatus
 import de.corespace.shroud.core.model.MediaTransfer
 import de.corespace.shroud.core.model.MuteDuration
 import de.corespace.shroud.core.notes.NoteCodec
+import de.corespace.shroud.core.notes.NotesCandidateDecode
 import de.corespace.shroud.core.notes.NotesIdentity
+import de.corespace.shroud.core.notes.NotesIngest
+import de.corespace.shroud.core.notes.NotesRoute
 import de.corespace.shroud.core.notes.NotesSync
 import de.corespace.shroud.core.notes.SelfConversationTracker
 import de.corespace.shroud.core.model.PeerIdentityChangedException
@@ -60,6 +63,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.util.UUID
 
@@ -171,6 +175,9 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
      * (`NotesSync`). Deleted ids are session memory: kept across a lock, forgotten at sign-out.
      */
     internal val notes = NotesSync(MessagingNotesHost(state, deps.store, deps.backend, deps.isOnline), SelfConversationTracker())
+
+    /** Routes live socket events into Notes before the peer-chat handlers see them (`NotesIngest`). */
+    private val notesIngest = NotesIngest(notes.tracker, notes)
     private val send: SendEngine = deps.sendEngine(state)
     private val reactions: ReactionsEngine = deps.reactionsEngine(state)
     private val media: MediaLoader = deps.mediaLoader(state)
@@ -258,8 +265,6 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
     val myUserId: UUID? get() = state.myUserId
     val myUsername: String? get() = deps.session.value?.username
 
-    fun isNotesChat(peer: UUID): Boolean = NotesIdentity.isNotes(peer)
-
     /** Server order (`last_message_at` desc); Notes not included — the UI pins that row itself. */
     val conversations: StateFlow<List<ConversationItemDto>> = state.conversationsState
     val listStatus: StateFlow<ListStatus> = state.listStatus
@@ -279,7 +284,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
     val mediaTransfers: StateFlow<Map<UUID, MediaTransfer>> = state.transfers.transfers
 
     /** The list subtitle of a chat (`preview(forPeer:)`, `MessagingController.swift:4112-4118`). */
-    fun preview(peer: UUID): String = ChatListFormatting.preview(peer, state.threads.value, isNotesChat(peer))
+    fun preview(peer: UUID): String = ChatListFormatting.preview(peer, state.threads.value, NotesIdentity.isNotes(peer))
 
     /**
      * The text of one message, decrypted on this phone, for a notification. Null when the chats
@@ -374,6 +379,8 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
             // Paint cached chats and contacts at once, so a cold or offline start feels instant.
             if (hydratedAheadOfStart) hydratedAheadOfStart = false else hydrateFromDisk()
             if (generation != activityGeneration) return@launchSession
+            // Every live event asks whether a note was deleted: read that list off the main thread now.
+            warmNoteDeletes()
             contacts.start()
             contacts.refresh()
             refreshConversations()
@@ -500,11 +507,12 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
             // The memory was locked meanwhile: read the sealed cache again (`:602-606`).
             if (needsHydrate && keys.isUnlocked) hydrateFromDisk()
             if (generation != activityGeneration) return@launchSession
+            warmNoteDeletes()
             contacts.refresh()
             refreshConversations()
             privacy.refresh()
             reactions.refreshServerConfig()
-            state.activePeerId?.takeUnless(::isNotesChat)?.let { pager.loadThread(it, reconcile = true) }
+            state.activePeerId?.takeUnless(NotesIdentity::isNotes)?.let { pager.loadThread(it, reconcile = true) }
             send.flushOutbox()
             notes.flushPendingDeletes()
         }
@@ -594,7 +602,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
         contacts.onConnectivityRegained()
         launchSession {
             refreshConversations(force = true)
-            state.activePeerId?.takeUnless(::isNotesChat)?.let { pager.loadThread(it, reconcile = true) }
+            state.activePeerId?.takeUnless(NotesIdentity::isNotes)?.let { pager.loadThread(it, reconcile = true) }
             send.flushOutbox()
             notes.flushPendingDeletes()
         }
@@ -858,14 +866,30 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
             is RealtimeEvent.MessageDelivered -> readState.updateReceipt(event.messageId, ReceiptStatus.Delivered)
             is RealtimeEvent.MessageRead -> readState.onMessageRead(event, state.myUserId)
             is RealtimeEvent.MessageDeleted -> {
-                // Unsent for everyone: whatever this phone posted about the chat goes too, open chat
-                // or not (web-parity §7.6; web `AppShell.tsx:1549-1553`; iOS keeps them).
-                event.conversationId?.let(notifier::clearDelivered)
-                deletes.onMessageDeleted(event)
+                val route = notesIngest.routeDeleted(event)
+                if (route is NotesRoute.Removed) {
+                    // A note deleted on another device of mine: gone here too, with no tombstone and
+                    // no refresh; one this device never had changes nothing (Review Focus 4).
+                    notes.removeRemotely(route.messageId)
+                } else {
+                    // Unsent for everyone: whatever this phone posted about the chat goes too, open
+                    // chat or not (web-parity §7.6; web `AppShell.tsx:1549-1553`; iOS keeps them).
+                    event.conversationId?.let(notifier::clearDelivered)
+                    deletes.onMessageDeleted(event)
+                }
             }
             is RealtimeEvent.MessageReaction -> reactions.apply(event)
             is RealtimeEvent.ReactionsSeen -> reactions.apply(event)
-            is RealtimeEvent.ConversationDeleted -> deletes.onConversationDeleted(event)
+            is RealtimeEvent.ConversationDeleted -> {
+                val me = state.myUserId
+                if (me != null && notesIngest.routeConversationDeleted(event, me) == NotesRoute.Cleared) {
+                    // "Delete All Notes" on another device of mine: Notes empties here too. Notes are
+                    // not in the chat list, so there is nothing to refresh.
+                    deletes.clearChatLocally(NotesIdentity.STORE_KEY)
+                } else {
+                    deletes.onConversationDeleted(event)
+                }
+            }
             is RealtimeEvent.ConversationRead -> readState.onConversationRead(event)
             is RealtimeEvent.ConversationMute -> readState.onConversationMute(event)
             is RealtimeEvent.Typing -> typing.setPeerTyping(event.userId, event.isTyping)
@@ -886,15 +910,35 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
      * peer's indicator goes, the count rises or the chat is read, a banner is announced; ours from
      * another device marks the chat read.
      *
+     * Notes first ([NotesIngest]): a note of mine from another device (or the echo of a send from
+     * here) files under Notes, never under our own id. A candidate sealed to someone else (my message
+     * to a brand-new peer), or one that does not open outside the known self conversation, is not a
+     * note: the decoder cached nothing for it, and it goes on to the peer path below.
+     *
      * Our own message from another device lands in the thread the conversation names, else the one
-     * already holding it, else under our own id (`:4369-4372, 4385-4395`) — as on iOS, a note written
-     * on another device shows in Notes at the next Notes load (the self conversation is not in the list).
+     * already holding it, else under our own id (`:4369-4372, 4385-4395`).
      */
     private suspend fun ingestIncoming(dto: MessageDto) {
         val me = state.myUserId ?: return
         val token = deps.session.value?.token ?: return
         if (!keys.isUnlocked) return
         val generation = state.lockGeneration
+
+        val route = notesIngest.routeNew(dto, me, state.conversations.mapTo(HashSet()) { it.id }) { candidate ->
+            val checked = decoder.decodeChecked(candidate, decodeContext(me), chatPeer = me)
+            when {
+                checked.refused -> NotesCandidateDecode.Refused
+                checked.unopened -> NotesCandidateDecode.Unopened(checked.message)
+                else -> NotesCandidateDecode.Opened(checked.message)
+            }
+        }
+        if (generation != state.lockGeneration) return
+        when (route) {
+            is NotesRoute.Note -> return absorbLiveNote(route.message, dto)
+            // Deleted here already: whatever a decode in flight cached goes again.
+            is NotesRoute.Removed -> return state.purge(listOf(route.messageId))
+            NotesRoute.Cleared, NotesRoute.NotNotes -> Unit
+        }
         val fromPeer = dto.senderUserId != me
         // The chat the message belongs to, when this device knows it.
         val knownPeer = if (fromPeer) {
@@ -959,6 +1003,46 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
         }
         refreshConversations(force = true)
         state.persistSnapshot()
+    }
+
+    /**
+     * Applies a live note routed by [NotesIngest] to the Notes thread.
+     *
+     * Human: A note is merged by id (shown once, Review Focus 5); a shared transcript fills in the
+     * Notes voice note it points at, unless that note was deleted. Notes count no unread and announce
+     * nothing: every note is mine.
+     * Agent: CALLS notes.absorbLive; WRITES the Notes thread (+ persistThread) when a transcript
+     * folds in, and indexes the annotation for its target's purge. No network.
+     */
+    private fun absorbLiveNote(note: ChatMessage, dto: MessageDto) {
+        val key = NotesIdentity.STORE_KEY
+        if (dto.contentType == ContentType.ANNOTATION) {
+            MessageAnnotation.parseTranscript(note.text)?.takeUnless { notes.isDeleted(it.messageId) }?.let { shared ->
+                state.noteSharedTranscript(key, shared.text, shared.messageId)
+                state.noteAnnotation(shared.messageId, dto.id)
+            }
+        } else {
+            notes.absorbLive(note, dto.clientMessageId)
+        }
+        val current = state.messages(key) ?: return
+        val updated = state.foldSharedTranscripts(key, current)
+        if (updated != current) {
+            state.setThread(key, updated)
+            state.persistThread(key)
+        }
+    }
+
+    /**
+     * Reads the note deletes still owed into [notes] off the main thread (as the reaction engine's
+     * `warmCursors`): the store's read waits for its queued writes, and [NotesSync.isDeleted] runs for
+     * every live event. A lock meanwhile, or a read on main that got there first, wins.
+     */
+    private suspend fun warmNoteDeletes() {
+        if (!notes.needsPendingLoad) return
+        val me = state.myUserId ?: return
+        val generation = state.lockGeneration
+        val stored = withContext(deps.io) { deps.store.pendingNoteDeletes(me) } ?: return
+        if (state.lockGeneration == generation && state.myUserId == me) notes.adoptStoredPendingDeletes(stored)
     }
 
     /**
@@ -1040,13 +1124,13 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
 
         override suspend fun pollWithoutSocket() {
             refreshConversations()
-            state.activePeerId?.takeUnless(::isNotesChat)?.let { pager.loadThread(it, reconcile = true) }
+            state.activePeerId?.takeUnless(NotesIdentity::isNotes)?.let { pager.loadThread(it, reconcile = true) }
             send.flushOutbox()
         }
 
         override suspend fun safetyPoll() {
             refreshConversations()
-            state.activePeerId?.takeUnless(::isNotesChat)?.let { pager.loadThread(it) }
+            state.activePeerId?.takeUnless(NotesIdentity::isNotes)?.let { pager.loadThread(it) }
         }
     }
 

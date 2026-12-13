@@ -8,6 +8,7 @@ import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.model.canBeQuoted
 import de.corespace.shroud.core.model.fileType
+import de.corespace.shroud.core.notes.ChatPolicy
 import de.corespace.shroud.core.transcription.TranscriptionModelId
 import de.corespace.shroud.ui.theme.ShroudIcons
 
@@ -117,16 +118,17 @@ object MessageActions {
     /**
      * Delete-for-everyone is the sender's call only, and only once the server has the message — the
      * server rejects anything else (`canDeleteForEveryone`, `ConversationView.swift:2256-2264`).
+     * Never where [policy] has no delete for everyone (Notes).
      */
-    fun canDeleteForEveryone(message: ChatMessage, isNotes: Boolean): Boolean =
-        !isNotes && message.isMine && !message.deleted && !message.pendingSync && message.receipt != ReceiptStatus.Failed
+    fun canDeleteForEveryone(message: ChatMessage, policy: ChatPolicy): Boolean =
+        policy.allowsDeleteForEveryone && message.isMine && !message.deleted && !message.pendingSync && message.receipt != ReceiptStatus.Failed
 
     /**
      * The receipt the card's muted top row spells out: your own message's ticks; a note has no
-     * reader, a tombstone no receipt (`ConversationView.swift:2035-2036`).
+     * reader ([ChatPolicy.showsReceipts] off), a tombstone no receipt (`ConversationView.swift:2035-2036`).
      */
-    fun menuReceipt(message: ChatMessage, isNotes: Boolean): ReceiptStatus? =
-        if (message.isMine && !isNotes && !message.deleted) message.receipt else null
+    fun menuReceipt(message: ChatMessage, policy: ChatPolicy): ReceiptStatus? =
+        if (message.isMine && policy.showsReceipts && !message.deleted) message.receipt else null
 
     /**
      * The card's actions for [live] (`ConversationView.swift:2037-2042`); [hasLink] from the snapshot

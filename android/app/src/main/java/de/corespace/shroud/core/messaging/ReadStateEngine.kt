@@ -5,6 +5,7 @@ import de.corespace.shroud.core.model.MuteDuration
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ChatMuteDto
 import de.corespace.shroud.core.net.ConversationItemDto
+import de.corespace.shroud.core.notes.NotesPolicy
 import de.corespace.shroud.core.notifications.MessageNotifier
 import de.corespace.shroud.core.realtime.RealtimeEvent
 import kotlinx.coroutines.CancellationException
@@ -114,10 +115,11 @@ class ReadStateEngine(
 
     /**
      * The chat was read here: its notifications close and the server moves the read marker (clears it
-     * on our other devices, sends the peer receipts) (`didReadChat`, `:5659-5668`). Never for Notes.
+     * on our other devices, sends the peer receipts) (`didReadChat`, `:5659-5668`). Never for a chat
+     * without receipts (Notes, `NotesPolicy`).
      */
     fun didReadChat(peer: UUID) {
-        if (state.isNotes(peer)) return
+        if (!NotesPolicy.policyFor(peer).showsReceipts) return
         val conversation = state.conversations.firstOrNull { it.peer.id == peer }
         markReadLocally(peer, conversation?.id, conversation?.lastMessageAt)
         if (chatReadJobs.containsKey(peer)) {
@@ -205,7 +207,8 @@ class ReadStateEngine(
      */
     fun adoptServerUnreadCounts(list: List<ConversationItemDto>) {
         if (list.isNotEmpty() && list.none { it.unreadCount != null }) return
-        val next = state.unread.value.filterKeys { state.isNotes(it) }.toMutableMap()
+        // A chat that counts no unread (Notes) keeps its local entry; the server lists none for it.
+        val next = state.unread.value.filterKeys { !NotesPolicy.policyFor(it).countsUnread }.toMutableMap()
         for (item in list) {
             val count = item.unreadCount ?: 0
             if (isReading(item.peer.id)) {
@@ -241,7 +244,7 @@ class ReadStateEngine(
     /** Unread across chats; muted ones only with [includeMuted] (`unreadTotal`, `:5835-5841`). */
     fun unreadTotal(includeMuted: Boolean): Int =
         state.unread.value.entries.sumOf { (peer, count) ->
-            if (state.isNotes(peer) || (!includeMuted && isMuted(peer))) 0 else maxOf(0, count)
+            if (!NotesPolicy.policyFor(peer).countsUnread || (!includeMuted && isMuted(peer))) 0 else maxOf(0, count)
         }
 
     /** The launcher count, once the chats are loaded — a locked or empty state says nothing (`updateBadge`, `:5843-5848`). */
@@ -262,7 +265,7 @@ class ReadStateEngine(
     fun isMuted(peer: UUID): Boolean = mute(peer) != null
 
     /** A chat has to exist to be muted: the lists are where mutes show (`canMute`, `:5777-5779`). */
-    fun canMute(peer: UUID): Boolean = !state.isNotes(peer) && state.conversations.any { it.peer.id == peer }
+    fun canMute(peer: UUID): Boolean = NotesPolicy.policyFor(peer).allowsMute && state.conversations.any { it.peer.id == peer }
 
     /**
      * Mutes ([duration] non-null) or unmutes a chat on every device of ours (`changeMute`,

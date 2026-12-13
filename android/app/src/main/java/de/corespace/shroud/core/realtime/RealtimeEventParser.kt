@@ -143,10 +143,10 @@ object RealtimeEventParser {
         )
     }
 
-    /** `MessagingController.swift:4170-4176`: `message_id` required. */
+    /** `MessagingController.swift:4170-4176`: `message_id` required; `scope` optional (`me` for a note). */
     private fun messageDeleted(obj: JsonObject): RealtimeEvent? {
         val messageId = obj.uuid("message_id") ?: return null
-        return RealtimeEvent.MessageDeleted(messageId, obj.uuid("conversation_id"))
+        return RealtimeEvent.MessageDeleted(messageId, obj.uuid("conversation_id"), obj.string("scope"))
     }
 
     /** `MessagingController.swift:5417-5424`: `reaction` must decode; `added` defaults to true. */

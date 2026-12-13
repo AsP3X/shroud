@@ -31,6 +31,9 @@ import de.corespace.shroud.core.net.CallModality
 import de.corespace.shroud.core.net.ConversationDeleteScope
 import de.corespace.shroud.core.net.MessageDeleteScope
 import de.corespace.shroud.core.net.PresenceDto
+import de.corespace.shroud.core.notes.ChatPolicy
+import de.corespace.shroud.core.notes.NotesIdentity
+import de.corespace.shroud.core.notes.NotesPolicy
 import de.corespace.shroud.core.transcription.TranscriptionModelId
 import de.corespace.shroud.core.transcription.test.TestTranscription
 import de.corespace.shroud.core.voice.AudioFilePlaybackCoordinator
@@ -67,7 +70,6 @@ import java.util.UUID
  */
 interface ConversationBackend {
     val myUserId: UUID?
-    fun isNotesChat(peer: UUID): Boolean
 
     /** Thread key → messages, oldest first (`MessagingController.threads`); read for the opening value. */
     val threads: StateFlow<Map<UUID, List<ChatMessage>>>
@@ -149,7 +151,6 @@ private class ContainerConversationBackend(
     private val messaging: MessagingController get() = container.messaging.controller
 
     override val myUserId: UUID? get() = messaging.myUserId
-    override fun isNotesChat(peer: UUID): Boolean = messaging.isNotesChat(peer)
     override val threads get() = messaging.threads
     override fun thread(peer: UUID): Flow<List<ChatMessage>> = messaging.thread(peer)
     override val presence get() = container.contacts.controller.presence
@@ -299,8 +300,11 @@ class ConversationViewModel(
     now: () -> Long = { SystemClock.uptimeMillis() },
     val tapClaim: TapClaim = TapClaim(now),
 ) : BubbleContext {
-    /** Notes to me: no presence, receipts, typing or calls (CV:154-156). */
-    val isNotes: Boolean = backend.isNotesChat(peer)
+    /** Notes to me (the self conversation): its own header, avatar and copy (CV:154-156). */
+    val isNotes: Boolean = NotesIdentity.isNotes(peer)
+
+    /** What this chat offers: Notes switches receipts, typing, presence, calls and delete-for-everyone off. */
+    val policy: ChatPolicy = NotesPolicy.policyFor(peer)
 
     /** The audio-file player behind the now-playing bar (docs/file-sharing.md §11.6). */
     val audioFiles: AudioFilePlaybackCoordinator? get() = backend.audioFiles
@@ -437,10 +441,10 @@ class ConversationViewModel(
     init {
         scope.launch { backend.thread(peer).collect(::onThreadChanged) }
         scope.launch {
-            backend.peerActivities.map { if (isNotes) null else it[peer] }.distinctUntilChanged().collect { peerActivity = it }
+            backend.peerActivities.map { if (policy.sendsTyping) it[peer] else null }.distinctUntilChanged().collect { peerActivity = it }
         }
         scope.launch {
-            backend.presence.map { if (isNotes) null else it[peer] }.distinctUntilChanged().collect { presence = it }
+            backend.presence.map { if (policy.showsPresence) it[peer] else null }.distinctUntilChanged().collect { presence = it }
         }
         scope.launch { backend.isOffline.collect { isOffline = it } }
         scope.launch { backend.mediaTransfers.collect { transfers = it } }
@@ -528,7 +532,7 @@ class ConversationViewModel(
         compose.onLeave(profilePushed)
         backend.stopVoicePlayback()
         menu.clear()
-        if (!isNotes) {
+        if (policy.sendsTyping) {
             backend.setTyping(peer, false)
             backend.setRecording(peer, false)
         }
@@ -797,8 +801,8 @@ class ConversationViewModel(
 
     // ---- Header (CV:154-200, 703-833) ------------------------------------------------------------------
 
-    /** The peer is online; never in Notes (`isOnline`, CV:162-164). */
-    val isOnline: Boolean get() = !isNotes && presence?.online == true
+    /** The peer is online; never in a chat without presence, as Notes (`isOnline`, CV:162-164). */
+    val isOnline: Boolean get() = policy.showsPresence && presence?.online == true
 
     /** The top bar's contents at [now] in the device's zone, locale and clock (`presenceLabel`, CV:167-175). */
     fun headerState(now: Instant, zone: ZoneId, locale: Locale, is24h: Boolean): ConversationHeaderState {
@@ -807,8 +811,9 @@ class ConversationViewModel(
             title = username,
             avatarSeed = AvatarPalette.seed(username, peer),
             isNotes = isNotes,
+            allowsCalls = policy.allowsCalls,
             subtitle = ConversationPresence.label(isNotes, activity, presence, isOffline, now, zone, locale, is24h),
-            subtitleIsAccent = ConversationPresence.isAccent(isNotes, activity, presence),
+            subtitleIsAccent = ConversationPresence.isAccent(policy.showsPresence, activity, presence),
             isOnline = isOnline,
             activity = activity,
         )

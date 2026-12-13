@@ -194,7 +194,7 @@ internal fun ThreadList(
     val myUserId = vm.myUserId
     val items = remember(timeline, quoted, tail, transfers, highlighted, activity, header, myUserId) {
         Timeline.threadItems(timeline, activity, header) { message ->
-            MessageRows.model(message, vm.isNotes, vm.username, myUserId, quoted, transfers, tail, highlighted)
+            MessageRows.model(message, vm.policy.showsReceipts, vm.username, myUserId, quoted, transfers, tail, highlighted)
         }
     }
     val arrivals = remember { ArrivalTracker() }

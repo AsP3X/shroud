@@ -45,6 +45,8 @@ import de.corespace.shroud.core.model.ChatPeerActivity
 import de.corespace.shroud.core.model.Haptic
 import de.corespace.shroud.core.net.CallModality
 import de.corespace.shroud.core.net.PresenceDto
+import de.corespace.shroud.core.notes.ChatPolicy
+import de.corespace.shroud.core.notes.NotesPresentation
 import de.corespace.shroud.ui.components.ContextMenu
 import de.corespace.shroud.ui.components.GlassBarButton
 import de.corespace.shroud.ui.components.GlassBarGroup
@@ -77,7 +79,7 @@ import java.util.Locale
  */
 object ConversationPresence {
     /** Notes are sealed to the account and sync to its devices: the line says who can read them (CV:168-169). */
-    const val NOTES = "Only you · end-to-end encrypted"
+    const val NOTES = NotesPresentation.SUBTITLE
     const val ONLINE = "online"
     const val OFFLINE_LOCAL_COPY = "offline · local copy"
 
@@ -106,9 +108,12 @@ object ConversationPresence {
         else -> ChatListFormatting.presenceLabel(presence, now, zone, locale, is24h) ?: UNKNOWN
     }
 
-    /** The subtitle is accent while the peer is online or doing something, `textSecondary` otherwise (CV:198-200). */
-    fun isAccent(isNotes: Boolean, activity: ChatPeerActivity?, presence: PresenceDto?): Boolean =
-        !isNotes && (activity != null || presence?.online == true)
+    /**
+     * The subtitle is accent while the peer is online or doing something, `textSecondary` otherwise
+     * (CV:198-200); never in a chat without presence (Notes, [ChatPolicy.showsPresence]).
+     */
+    fun isAccent(showsPresence: Boolean, activity: ChatPeerActivity?, presence: PresenceDto?): Boolean =
+        showsPresence && (activity != null || presence?.online == true)
 }
 
 /** What the header draws (all of it the view model's). */
@@ -118,6 +123,8 @@ data class ConversationHeaderState(
     /** The avatar's gradient seed (`AvatarPalette.seed`, the username as on iOS). */
     val avatarSeed: String,
     val isNotes: Boolean,
+    /** Video and Call show (off in Notes, [ChatPolicy.allowsCalls]). */
+    val allowsCalls: Boolean,
     val subtitle: String,
     val subtitleIsAccent: Boolean,
     val isOnline: Boolean,
@@ -170,7 +177,7 @@ fun ConversationHeader(
             trailing = {
                 if (state.isNotes) {
                     NotesMoreMenu(onDeleteAllNotes)
-                } else {
+                } else if (state.allowsCalls) {
                     GlassBarGroup {
                         GlassBarButton(
                             icon = ShroudIcons.Video,
@@ -187,7 +194,7 @@ fun ConversationHeader(
                     }
                 }
             },
-            sideReserve = GlassBarMetrics.sideReserve(if (state.isNotes) 1 else 2),
+            sideReserve = GlassBarMetrics.sideReserve(if (state.allowsCalls) 2 else 1),
         )
     }
 }

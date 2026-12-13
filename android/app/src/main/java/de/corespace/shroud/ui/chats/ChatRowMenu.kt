@@ -2,6 +2,7 @@ package de.corespace.shroud.ui.chats
 
 import androidx.compose.ui.graphics.vector.ImageVector
 import de.corespace.shroud.core.model.MuteDuration
+import de.corespace.shroud.core.notes.NotesPolicy
 import de.corespace.shroud.ui.components.MenuAction
 import de.corespace.shroud.ui.theme.ShroudIcons
 
@@ -43,9 +44,10 @@ object ChatRowMenu {
     /** The items for [row], in iOS order. */
     fun items(row: ChatRowModel): List<ChatRowMenuItem> {
         if (row.isNotes) return listOf(ChatRowMenuItem.DeleteAllNotes)
+        val policy = NotesPolicy.policyFor(row.peerId)
         return buildList {
-            if ((row.unreadCount ?: 0) > 0) add(ChatRowMenuItem.MarkAsRead)
-            add(if (row.isMuted) ChatRowMenuItem.Unmute else ChatRowMenuItem.Mute)
+            if (policy.countsUnread && (row.unreadCount ?: 0) > 0) add(ChatRowMenuItem.MarkAsRead)
+            if (policy.allowsMute) add(if (row.isMuted) ChatRowMenuItem.Unmute else ChatRowMenuItem.Mute)
             add(ChatRowMenuItem.DeleteChat)
         }
     }

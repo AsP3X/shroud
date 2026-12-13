@@ -301,7 +301,7 @@ class DeleteEngineTest {
     fun savedMessagesOnlyAcceptMe() = engineTest {
         val deletes = engine()
         assertEquals(
-            ChatDeleteOutcome.Failed("Saved Messages can only be deleted for you."),
+            ChatDeleteOutcome.Failed("Notes can only be deleted for you."),
             deletes.deleteConversation(NotesIdentity.STORE_KEY, ConversationDeleteScope.Everyone),
         )
         assertTrue(backend.deletedConversations.isEmpty())

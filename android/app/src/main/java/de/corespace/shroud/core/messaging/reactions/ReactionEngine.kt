@@ -19,6 +19,8 @@ import de.corespace.shroud.core.net.ConversationItemDto
 import de.corespace.shroud.core.net.ReactionDto
 import de.corespace.shroud.core.net.ReactionWriteResult
 import de.corespace.shroud.core.net.wire.MessageReactionPayload
+import de.corespace.shroud.core.notes.NotesIdentity
+import de.corespace.shroud.core.notes.NotesPolicy
 import de.corespace.shroud.core.notifications.NotificationKind
 import de.corespace.shroud.core.realtime.RealtimeEvent
 import de.corespace.shroud.core.storage.StorageSeal
@@ -130,7 +132,7 @@ class ReactionEngine(
      */
     override fun canReact(message: ChatMessage): Boolean =
         !message.deleted &&
-            !state.isNotes(message.peerUserId) &&
+            NotesPolicy.policyFor(message.peerUserId).allowsReactions &&
             !message.pendingSync &&
             message.receipt != ReceiptStatus.Sending &&
             message.receipt != ReceiptStatus.Failed &&
@@ -255,7 +257,7 @@ class ReactionEngine(
         val baseSeq = base?.takeIf { it.isLive }?.seq ?: 0
         if (intent.emojis.isEmpty()) return deps.api.deleteReaction(token, messageId, baseSeq)
         val plaintext = MessageReactionPayload.make(intent.emojis, messageId).encoded()
-        val peerPublic = if (state.isNotes(intent.storePeer)) {
+        val peerPublic = if (NotesIdentity.isNotes(intent.storePeer)) {
             deps.ourPublicKey() ?: throw CryptoError.Locked
         } else {
             deps.peerIdentities().publicKeyForSending(state.apiPeer(intent.storePeer))
@@ -456,7 +458,7 @@ class ReactionEngine(
         val heldById = HashMap<UUID, ChatMessage>()
         for (message in held) heldById.putIfAbsent(message.id, message)
         // Only the two people in this chat react in it (in Notes, only us) (MC:5455-5456).
-        val reactors = if (state.isNotes(storePeer)) setOf(me) else setOf(me, storePeer)
+        val reactors = if (NotesIdentity.isNotes(storePeer)) setOf(me) else setOf(me, storePeer)
         val generation = state.lockGeneration
         // Decrypt first, then apply to the thread as it is by then (MC:5457-5463).
         val opened = ArrayList<Pair<UUID, MessageReaction>>()
@@ -529,7 +531,7 @@ class ReactionEngine(
         if (messageSenderId != null && messageSenderId != me) return
         if (!added && dto.ciphertext != null) return
         val host = host()
-        if (added && dto.ciphertext != null && storePeer != null && !state.isNotes(storePeer)) {
+        if (added && dto.ciphertext != null && storePeer != null && NotesPolicy.policyFor(storePeer).allowsReactions) {
             deps.notifier()?.announce(
                 kind = NotificationKind.Reaction,
                 peerUserId = storePeer,
@@ -678,7 +680,7 @@ class ReactionEngine(
      * saved → the local mark is forgotten so the badge comes back and the next open retries.
      */
     override fun markSeen(storePeer: UUID, upTo: Long?) {
-        if (state.isNotes(storePeer)) return
+        if (!NotesPolicy.policyFor(storePeer).allowsReactions) return
         val token = state.session?.token ?: return
         val host = host()
         val listed = host.conversations.firstOrNull { it.peer.id == storePeer }?.reactionSeq ?: 0

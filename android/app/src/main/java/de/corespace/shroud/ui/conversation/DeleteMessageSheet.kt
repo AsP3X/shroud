@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.net.MessageDeleteScope
+import de.corespace.shroud.core.notes.ChatPolicy
 import de.corespace.shroud.ui.components.ActionSheet
 import de.corespace.shroud.ui.components.ActionSheetItem
 import de.corespace.shroud.ui.conversation.menu.MessageActions
@@ -28,12 +29,13 @@ object DeleteMessageCopy {
     data class Option(val title: String, val scope: MessageDeleteScope)
 
     /**
-     * "Delete for everyone" only when the server would accept it (sender, sent, not a note), then
-     * "Delete for me" — just "Delete" in Notes (`ConversationView.swift:229-244`); both destructive.
+     * "Delete for everyone" only when the server would accept it (sender, sent, a chat that has it),
+     * then "Delete for me" — just "Delete" where [policy] has no delete for everyone, as in Notes
+     * (`ConversationView.swift:229-244`); both destructive.
      */
-    fun options(message: ChatMessage, isNotes: Boolean): List<Option> = buildList {
-        if (MessageActions.canDeleteForEveryone(message, isNotes)) add(Option(FOR_EVERYONE, MessageDeleteScope.Everyone))
-        add(Option(if (isNotes) NOTE else FOR_ME, MessageDeleteScope.Me))
+    fun options(message: ChatMessage, policy: ChatPolicy): List<Option> = buildList {
+        if (MessageActions.canDeleteForEveryone(message, policy)) add(Option(FOR_EVERYONE, MessageDeleteScope.Everyone))
+        add(Option(if (policy.allowsDeleteForEveryone) FOR_ME else NOTE, MessageDeleteScope.Me))
     }
 }
 
@@ -46,7 +48,7 @@ object DeleteMessageCopy {
 @Composable
 fun DeleteMessageSheet(
     pending: ChatMessage?,
-    isNotes: Boolean,
+    policy: ChatPolicy,
     onDelete: (ChatMessage, MessageDeleteScope) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -56,7 +58,7 @@ fun DeleteMessageSheet(
     val items = if (message == null) {
         emptyList()
     } else {
-        DeleteMessageCopy.options(message, isNotes).map { option ->
+        DeleteMessageCopy.options(message, policy).map { option ->
             ActionSheetItem(option.title, destructive = true) { onDelete(message, option.scope) }
         }
     }

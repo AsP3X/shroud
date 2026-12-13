@@ -10,6 +10,7 @@ import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ContentType
 import de.corespace.shroud.core.net.ListMessagesResponse
+import de.corespace.shroud.core.net.wire.MessageTextPayload
 import de.corespace.shroud.core.notifications.NotificationKind
 import de.corespace.shroud.core.realtime.RealtimeEvent
 import de.corespace.shroud.testing.FakeAppClock
@@ -936,6 +937,134 @@ class MessagingControllerTest {
         assertEquals(4, controller.conversations.value.single().unseenReactions)
         controller.networkLost()
         assertTrue(controller.isOffline.value)
+    }
+
+    // --- Notes from my other devices (NotesIngest) ---------------------------------------------------
+
+    private val selfChat = UUID.fromString("aaaaaaaa-0000-4000-8000-000000000001")
+
+    private fun hydrateNotes(vararg notes: ChatMessage) {
+        store.hydrated = HydratedMessages(RosterSnapshot(emptyList(), emptyList(), emptyList(), emptyMap()), mapOf(NotesIdentity.STORE_KEY to notes.toList()))
+    }
+
+    private fun note(text: String, kind: ChatMessageKind = ChatMessageKind.Text) =
+        ChatMessage(UUID.randomUUID(), NotesIdentity.STORE_KEY, me, text, Instant.parse("2026-09-24T11:00:00Z"), isMine = true, kind = kind)
+
+    /** The bug from the spec: a note written on another device shows in Notes, once, never under my own id. */
+    @Test
+    fun aNoteFromMyOtherDeviceFilesUnderNotesOnce() = engineTest {
+        val controller = controller()
+        controller.start()
+        runCurrent()
+        val dto = Dtos.message(sender = me, conversation = selfChat, ciphertext = Dtos.sealed(MessageTextPayload.wire("milk", null, null, me)))
+
+        repeat(2) {
+            socket.eventsFlow.tryEmit(RealtimeEvent.MessageNew(dto))
+            runCurrent()
+        }
+
+        val thread = controller.threads.value[NotesIdentity.STORE_KEY]!!
+        assertEquals(listOf(dto.id), thread.map { it.id })
+        assertEquals("milk", thread.single().text)
+        assertNull(controller.threads.value[me])
+        assertEquals(selfChat, controller.notes.tracker.known)
+        assertTrue(notifier.announcements.isEmpty())
+        assertTrue(backend.delivered.isEmpty())
+        controller.stop(wipeDisk = false)
+    }
+
+    /** Review Focus 1: my message to a brand-new peer from another device is not filed as a note. */
+    @Test
+    fun myMessageToANewPeerFromAnotherDeviceIsNotANote() = engineTest {
+        val controller = controller()
+        controller.start()
+        runCurrent()
+        val bob = UUID.randomUUID()
+        val dto = Dtos.message(sender = me, conversation = UUID.randomUUID(), ciphertext = Dtos.sealed(MessageTextPayload.wire("hi Bob", null, null, bob)))
+
+        socket.eventsFlow.tryEmit(RealtimeEvent.MessageNew(dto))
+        runCurrent()
+
+        assertEquals(emptyList<ChatMessage>(), controller.threads.value[NotesIdentity.STORE_KEY])
+        assertNull(controller.notes.tracker.known)
+        controller.stop(wipeDisk = false)
+    }
+
+    /** A note deleted on another device leaves without a tombstone; one never held changes nothing (Review Focus 4). */
+    @Test
+    fun aNoteDeletedOnAnotherDeviceGoesAndAnUnknownOneIsANoOp() = engineTest {
+        val kept = note("kept")
+        val gone = note("gone")
+        hydrateNotes(kept, gone)
+        val controller = controller()
+        controller.start()
+        runCurrent()
+        val calls = backend.conversationsCalls
+        val writes = store.persistedThreads.size
+
+        socket.eventsFlow.tryEmit(RealtimeEvent.MessageDeleted(UUID.randomUUID(), selfChat, scope = "me"))
+        runCurrent()
+        assertEquals(listOf(kept, gone), controller.threads.value[NotesIdentity.STORE_KEY])
+        assertEquals("no refresh", calls, backend.conversationsCalls)
+        assertEquals("no write", writes, store.persistedThreads.size)
+        assertTrue(notifier.cleared.isEmpty())
+
+        socket.eventsFlow.tryEmit(RealtimeEvent.MessageDeleted(gone.id, selfChat, scope = "me"))
+        runCurrent()
+        assertEquals(listOf(kept), controller.threads.value[NotesIdentity.STORE_KEY])
+        assertTrue(controller.notes.isDeleted(gone.id))
+        assertEquals(calls, backend.conversationsCalls)
+        controller.stop(wipeDisk = false)
+    }
+
+    /** A transcript shared for a Notes voice note on another device fills that note, under Notes. */
+    @Test
+    fun aLiveTranscriptForANotesVoiceNoteAttachesUnderNotes() = engineTest {
+        val voice = note("Voice message", ChatMessageKind.Voice)
+        hydrateNotes(voice)
+        val controller = controller()
+        controller.start()
+        runCurrent()
+
+        socket.eventsFlow.tryEmit(RealtimeEvent.MessageNew(annotation(voice.id, "pick up milk", sender = me, chat = selfChat)))
+        runCurrent()
+
+        assertEquals("pick up milk", controller.threads.value[NotesIdentity.STORE_KEY]!!.single().transcript)
+        assertNull(controller.threads.value[me])
+        controller.stop(wipeDisk = false)
+    }
+
+    /** A note deleted here never comes back through the echo of its send or a late live event. */
+    @Test
+    fun aDeletedNoteDoesNotComeBackLive() = engineTest {
+        val gone = note("gone")
+        hydrateNotes(gone)
+        val controller = controller()
+        controller.start()
+        runCurrent()
+        controller.notes.removeLocally(gone.id)
+
+        socket.eventsFlow.tryEmit(RealtimeEvent.MessageNew(Dtos.message(id = gone.id, sender = me, conversation = selfChat, ciphertext = Dtos.sealed("gone"))))
+        runCurrent()
+
+        assertEquals(emptyList<ChatMessage>(), controller.threads.value[NotesIdentity.STORE_KEY])
+        assertNull(controller.threads.value[me])
+        controller.stop(wipeDisk = false)
+    }
+
+    /** "Delete All Notes" on another device (the self conversation deleted) empties Notes here. */
+    @Test
+    fun deleteAllNotesOnAnotherDeviceClearsNotes() = engineTest {
+        hydrateNotes(note("one"), note("two"))
+        val controller = controller()
+        controller.start()
+        runCurrent()
+
+        socket.eventsFlow.tryEmit(RealtimeEvent.ConversationDeleted(me, me, selfChat, "me", clearedForPeer = false))
+        runCurrent()
+
+        assertEquals(emptyList<ChatMessage>(), controller.threads.value[NotesIdentity.STORE_KEY])
+        controller.stop(wipeDisk = false)
     }
 
     private fun annotation(target: UUID, text: String, sender: UUID = peer, chat: UUID = conversation) = Dtos.message(

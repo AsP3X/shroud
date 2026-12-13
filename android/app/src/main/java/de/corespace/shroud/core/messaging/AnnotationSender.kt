@@ -132,7 +132,7 @@ class AnnotationSender internal constructor(
      */
     internal suspend fun send(text: String, voiceId: UUID, storePeer: UUID) {
         val note = state.messages(storePeer)?.firstOrNull { it.id == voiceId } ?: return
-        if (state.isNotes(storePeer) && note.mediaObjectId == null) return
+        if (NotesIdentity.isNotes(storePeer) && note.mediaObjectId == null) return
         if (note.deleted || note.pendingSync || note.receipt == ReceiptStatus.Sending || note.receipt == ReceiptStatus.Failed) return
         if (!deps.isOnline()) return
         val token = state.session?.token ?: return
