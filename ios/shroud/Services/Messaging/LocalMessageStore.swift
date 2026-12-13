@@ -12,7 +12,7 @@ import Foundation
 /// Migrates monolithic `snapshot.sealed` / `snapshot.json` once. Requires `historyKey`.
 struct LocalMessageStore: Sendable {
     static let retentionDays: Int = 90
-    nonisolated static let notesPeerID = UUID(uuidString: "00000000-0000-4000-8000-6E6F74657321")!
+    nonisolated static let notesPeerID = NotesIdentity.storeKey
 
     private let fileManager: FileManager
 
