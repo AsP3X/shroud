@@ -167,17 +167,24 @@ struct ConversationView: View {
         VoiceTranscriptDisclosure.tail(of: messages)
     }
 
+    /// Notes (the self conversation): its own header, avatar and copy.
     private var isNotes: Bool {
-        messaging.isNotesChat(peerUserID)
+        NotesIdentity.isNotes(peerUserID)
+    }
+
+    /// What this chat offers: Notes switches receipts, typing, presence, calls and
+    /// delete-for-everyone off (`NotesPolicy`).
+    private var policy: ChatPolicy {
+        NotesPolicy.policy(for: peerUserID)
     }
 
     private var peerActivity: ChatPeerActivity? {
-        guard !isNotes else { return nil }
+        guard policy.sendsTyping else { return nil }
         return messaging.peerActivity(for: peerUserID)
     }
 
     private var isOnline: Bool {
-        !isNotes && messaging.presenceByUser[peerUserID]?.online == true
+        policy.showsPresence && messaging.presenceByUser[peerUserID]?.online == true
     }
 
     private var presenceLabel: String {
@@ -256,7 +263,7 @@ struct ConversationView: View {
                         performDelete(pending.message, scope: .everyone)
                     }
                 }
-                Button(isNotes ? "Delete" : "Delete for me", role: .destructive) {
+                Button(policy.allowsDeleteForEveryone ? "Delete for me" : "Delete", role: .destructive) {
                     performDelete(pending.message, scope: .me)
                 }
                 Button("Cancel", role: .cancel) { pendingDelete = nil }
@@ -390,7 +397,7 @@ struct ConversationView: View {
                         onRecordSend: sendRecording,
                         onDraftChange: { text in
                             linkComposer.draftChanged(text)
-                            if !isNotes {
+                            if policy.sendsTyping {
                                 // Keepalive and idle timing live in `MessagingController`.
                                 messaging.setTyping(
                                     peerUserID: peerUserID,
@@ -468,7 +475,7 @@ struct ConversationView: View {
                 AudioFilePlayer.shared.onFinished = nil
                 VoicePlaybackCoordinator.shared.noteFollowing = nil
                 menuAnimationTask?.cancel()
-                if !isNotes {
+                if policy.sendsTyping {
                     messaging.setTyping(peerUserID: peerUserID, isTyping: false)
                     messaging.setRecording(peerUserID: peerUserID, isRecording: false)
                 }
@@ -482,7 +489,7 @@ struct ConversationView: View {
                 AudioFilePlayer.shared.stop()
             }
             .onChange(of: voiceRecorder.isRecording) { _, recording in
-                if !isNotes {
+                if policy.sendsTyping {
                     messaging.setRecording(peerUserID: peerUserID, isRecording: recording)
                 }
             }
@@ -816,7 +823,7 @@ struct ConversationView: View {
     /// Agent: RETURNS the bar row; presence animation lives on the centre block.
     private var topChrome: some View {
         // Notes has one control per side, so its centre may use the width the calls would take.
-        GlassBarRow(sideReserve: GlassBarMetrics.sideReserve(controls: isNotes ? 1 : 2)) {
+        GlassBarRow(sideReserve: GlassBarMetrics.sideReserve(controls: policy.allowsCalls ? 2 : 1)) {
             GlassBarButton(systemImage: "chevron.left") {
                 if let onBack {
                     onBack()
@@ -828,7 +835,7 @@ struct ConversationView: View {
         } center: {
             headerContact
         } trailing: {
-            if !isNotes {
+            if policy.allowsCalls {
                 GlassBarGroup {
                     GlassBarButton(systemImage: "video.fill", haptic: .medium) {
                         startCall(.video)
@@ -1512,7 +1519,7 @@ struct ConversationView: View {
         let morph = SendMorph(
             text: trimmed,
             time: time,
-            receipt: isNotes ? .sent : .sending,
+            receipt: policy.showsReceipts ? .sending : .sent,
             layout: SendMorphTiming.layout(
                 text: trimmed,
                 time: time,
@@ -1539,7 +1546,7 @@ struct ConversationView: View {
         else { return }
         sendMorph?.messageID = id
         sendMorph?.time = messaging.clockTimeLabel(for: message.createdAt)
-        sendMorph?.receipt = isNotes ? .sent : message.receipt
+        sendMorph?.receipt = policy.showsReceipts ? message.receipt : .sent
     }
 
     /// The bound row reported where it sits: fly there, and hand over once the spring has settled.
@@ -1653,7 +1660,7 @@ struct ConversationView: View {
         do {
             try await voiceRecorder.start()
             Haptics.impact(.medium)
-            if !isNotes {
+            if policy.sendsTyping {
                 messaging.setRecording(peerUserID: peerUserID, isRecording: true)
             }
             // With automatic transcription on, recording is a clear signal the user wants a
@@ -1677,7 +1684,7 @@ struct ConversationView: View {
 
     private func cancelRecording() {
         voiceRecorder.cancel()
-        if !isNotes {
+        if policy.sendsTyping {
             messaging.setRecording(peerUserID: peerUserID, isRecording: false)
         }
     }
@@ -1703,7 +1710,7 @@ struct ConversationView: View {
             do {
                 // Synchronous up to its first suspension: the recorder reads as stopped from here.
                 let notes = try await voiceRecorder.finish()
-                if !isNotes {
+                if policy.sendsTyping {
                     messaging.setRecording(peerUserID: peerUserID, isRecording: false)
                 }
                 guard !notes.isEmpty else {
@@ -1712,7 +1719,7 @@ struct ConversationView: View {
                     return
                 }
                 Haptics.impact(.light)
-                if !isNotes {
+                if policy.sendsTyping {
                     messaging.setTyping(peerUserID: peerUserID, isTyping: false)
                 }
                 // Only if the quote is still the one the take was recorded under.
@@ -1933,7 +1940,7 @@ struct ConversationView: View {
                 time: messaging.clockTimeLabel(for: message.createdAt),
                 isMine: message.isMine,
                 isDeleted: message.deleted,
-                receipt: isNotes ? .sent : message.receipt,
+                receipt: policy.showsReceipts ? message.receipt : .sent,
                 frameReportID: message.id,
                 reply: reply,
                 onReplyTap: message.replyTo.map { reference in
@@ -2306,7 +2313,7 @@ struct ConversationView: View {
         let message = session.message
         let live = liveMessage(message)
         // Your own message's ticks, spelled out; a note has no reader, a tombstone no receipt.
-        let receipt: MessageReceiptStatus? = live.isMine && !isNotes && !live.deleted ? live.receipt : nil
+        let receipt: MessageReceiptStatus? = live.isMine && policy.showsReceipts && !live.deleted ? live.receipt : nil
         // Only what this message can do: no Reply before it is sent, no Copy of a stand-in.
         let primaryActions = MessageMenuAction.primary(
             canReply: live.canBeQuoted,
@@ -2562,7 +2569,7 @@ struct ConversationView: View {
     /// Delete-for-everyone is the sender's call only, and only once the server has the
     /// message — the server rejects anything else.
     private func canDeleteForEveryone(_ message: MessagingController.ChatMessage) -> Bool {
-        !isNotes
+        policy.allowsDeleteForEveryone
             && message.isMine
             && !message.deleted
             && !message.pendingSync

@@ -113,6 +113,8 @@ final class MessagingController {
     private let local = MessagingLocalRepository()
     /// Notes sync state: history pages, sent notes and deletes (`NotesSync`). Session memory only.
     @ObservationIgnored private(set) lazy var notesSync = NotesSync(host: self, tracker: SelfConversationTracker())
+    /// Routes live socket events into Notes before the peer-chat handlers see them.
+    @ObservationIgnored private lazy var notesIngest = NotesIngest(tracker: notesSync.tracker, sync: notesSync)
     /// `prepareCachedState()` already loaded the sealed cache; the next `start()` skips it.
     private var hydratedAheadOfStart = false
     private let connectivity = ConnectivityMonitor()
@@ -486,10 +488,6 @@ final class MessagingController {
     var myUserID: UUID? { sessionController?.userID }
     var myUsername: String? { sessionController?.username }
 
-    func isNotesChat(_ peerID: UUID) -> Bool {
-        NotesIdentity.isNotes(peerID)
-    }
-
     func bind(session: SessionController, crypto: CryptoController, calls: CallController? = nil) {
         sessionController = session
         cryptoController = crypto
@@ -694,7 +692,7 @@ final class MessagingController {
             await refreshConversations()
             await refreshPrivacySettings()
             await refreshServerConfig()
-            if let peer = activePeerID, !isNotesChat(peer) {
+            if let peer = activePeerID, !NotesIdentity.isNotes(peer) {
                 await loadThread(peerUserID: peer, reconcile: true)
             }
             await flushPendingSends()
@@ -768,7 +766,7 @@ final class MessagingController {
         Task {
             await refreshContacts(force: true)
             await refreshConversations(force: true)
-            if let peer = activePeerID, !isNotesChat(peer) {
+            if let peer = activePeerID, !NotesIdentity.isNotes(peer) {
                 await loadThread(peerUserID: peer, reconcile: true)
             }
             await flushPendingSends()
@@ -812,14 +810,14 @@ final class MessagingController {
                 // does not stay until the next safety poll.
                 if !wsUp || self.isOffline {
                     await self.refreshConversations()
-                    if let peer = self.activePeerID, !self.isNotesChat(peer) {
+                    if let peer = self.activePeerID, !NotesIdentity.isNotes(peer) {
                         await self.loadThread(peerUserID: peer, reconcile: true)
                     }
                     await self.flushPendingSends()
                 } else if tick % 5 == 0 {
                     // ~15s backup while realtime is healthy
                     await self.refreshConversations()
-                    if let peer = self.activePeerID, !self.isNotesChat(peer) {
+                    if let peer = self.activePeerID, !NotesIdentity.isNotes(peer) {
                         await self.loadThread(peerUserID: peer)
                     }
                 }
@@ -1150,7 +1148,7 @@ final class MessagingController {
               sessionController?.userID != nil,
               cryptoController?.material != nil
         else {
-            if isNotesChat(peerUserID), threads[peerUserID] == nil {
+            if NotesIdentity.isNotes(peerUserID), threads[peerUserID] == nil {
                 threads[peerUserID] = []
             }
             return
@@ -1158,10 +1156,10 @@ final class MessagingController {
 
         if activate {
             if activePeerID != peerUserID { activePeerID = peerUserID }
-            if !isNotesChat(peerUserID), unreadCountByPeer[peerUserID] != 0 {
+            if NotesPolicy.policy(for: peerUserID).countsUnread, unreadCountByPeer[peerUserID] != 0 {
                 unreadCountByPeer[peerUserID] = 0
             }
-            if !isNotesChat(peerUserID) { didReadChat(peerUserID) }
+            if NotesPolicy.policy(for: peerUserID).showsReceipts { didReadChat(peerUserID) }
         }
 
         // Notes UI peer is a sentinel; API peer is the signed-in user (the self conversation).
@@ -1170,7 +1168,7 @@ final class MessagingController {
         } ?? peerUserID
         let storePeer = peerUserID
         let taskKey = storePeer
-        if isNotesChat(storePeer) {
+        if NotesIdentity.isNotes(storePeer) {
             // Retry server deletes still owed, beside the load rather than in front of it: their
             // ids stay out of the pages meanwhile (`absorbHistoryPage`).
             Task { [weak self] in await self?.notesSync.flushPendingDeletes() }
@@ -1253,7 +1251,8 @@ final class MessagingController {
         me: UUID,
         material: IdentityKeyMaterial
     ) async throws -> HistoryPage {
-        let isNotes = isNotesChat(storePeerID)
+        let isNotes = NotesIdentity.isNotes(storePeerID)
+        let policy = NotesPolicy.policy(for: storePeerID)
         let cutoff = retentionCutoff
         let response = try await messagesService.listMessages(
             peerUserID: apiPeerID,
@@ -1283,7 +1282,7 @@ final class MessagingController {
             // Delivery acks only for the peer's messages: one the server lists here under anyone
             // else's name, or whose sealed recipient is someone else, was not delivered to this
             // chat (security audit M7).
-            let inbound = !isNotes && dto.senderUserId == apiPeerID && !decoded.refused
+            let inbound = policy.showsReceipts && dto.senderUserId == apiPeerID && !decoded.refused
             if dto.contentType == MessageAnnotation.contentType {
                 // Not a bubble: it attaches to a message; folded in after the merge.
                 if let shared = MessageAnnotation.parseTranscript(message.text) {
@@ -1296,7 +1295,7 @@ final class MessagingController {
             }
             // Notes are re-keyed when the page is published (`NotesSync.absorbHistoryPage`).
             // Drop over-retention early so we don't publish then strip.
-            if !isNotes, message.createdAt < cutoff, !message.pendingSync {
+            if policy.prunedByRetention, message.createdAt < cutoff, !message.pendingSync {
                 continue
             }
             page.messages.append(message)
@@ -1347,7 +1346,7 @@ final class MessagingController {
     private func publishHistoryPage(_ page: HistoryPage, storePeerID: UUID) {
         // Notes: re-keyed now, after every await, so a note deleted while the page was in
         // flight is left out rather than brought back (`NotesSync.absorbHistoryPage`).
-        let decoded = isNotesChat(storePeerID)
+        let decoded = NotesIdentity.isNotes(storePeerID)
             ? notesSync.absorbHistoryPage(page.messages, conversationID: page.conversationID)
             : page.messages
         let currentThread = threads[storePeerID] ?? []
@@ -1419,7 +1418,7 @@ final class MessagingController {
               let material = cryptoController?.material
         else { return }
 
-        let isNotes = isNotesChat(storePeerID)
+        let policy = NotesPolicy.policy(for: storePeerID)
         let held = (threads[storePeerID] ?? []).filter { !$0.pendingSync }
         let known = Set(held.map(\.id))
         // Oldest message already on this device. A reconcile walks until a page covers it.
@@ -1471,7 +1470,7 @@ final class MessagingController {
             }
 
             // Delivery acks after the visible thread is populated (don't stall first paint).
-            if !isNotes {
+            if policy.showsReceipts {
                 for id in pendingDeliveryIDs {
                     try? await messagesService.markDelivered(messageID: id, token: token)
                 }
@@ -1480,6 +1479,8 @@ final class MessagingController {
                 if activePeerID == storePeerID {
                     didReadChat(storePeerID)
                 }
+            }
+            if policy.showsPresence {
                 if let presence = try? await contactsService.presence(
                     userID: apiPeerID,
                     token: token
@@ -1576,7 +1577,7 @@ final class MessagingController {
             if page.older == nil || (threads[storePeerID]?.count ?? 0) >= Self.historyMaxMessages {
                 olderHistoryExhausted.insert(storePeerID)
             }
-            if !isNotesChat(storePeerID) {
+            if NotesPolicy.policy(for: storePeerID).showsReceipts {
                 for id in page.inboundIDs where !known.contains(id) {
                     try? await messagesService.markDelivered(messageID: id, token: token)
                 }
@@ -1636,7 +1637,7 @@ final class MessagingController {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        if isNotesChat(peerUserID) {
+        if NotesIdentity.isNotes(peerUserID) {
             // Notes sync as text, so their preview is always the inline (small) one.
             await appendAndSyncNote(
                 text: trimmed,
@@ -1859,7 +1860,7 @@ final class MessagingController {
     /// The server call goes first: `.me` is durable as a hide row, so applying it locally
     /// before the round-trip would let the next history page resurrect the bubble.
     func deleteMessage(_ message: ChatMessage, scope: MessageDeleteScope) async -> String? {
-        if isNotesChat(message.peerUserID) {
+        if NotesIdentity.isNotes(message.peerUserID) {
             return await deleteNote(message)
         }
 
@@ -2009,8 +2010,8 @@ final class MessagingController {
         peerUserID: UUID,
         scope: ConversationDeleteScope
     ) async -> ChatDeleteOutcome {
-        let isNotes = isNotesChat(peerUserID)
-        if isNotes, scope == .everyone {
+        let isNotes = NotesIdentity.isNotes(peerUserID)
+        if !NotesPolicy.policy(for: peerUserID).allowsDeleteForEveryone, scope == .everyone {
             return .failed("Saved Messages can only be deleted for you.")
         }
         guard let token = sessionController?.bearerToken, let me = sessionController?.userID else {
@@ -2060,7 +2061,7 @@ final class MessagingController {
         threadLoadTasks[peerUserID] = nil
         threadLoadReconciles[peerUserID] = nil
 
-        if isNotesChat(peerUserID) {
+        if NotesIdentity.isNotes(peerUserID) {
             // Strays under my own id included; notes still sending stay deleted when they land.
             notesSync.clearLocally()
         } else {
@@ -2073,7 +2074,7 @@ final class MessagingController {
         if unreadCountByPeer[peerUserID] != nil {
             unreadCountByPeer[peerUserID] = nil
         }
-        if !isNotesChat(peerUserID) {
+        if !NotesIdentity.isNotes(peerUserID) {
             conversations.removeAll { $0.peer.id == peerUserID }
             setPeerTyping(peerUserID, false)
         }
@@ -2416,7 +2417,7 @@ final class MessagingController {
             return "Could not prepare that photo."
         }
 
-        if isNotesChat(peerUserID) {
+        if NotesIdentity.isNotes(peerUserID) {
             let me = sessionController?.userID ?? Self.notesPeerID
             local.saveSealedMedia(messageID: optimisticID, data: encoded.data)
             let note = ChatMessage(
@@ -2540,7 +2541,7 @@ final class MessagingController {
     ) async -> String? {
         let trimmedCaption = plan.caption.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayText = trimmedCaption.isEmpty ? "Video" : trimmedCaption
-        let notes = isNotesChat(peerUserID)
+        let notes = NotesIdentity.isNotes(peerUserID)
 
         guard let me = sessionController?.userID ?? (notes ? Self.notesPeerID : nil) else {
             return "Not signed in."
@@ -3681,7 +3682,7 @@ final class MessagingController {
     /// voice: it stays local, so nothing is sent for it.
     private func sendTranscriptAnnotation(_ text: String, forVoiceMessage messageID: UUID, peerUserID storePeerID: UUID) async {
         guard let note = threads[storePeerID]?.first(where: { $0.id == messageID }),
-              !isNotesChat(storePeerID) || note.mediaObjectId != nil,
+              !NotesIdentity.isNotes(storePeerID) || note.mediaObjectId != nil,
               !note.deleted,
               !note.pendingSync,
               note.receipt != .sending,
@@ -3843,7 +3844,7 @@ final class MessagingController {
             voiceTake: take
         )
         let storePeer = storePeerID ?? peerUserID
-        if isNotesChat(storePeer) {
+        if NotesIdentity.isNotes(storePeer) {
             // Notes: `NotesSync` re-keys the bubble (keeping a transcript made meanwhile).
             let kept = threads[storePeer]?.contains { $0.id == optimisticID } == true
             if kept {
@@ -4209,7 +4210,7 @@ final class MessagingController {
     ) async -> String? {
         defer { file.cleanup() }
         let trimmedCaption = caption.trimmingCharacters(in: .whitespacesAndNewlines)
-        let notes = isNotesChat(peerUserID)
+        let notes = NotesIdentity.isNotes(peerUserID)
 
         guard let me = sessionController?.userID ?? (notes ? Self.notesPeerID : nil) else {
             return "Not signed in."
@@ -4938,7 +4939,7 @@ final class MessagingController {
         ChatListFormatting.preview(
             forPeer: peerID,
             threads: threads,
-            isNotes: isNotesChat(peerID)
+            isNotes: NotesIdentity.isNotes(peerID)
         )
     }
 
@@ -5033,7 +5034,15 @@ final class MessagingController {
     }
 
     /// Peer (or one of our other devices) deleted for everyone — tombstone it here too.
+    ///
+    /// Human: A note deleted on another device of mine (scope `me`) goes from Notes outright,
+    /// with no tombstone and no refresh; one this device never had changes nothing.
+    /// Agent: CALLS notesIngest.routeDeleted first, then notesSync.removeRemotely.
     private func handleDeletedEvent(_ json: [String: Any]) {
+        if case let .removed(noteID) = notesIngest.routeDeleted(json) {
+            notesSync.removeRemotely(messageID: noteID)
+            return
+        }
         guard let idString = json["message_id"] as? String,
               let messageID = UUID(uuidString: idString),
               let peer = peerID(forMessage: messageID)
@@ -5057,11 +5066,17 @@ final class MessagingController {
               let other = UUID(uuidString: otherString)
         else { return }
 
+        // "Delete All Notes" on another device of mine: Notes empties here too. Notes are not
+        // in the chat list, so there is nothing to refresh.
+        if notesIngest.routeConversationDeleted(json, me: me) == .cleared {
+            clearChatLocally(peerUserID: NotesIdentity.storeKey)
+            return
+        }
+
         let initiatedHere = initiator == me
         // The chat this is about is always "the participant that isn't me".
         let peer = initiatedHere ? other : initiator
-        // Saved Messages arrive as a self-conversation; they live under the local sentinel.
-        let threadPeer = peer == me ? Self.notesPeerID : peer
+        let threadPeer = NotesIdentity.storeKey(forServerPeer: peer, me: me)
         let clearedForPeer = json["cleared_for_peer"] as? Bool ?? false
 
         if initiatedHere || clearedForPeer {
@@ -5193,6 +5208,36 @@ final class MessagingController {
               let token = sessionController?.bearerToken
         else { return }
 
+        // Notes first: a note of mine from another device (or the echo of a send from here)
+        // files under Notes, never under `me`. A candidate sealed to someone else (my message
+        // to a brand-new peer) is refused by the decoder, which then caches nothing, and goes on
+        // to the peer path below.
+        let route = await notesIngest.routeNew(
+            dto,
+            me: me,
+            listed: Set(conversations.map(\.id))
+        ) { candidate in
+            let outcome = await self.decodeMessage(
+                candidate,
+                me: me,
+                material: material,
+                token: token,
+                chatPeerUserID: me
+            )
+            return (outcome.message, refused: outcome.refused)
+        }
+        switch route {
+        case let .note(note):
+            absorbLiveNote(note, dto: dto)
+            return
+        case let .removed(noteID):
+            // Deleted here already; whatever a decode in flight cached goes again.
+            purgeLocalMessageArtifacts(messageIDs: [noteID])
+            return
+        case .cleared, .notNotes:
+            break
+        }
+
         let peerID = dto.senderUserId == me
             ? (conversations.first(where: { $0.id == dto.conversationId })?.peer.id
                 ?? threads.first(where: { $0.value.contains(where: { $0.id == dto.id }) })?.key)
@@ -5279,6 +5324,32 @@ final class MessagingController {
         }
         await refreshConversations(force: true)
         persistSnapshot()
+    }
+
+    /// Applies a live note routed by `NotesIngest` to the Notes thread.
+    ///
+    /// Human: A note is merged by id (shown once, Review Focus 5); a shared transcript fills in
+    /// the Notes voice note it points at, unless that note was deleted. Notes count no unread
+    /// and announce nothing: every note is mine.
+    /// Agent: CALLS notesSync.absorbLive; WRITES threads[Notes] (+ persistThread) when a
+    /// transcript folds in. No network.
+    private func absorbLiveNote(_ note: ChatMessage, dto: MessageDTO) {
+        let key = NotesIdentity.storeKey
+        if dto.contentType == MessageAnnotation.contentType {
+            if let shared = MessageAnnotation.parseTranscript(note.text),
+               !notesSync.isDeleted(shared.messageID)
+            {
+                pendingSharedTranscripts.note(shared.text, for: shared.messageID, inChat: key)
+            }
+        } else {
+            notesSync.absorbLive(note, clientMessageID: dto.clientMessageId)
+        }
+        guard let current = threads[key] else { return }
+        let updated = pendingSharedTranscripts.fold(into: current, chat: key)
+        if updated != current {
+            threads[key] = updated
+            persistThread(key)
+        }
     }
 
     private func decodeMessage(
@@ -5992,7 +6063,7 @@ extension MessagingController {
     /// not in Saved Messages, where much of what shows exists only on this device.
     func canReact(to message: ChatMessage) -> Bool {
         !message.deleted
-            && !isNotesChat(message.peerUserID)
+            && NotesPolicy.policy(for: message.peerUserID).allowsReactions
             && !message.pendingSync
             && message.receipt != .sending
             && message.receipt != .failed
@@ -6170,7 +6241,7 @@ extension MessagingController {
             return try await messagesService.deleteReaction(messageID: messageID, baseSeq: baseSeq, token: token)
         }
         let plaintext = try JSONEncoder().encode(MessageReactionPayload.make(intent.emojis, for: messageID))
-        let peerPublic = isNotesChat(intent.storePeerID)
+        let peerPublic = NotesIdentity.isNotes(intent.storePeerID)
             ? material.identityPublicKeyData
             : try await peerIdentityForSending(peerUserID: intent.storePeerID, token: token)
         // v2 on purpose: a reaction is overwritten in place, so ratchet steps would be lost, and
@@ -6361,7 +6432,7 @@ extension MessagingController {
         else { return nil }
         let heldByID = Dictionary(held.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         // Only the two people in this chat react in it (in Notes, only us).
-        let reactors: Set<UUID> = isNotesChat(storePeerID) ? [me] : [me, storePeerID]
+        let reactors: Set<UUID> = NotesIdentity.isNotes(storePeerID) ? [me] : [me, storePeerID]
         // Decrypt first, then apply to the thread as it is by then (it may have moved on).
         var opened: [(messageID: UUID, entry: MessageReaction)] = []
         for dto in dtos where reactors.contains(dto.userId) {
@@ -6431,7 +6502,7 @@ extension MessagingController {
               messageSenderID == nil || messageSenderID == me,
               added || dto.ciphertext == nil
         else { return }
-        if added, dto.ciphertext != nil, let storePeerID, !isNotesChat(storePeerID) {
+        if added, dto.ciphertext != nil, let storePeerID, NotesPolicy.policy(for: storePeerID).allowsReactions {
             NotificationsController.shared.announce(
                 kind: .reaction,
                 peerUserID: storePeerID,
@@ -6482,7 +6553,7 @@ extension MessagingController {
     /// Agent: `upTo` defaults to the chat's latest known seq (the list's, or the catch-up cursor,
     /// whichever is further); the server clamps it and never moves it backwards.
     private func markReactionsSeen(peerUserID: UUID, upTo: Int64? = nil) {
-        guard !isNotesChat(peerUserID), let token = sessionController?.bearerToken else { return }
+        guard NotesPolicy.policy(for: peerUserID).allowsReactions, let token = sessionController?.bearerToken else { return }
         let listed = conversations.first(where: { $0.peer.id == peerUserID })?.reactionSeq ?? 0
         let seq = max(upTo ?? 0, listed, reactionCursors()[peerUserID] ?? 0)
         guard seq > 0 else { return }
@@ -6548,7 +6619,7 @@ extension MessagingController {
     private func adoptServerUnreadCounts(_ list: [ConversationItemDTO]) {
         // An older server sends no counts: the local ones stay.
         guard list.isEmpty || list.contains(where: { $0.unreadCount != nil }) else { return }
-        var next = unreadCountByPeer.filter { isNotesChat($0.key) }
+        var next = unreadCountByPeer.filter { !NotesPolicy.policy(for: $0.key).countsUnread }
         for item in list {
             let count = item.unreadCount ?? 0
             if isReading(item.peer.id) {
@@ -6565,7 +6636,7 @@ extension MessagingController {
     /// The chat was read on this device: its notifications close, and the server moves the read
     /// marker (clearing it on our other devices and sending the peer receipts).
     private func didReadChat(_ peerUserID: UUID) {
-        guard !isNotesChat(peerUserID) else { return }
+        guard NotesPolicy.policy(for: peerUserID).showsReceipts else { return }
         let conversation = conversations.first(where: { $0.peer.id == peerUserID })
         markReadLocally(peerUserID, conversationID: conversation?.id, through: conversation?.lastMessageAt)
         if chatReadTasks[peerUserID] != nil {
@@ -6683,7 +6754,7 @@ extension MessagingController {
 
     /// Whether a chat can be muted: it has to exist (the lists are where mutes show).
     func canMute(_ peerUserID: UUID) -> Bool {
-        !isNotesChat(peerUserID) && conversations.contains(where: { $0.peer.id == peerUserID })
+        NotesPolicy.policy(for: peerUserID).allowsMute && conversations.contains(where: { $0.peer.id == peerUserID })
     }
 
     private func changeMute(peerUserID: UUID, to duration: MuteDuration?) async -> String? {
@@ -6742,7 +6813,7 @@ extension MessagingController {
     /// `includeMuted`.
     func unreadTotal(includeMuted: Bool) -> Int {
         unreadCountByPeer.reduce(0) { sum, entry in
-            guard !isNotesChat(entry.key), includeMuted || !isMuted(entry.key) else { return sum }
+            guard NotesPolicy.policy(for: entry.key).countsUnread, includeMuted || !isMuted(entry.key) else { return sum }
             return sum + max(0, entry.value)
         }
     }
@@ -7015,7 +7086,7 @@ extension MessagingController: NotesThreadHost {
     /// Writes only a real change (each write redraws the thread). An emptied thread other than
     /// Notes is dropped, so no ghost chat stays under my own id.
     func setMessages(_ messages: [ChatMessage], for key: UUID) {
-        let next: [ChatMessage]? = messages.isEmpty && !isNotesChat(key) ? nil : messages
+        let next: [ChatMessage]? = messages.isEmpty && !NotesIdentity.isNotes(key) ? nil : messages
         if threads[key] != next { threads[key] = next }
     }
 

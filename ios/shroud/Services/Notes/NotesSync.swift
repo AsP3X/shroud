@@ -46,7 +46,7 @@ final class NotesSync {
     private weak var host: NotesThreadHost?
     /// The remembered self conversation (learned from pages and sends).
     let tracker: SelfConversationTracker
-    /// Notes deleted on this device this session, by client and server id.
+    /// Notes deleted this session (here, or on another device of mine), by client and server id.
     private var deletedIDs: Set<UUID> = []
     /// Optimistic ids of notes whose send is in flight (their bubble may still look sent).
     private var sendingIDs: Set<UUID> = []
@@ -200,6 +200,60 @@ final class NotesSync {
         }
         dropStrays([messageID])
         host.purgeLocalArtifacts(messageIDs: [messageID])
+    }
+
+    /// A note deleted on another device of mine (`message.deleted`, scope `me`). RETURNS whether
+    /// this device held it; one it never had changes nothing (Review Focus 4).
+    ///
+    /// Human: The id is remembered as deleted either way, so a history page read before the
+    /// delete cannot bring it back.
+    /// Agent: When held, same as `removeLocally` (WRITES threads, CALLS persist + purge); when
+    /// not, no host call at all. No network: the server copy is already gone.
+    @discardableResult
+    func removeRemotely(messageID: UUID) -> Bool {
+        deletedIDs.insert(messageID)
+        guard let host else { return false }
+        let inNotes = host.messages(for: NotesIdentity.storeKey).contains { $0.id == messageID }
+        let stray: Bool = {
+            guard let me = host.currentUserID, !NotesIdentity.isNotes(me) else { return false }
+            return host.messages(for: me).contains { $0.id == messageID }
+        }()
+        guard inNotes || stray else { return false }
+        removeLocally(messageID: messageID)
+        return true
+    }
+
+    /// Whether a note was deleted (on this device, or on another one) this session, or its
+    /// server copy is still owed a delete. The live path checks it so a deleted note never
+    /// comes back through a socket event.
+    func isDeleted(_ id: UUID) -> Bool {
+        loadPendingIfNeeded()
+        return deletedIDs.contains(id) || pendingDeletes.contains(id)
+    }
+
+    // MARK: - Live notes
+
+    /// Adds a live note (from another device, or the echo of a send from here) to the Notes
+    /// thread. RETURNS whether the thread changed.
+    ///
+    /// Human: Shows once (Review Focus 5): a note already there by id is left as it is, and the
+    /// echo of a send still in flight here is left to `adoptSent`, which swaps the bubble in
+    /// place when the send's response lands. A deleted note is never added.
+    /// Agent: `clientMessageID` is the echo's client id (our optimistic id for sends from
+    /// here). WRITES the Notes thread and CALLS host.persistThread only on a change.
+    @discardableResult
+    func absorbLive(_ note: MessagingController.ChatMessage, clientMessageID: UUID) -> Bool {
+        guard let host, !isDeleted(note.id), !isDeleted(clientMessageID) else { return false }
+        var thread = host.messages(for: NotesIdentity.storeKey)
+        guard !thread.contains(where: { $0.id == note.id }) else { return false }
+        if sendingIDs.contains(clientMessageID), thread.contains(where: { $0.id == clientMessageID }) {
+            return false
+        }
+        thread.append(note)
+        thread.sort { $0.createdAt < $1.createdAt }
+        host.setMessages(thread, for: NotesIdentity.storeKey)
+        host.persistThread(NotesIdentity.storeKey)
+        return true
     }
 
     /// Empties Notes on this device (after "Delete All Notes"), strays under `me` included.

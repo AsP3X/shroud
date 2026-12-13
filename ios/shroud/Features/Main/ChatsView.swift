@@ -47,8 +47,8 @@ struct ChatsView: View {
     private var showsNotesRow: Bool {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return true }
-        let name = MessagingController.notesDisplayName
-        let preview = messaging.preview(forPeer: MessagingController.notesPeerID)
+        let name = NotesPresentation.title
+        let preview = messaging.preview(forPeer: NotesIdentity.storeKey)
         return name.localizedCaseInsensitiveContains(query)
             || preview.localizedCaseInsensitiveContains(query)
     }
@@ -82,13 +82,13 @@ struct ChatsView: View {
                     if showsNotesRow {
                         NavigationLink(
                             value: ChatRoute.conversation(
-                                peerID: MessagingController.notesPeerID,
-                                username: MessagingController.notesDisplayName
+                                peerID: NotesIdentity.storeKey,
+                                username: NotesPresentation.title
                             )
                         ) {
                             ChatRowView(
-                                title: MessagingController.notesDisplayName,
-                                subtitle: messaging.preview(forPeer: MessagingController.notesPeerID),
+                                title: NotesPresentation.title,
+                                subtitle: messaging.preview(forPeer: NotesIdentity.storeKey),
                                 time: messaging.timeLabel(for: messaging.notesLastActivity()),
                                 avatarGradient: notesAvatarGradient,
                                 avatarSystemImage: "bookmark.fill"
@@ -98,8 +98,8 @@ struct ChatsView: View {
                         .entranceRow(index: 0)
                         .contextMenu {
                             deleteChatButton(
-                                peerID: MessagingController.notesPeerID,
-                                username: MessagingController.notesDisplayName,
+                                peerID: NotesIdentity.storeKey,
+                                username: NotesPresentation.title,
                                 isNotes: true
                             )
                         }
@@ -203,7 +203,8 @@ struct ChatsView: View {
                 titleVisibility: .visible,
                 presenting: pendingChatDelete
             ) { pending in
-                if !pending.isNotes {
+                // Notes have no second party, so no delete for everyone (`NotesPolicy`).
+                if NotesPolicy.policy(for: pending.peerID).allowsDeleteForEveryone {
                     Button("Delete for me and \(pending.username)", role: .destructive) {
                         performChatDelete(pending, scope: .everyone)
                     }
