@@ -4,7 +4,7 @@ import de.corespace.shroud.core.crypto.PeerLocks
 import de.corespace.shroud.core.model.ChatDeleteOutcome
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ApiError
 import de.corespace.shroud.core.net.ContactItemDto
@@ -201,9 +201,9 @@ class DeleteEngineTest {
     @Test
     fun aNoteIsHardDeletedOnlineAndANeverMirroredOneIsFine() = engineTest { // MessagingController.swift:1900-1939
         val deletes = engine()
-        val note = mine(1, peerId = NOTES_PEER_ID).copy(receipt = ReceiptStatus.Sent)
-        val other = mine(2, peerId = NOTES_PEER_ID).copy(receipt = ReceiptStatus.Sent)
-        state.setThread(NOTES_PEER_ID, listOf(note, other))
+        val note = mine(1, peerId = NotesIdentity.STORE_KEY).copy(receipt = ReceiptStatus.Sent)
+        val other = mine(2, peerId = NotesIdentity.STORE_KEY).copy(receipt = ReceiptStatus.Sent)
+        state.setThread(NotesIdentity.STORE_KEY, listOf(note, other))
         // A half-finished send parked a copy under our own id.
         state.setThread(me, listOf(note.copy(peerUserId = me)))
         backend.deleteMessageError = FakeBackend.notFound()
@@ -213,7 +213,7 @@ class DeleteEngineTest {
 
         // Notes are always `me` on the wire (Saved Messages).
         assertEquals(listOf(note.id to MessageDeleteScope.Me), backend.deletedMessages)
-        assertEquals(listOf(other.id), state.messages(NOTES_PEER_ID)?.map { it.id })
+        assertEquals(listOf(other.id), state.messages(NotesIdentity.STORE_KEY)?.map { it.id })
         assertNull(state.messages(me))
         assertTrue(note.id in store.removedIds)
         assertEquals(listOf(true), refreshes)
@@ -222,16 +222,16 @@ class DeleteEngineTest {
     @Test
     fun anOfflineNoteDeleteIsLocalAndAnErrorKeepsTheNote() = engineTest {
         val deletes = engine()
-        val note = mine(1, peerId = NOTES_PEER_ID)
-        state.setThread(NOTES_PEER_ID, listOf(note))
+        val note = mine(1, peerId = NotesIdentity.STORE_KEY)
+        state.setThread(NotesIdentity.STORE_KEY, listOf(note))
         backend.deleteMessageError = FakeBackend.offline()
         val error = deletes.deleteMessage(note, MessageDeleteScope.Me)
         assertTrue(error != null)
-        assertEquals(listOf(note), state.messages(NOTES_PEER_ID))
+        assertEquals(listOf(note), state.messages(NotesIdentity.STORE_KEY))
 
         online = false
         assertNull(deletes.deleteMessage(note, MessageDeleteScope.Me))
-        assertEquals(emptyList<ChatMessage>(), state.messages(NOTES_PEER_ID))
+        assertEquals(emptyList<ChatMessage>(), state.messages(NotesIdentity.STORE_KEY))
         // One server call: the first; offline only the local copy goes (iOS behaviour).
         assertEquals(1, backend.deletedMessages.size)
     }
@@ -265,14 +265,14 @@ class DeleteEngineTest {
         val deletes = engine()
         assertEquals(
             ChatDeleteOutcome.Failed("Saved Messages can only be deleted for you."),
-            deletes.deleteConversation(NOTES_PEER_ID, ConversationDeleteScope.Everyone),
+            deletes.deleteConversation(NotesIdentity.STORE_KEY, ConversationDeleteScope.Everyone),
         )
         assertTrue(backend.deletedConversations.isEmpty())
-        state.setThread(NOTES_PEER_ID, listOf(mine(1, peerId = NOTES_PEER_ID)))
-        assertEquals(ChatDeleteOutcome.ClearedForMe, deletes.deleteConversation(NOTES_PEER_ID, ConversationDeleteScope.Me))
+        state.setThread(NotesIdentity.STORE_KEY, listOf(mine(1, peerId = NotesIdentity.STORE_KEY)))
+        assertEquals(ChatDeleteOutcome.ClearedForMe, deletes.deleteConversation(NotesIdentity.STORE_KEY, ConversationDeleteScope.Me))
         // The self conversation on the wire; the Notes row stays (a fixture, not a server chat).
         assertEquals(listOf(me to ConversationDeleteScope.Me), backend.deletedConversations)
-        assertEquals(emptyList<ChatMessage>(), state.messages(NOTES_PEER_ID))
+        assertEquals(emptyList<ChatMessage>(), state.messages(NotesIdentity.STORE_KEY))
     }
 
     @Test
@@ -329,10 +329,10 @@ class DeleteEngineTest {
         assertEquals(emptyList<ChatMessage>(), state.messages(peer))
 
         // Saved Messages cleared on our other device: the Notes thread.
-        state.setThread(NOTES_PEER_ID, listOf(mine(3, peerId = NOTES_PEER_ID)))
+        state.setThread(NotesIdentity.STORE_KEY, listOf(mine(3, peerId = NotesIdentity.STORE_KEY)))
         deletes.onConversationDeleted(RealtimeEvent.ConversationDeleted(me, me, null, "me", clearedForPeer = false))
         advanceUntilIdle()
-        assertEquals(emptyList<ChatMessage>(), state.messages(NOTES_PEER_ID))
+        assertEquals(emptyList<ChatMessage>(), state.messages(NotesIdentity.STORE_KEY))
         assertTrue(backend.pageRequests.isEmpty())
     }
 

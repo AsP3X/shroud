@@ -5,7 +5,7 @@ import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.ListStatus
 import de.corespace.shroud.core.model.MediaTransfer
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.userUuid
 import de.corespace.shroud.core.net.ContactItemDto
 import de.corespace.shroud.core.net.ContactRequestDto
@@ -150,7 +150,7 @@ class ThreadStore(
         setThread(storePeer, foldSharedTranscripts(storePeer, next))
         if (isNotes(storePeer)) {
             // The shared send helpers may have parked a copy under our own id (`:4812-4815`).
-            myUserId?.takeIf { it != NOTES_PEER_ID }?.let { me ->
+            myUserId?.takeIf { it != NotesIdentity.STORE_KEY }?.let { me ->
                 threadsFlow.value[me]?.let { stray ->
                     val kept = stray.filterNot { it.id == optimisticId || it.id == sent.id }
                     if (kept.size != stray.size) setThread(me, kept.ifEmpty { null })
@@ -168,11 +168,11 @@ class ThreadStore(
     override fun peerFor(messageId: UUID): UUID? =
         threadsFlow.value.entries.firstOrNull { (_, thread) -> thread.any { it.id == messageId } }?.key
 
-    override fun storePeer(apiPeer: UUID): UUID = if (apiPeer == myUserId) NOTES_PEER_ID else apiPeer
+    override fun storePeer(apiPeer: UUID): UUID = if (apiPeer == myUserId) NotesIdentity.STORE_KEY else apiPeer
 
-    override fun apiPeer(storePeer: UUID): UUID = if (storePeer == NOTES_PEER_ID) myUserId ?: NOTES_PEER_ID else storePeer
+    override fun apiPeer(storePeer: UUID): UUID = if (storePeer == NotesIdentity.STORE_KEY) myUserId ?: NotesIdentity.STORE_KEY else storePeer
 
-    override fun isNotes(storePeer: UUID): Boolean = storePeer == NOTES_PEER_ID
+    override fun isNotes(storePeer: UUID): Boolean = storePeer == NotesIdentity.STORE_KEY
 
     /**
      * Writes one thread and the roster (`persistThread`, `MessagingController.swift:4708-4722`); the

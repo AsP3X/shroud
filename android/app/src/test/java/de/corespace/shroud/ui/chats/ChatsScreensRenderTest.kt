@@ -27,8 +27,8 @@ import de.corespace.shroud.core.model.ChatDeleteOutcome
 import de.corespace.shroud.core.model.ChatPeerActivity
 import de.corespace.shroud.core.model.ContactsListState
 import de.corespace.shroud.core.model.ListStatus
-import de.corespace.shroud.core.model.NOTES_DISPLAY_NAME
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesPresentation
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.net.ChatMuteDto
 import de.corespace.shroud.core.net.ContactItemDto
 import de.corespace.shroud.core.net.ConversationItemDto
@@ -152,7 +152,7 @@ class ChatsScreensRenderTest {
         ),
         status = ListStatus(hasLoadedChats = true, hasLoadedServerChats = true),
         previews = mapOf(
-            NOTES_PEER_ID to "Photo",
+            NotesIdentity.STORE_KEY to "Photo",
             jane to "Ok",
             mom to "Call me when you get home",
             devon to "The keys are under the mat",
@@ -369,7 +369,7 @@ class ChatsScreensRenderTest {
     fun notesMenu() {
         use24Hour()
         val ui = screen(FakeChatsSource(designList))
-        ui.longPress("$NOTES_DISPLAY_NAME,")
+        ui.longPress("${NotesPresentation.TITLE},")
         render(ui, "09-chats-menu-notes")
     }
 
@@ -387,7 +387,7 @@ class ChatsScreensRenderTest {
     fun deleteNotesSheet() {
         use24Hour()
         val ui = screen(FakeChatsSource(designList))
-        ui.longPress("$NOTES_DISPLAY_NAME,")
+        ui.longPress("${NotesPresentation.TITLE},")
         ui.clickText("Delete All Notes")
         render(ui, "11-chats-delete-notes")
     }

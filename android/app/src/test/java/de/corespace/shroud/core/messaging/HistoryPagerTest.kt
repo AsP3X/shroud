@@ -4,7 +4,7 @@ import de.corespace.shroud.core.crypto.PeerLocks
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.MessageReaction
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ContactItemDto
 import de.corespace.shroud.core.net.ListMessagesResponse
@@ -372,12 +372,12 @@ class HistoryPagerTest {
         val note = ours(0, text = "milk").copy(conversationId = selfConversation)
         val todo = ours(1, text = "[todo:1]Buy milk").copy(conversationId = selfConversation)
         responses += page(note, todo)
-        pager.loadThread(NOTES_PEER_ID, activate = false)
+        pager.loadThread(NotesIdentity.STORE_KEY, activate = false)
 
         assertEquals(me, backend.pageRequests.single().peer)
-        val notes = state.messages(NOTES_PEER_ID)!!
+        val notes = state.messages(NotesIdentity.STORE_KEY)!!
         assertEquals(listOf("milk", "Buy milk"), notes.map { it.text })
-        assertTrue(notes.all { it.peerUserId == NOTES_PEER_ID && it.isMine })
+        assertTrue(notes.all { it.peerUserId == NotesIdentity.STORE_KEY && it.isMine })
         assertEquals(ChatMessageKind.Todo, notes[1].kind)
         assertEquals(true, notes[1].todoDone)
         // Opened from our self box, never a peer ratchet.
@@ -394,8 +394,8 @@ class HistoryPagerTest {
     fun withoutAKeyNotesStillGetAnEmptyThread() = engineTest { // MessagingController.swift:1075-1083
         val pager = pager()
         keys.unlocked = false
-        pager.loadThread(NOTES_PEER_ID)
-        assertEquals(emptyList<ChatMessage>(), state.messages(NOTES_PEER_ID))
+        pager.loadThread(NotesIdentity.STORE_KEY)
+        assertEquals(emptyList<ChatMessage>(), state.messages(NotesIdentity.STORE_KEY))
         pager.loadThread(peer)
         assertNull(state.messages(peer))
         assertTrue(backend.pageRequests.isEmpty())
@@ -428,17 +428,17 @@ class HistoryPagerTest {
     @Test
     fun aReKeyedNoteIsOneBubbleAfterAReload() = engineTest {
         val pager = pager()
-        val local = ChatMessage(UUID.randomUUID(), NOTES_PEER_ID, me, "milk", Instant.parse("2026-09-24T12:00:05Z"), isMine = true)
-        state.setThread(NOTES_PEER_ID, listOf(local))
+        val local = ChatMessage(UUID.randomUUID(), NotesIdentity.STORE_KEY, me, "milk", Instant.parse("2026-09-24T12:00:05Z"), isMine = true)
+        state.setThread(NotesIdentity.STORE_KEY, listOf(local))
         val serverCopy = ours(5, text = "milk").copy(conversationId = selfConversation)
         store.savePlaintext(serverCopy.id, "milk".toByteArray())
-        state.rekey(NOTES_PEER_ID, local.id, local.copy(id = serverCopy.id, createdAt = serverCopy.createdAt, createdAtWire = serverCopy.createdAtWire))
+        state.rekey(NotesIdentity.STORE_KEY, local.id, local.copy(id = serverCopy.id, createdAt = serverCopy.createdAt, createdAtWire = serverCopy.createdAtWire))
         advanceUntilIdle()
 
         responses += page(serverCopy)
-        pager.loadThread(NOTES_PEER_ID, activate = false)
+        pager.loadThread(NotesIdentity.STORE_KEY, activate = false)
 
-        assertEquals(listOf(serverCopy.id), state.messages(NOTES_PEER_ID)?.map { it.id })
+        assertEquals(listOf(serverCopy.id), state.messages(NotesIdentity.STORE_KEY)?.map { it.id })
         assertNull(state.messages(me))
         assertTrue(local.id in store.removedIds)
     }

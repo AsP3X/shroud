@@ -30,7 +30,7 @@ import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.Ids
 import de.corespace.shroud.core.model.MediaTransfer
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.PeerIdentityChange
 import de.corespace.shroud.core.model.PeerIdentityChangedException
 import de.corespace.shroud.core.model.PeerIdentityEvent
@@ -126,9 +126,9 @@ class SendFakeThreadState(
     }
 
     override fun peerFor(messageId: UUID): UUID? = flow.value.entries.firstOrNull { (_, list) -> list.any { it.id == messageId } }?.key
-    override fun storePeer(apiPeer: UUID): UUID = if (apiPeer == myUserId) NOTES_PEER_ID else apiPeer
-    override fun apiPeer(storePeer: UUID): UUID = if (storePeer == NOTES_PEER_ID) myUserId ?: storePeer else storePeer
-    override fun isNotes(storePeer: UUID): Boolean = storePeer == NOTES_PEER_ID
+    override fun storePeer(apiPeer: UUID): UUID = if (apiPeer == myUserId) NotesIdentity.STORE_KEY else apiPeer
+    override fun apiPeer(storePeer: UUID): UUID = if (storePeer == NotesIdentity.STORE_KEY) myUserId ?: storePeer else storePeer
+    override fun isNotes(storePeer: UUID): Boolean = storePeer == NotesIdentity.STORE_KEY
 
     override fun persistThread(storePeer: UUID) {
         persistThreads += storePeer

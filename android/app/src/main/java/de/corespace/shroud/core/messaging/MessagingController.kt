@@ -21,7 +21,7 @@ import de.corespace.shroud.core.model.ChatPeerActivity
 import de.corespace.shroud.core.model.ListStatus
 import de.corespace.shroud.core.model.MediaTransfer
 import de.corespace.shroud.core.model.MuteDuration
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.PeerIdentityChangedException
 import de.corespace.shroud.core.model.ReactionFailure
 import de.corespace.shroud.core.model.ReceiptStatus
@@ -144,7 +144,7 @@ class MessagingDependencies(
  * equality-guarded; no read-modify-write spans a suspension; CPU crypto runs on
  * [MessagingDependencies.compute] under the peer's lock, disk on one serial writer.
  *
- * Ids are UUIDs; "peer" in this API is the thread key — [NOTES_PEER_ID] for Notes.
+ * Ids are UUIDs; "peer" in this API is the thread key — [NotesIdentity.STORE_KEY] for Notes.
  */
 class MessagingController(private val deps: MessagingDependencies) : MessagingForeground, ContactsHooks {
     private val scope = deps.scope
@@ -258,7 +258,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
     val isOffline: StateFlow<Boolean> = state.offline
     override val isRealtimeConnected: StateFlow<Boolean> = socket.isConnected
 
-    /** Thread key → messages, oldest first; Notes under [NOTES_PEER_ID]. */
+    /** Thread key → messages, oldest first; Notes under [NotesIdentity.STORE_KEY]. */
     val threads: StateFlow<Map<UUID, List<ChatMessage>>> = state.threads
 
     /** One chat's messages, emitted only when that chat changed. */
@@ -314,7 +314,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
     }
 
     /** The last Notes activity, for the pinned row (`notesLastActivity`, `:4121-4123`). */
-    fun notesLastActivity(): Instant? = state.threads.value[NOTES_PEER_ID]?.lastOrNull()?.createdAt
+    fun notesLastActivity(): Instant? = state.threads.value[NotesIdentity.STORE_KEY]?.lastOrNull()?.createdAt
 
     val peerActivities: StateFlow<Map<UUID, ChatPeerActivity>> = typing.activities
     fun peerActivity(peer: UUID): ChatPeerActivity? = typing.peerActivity(peer)
@@ -589,7 +589,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
             // No key, nothing readable (iOS: the repository has no key and returns only Notes). Memory
             // stays unwritable — an empty map saved now would delete every thread file — and the
             // next return to the app with the key reads the cache.
-            if (state.messages(NOTES_PEER_ID) == null) state.setThread(NOTES_PEER_ID, emptyList())
+            if (state.messages(NotesIdentity.STORE_KEY) == null) state.setThread(NotesIdentity.STORE_KEY, emptyList())
             if (userId != null) needsHydrate = true
             return
         }
@@ -606,7 +606,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
             val inMemory = restored[peer]
             restored[peer] = if (inMemory.isNullOrEmpty()) messages else ThreadMessageMerge.mergeThread(inMemory, messages, emptyList())
         }
-        restored.putIfAbsent(NOTES_PEER_ID, emptyList())
+        restored.putIfAbsent(NotesIdentity.STORE_KEY, emptyList())
         state.setThreads(restored)
         state.editUnread { it + hydrated.roster.unreadByPeer }
         // Memory now holds what the disk had: writes may go out again.
@@ -676,7 +676,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
             throw e
         } catch (e: Exception) {
             if (generation != activityGeneration) return
-            if (state.conversations.isNotEmpty() || state.messages(NOTES_PEER_ID)?.isNotEmpty() == true) {
+            if (state.conversations.isNotEmpty() || state.messages(NotesIdentity.STORE_KEY)?.isNotEmpty() == true) {
                 state.editListStatus { it.copy(chatsError = null) }
                 state.chatListRefreshed(reachedServer = false)
             } else {

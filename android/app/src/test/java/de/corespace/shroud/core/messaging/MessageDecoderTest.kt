@@ -280,7 +280,7 @@ class MessageDecoderTest {
     fun ourMessageToSomeoneElseIsRefusedInNotesAndShownInTheirChat() = runTest {
         val decoder = decoder()
         val dto = Dtos.message(sender = me, ciphertext = Dtos.sealed(MessageTextPayload.wire("only for Alice", null, null, alice)))
-        val inNotes = decoder.decodeChecked(dto, context(), forcePeer = de.corespace.shroud.core.model.NOTES_PEER_ID, chatPeer = me)
+        val inNotes = decoder.decodeChecked(dto, context(), forcePeer = de.corespace.shroud.core.notes.NotesIdentity.STORE_KEY, chatPeer = me)
         assertTrue(inNotes.refused)
         assertEquals("[Unable to decrypt]", inNotes.message.text)
         assertNull(store.plaintexts[dto.id])
@@ -295,7 +295,7 @@ class MessageDecoderTest {
         val decoder = decoder()
         val dto = Dtos.message(sender = me, ciphertext = Dtos.sealed(MessageTextPayload.bound("[todo:0]Buy milk", me)))
         assertTrue(decoder.decodeChecked(dto, context(), forcePeer = peer, chatPeer = peer).refused)
-        val note = decoder.decodeChecked(dto, context(), forcePeer = de.corespace.shroud.core.model.NOTES_PEER_ID, chatPeer = me)
+        val note = decoder.decodeChecked(dto, context(), forcePeer = de.corespace.shroud.core.notes.NotesIdentity.STORE_KEY, chatPeer = me)
         assertFalse(note.refused)
         assertEquals("[todo:0]Buy milk", note.message.text)
     }

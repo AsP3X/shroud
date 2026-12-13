@@ -8,7 +8,7 @@ import de.corespace.shroud.core.messaging.SendWorld
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.MessageReaction
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReactionFailure
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ApiError
@@ -306,7 +306,7 @@ class ReactionEngineTest {
         val base = s.message
         assertTrue(s.engine.canReact(base))
         assertFalse(s.engine.canReact(base.copy(deleted = true)))
-        assertFalse(s.engine.canReact(base.copy(peerUserId = NOTES_PEER_ID)))
+        assertFalse(s.engine.canReact(base.copy(peerUserId = NotesIdentity.STORE_KEY)))
         assertFalse(s.engine.canReact(base.copy(kind = ChatMessageKind.Todo)))
         assertFalse(s.engine.canReact(base.copy(pendingSync = true)))
         assertFalse(s.engine.canReact(base.copy(isMine = true, receipt = ReceiptStatus.Sending)))
@@ -589,7 +589,7 @@ class ReactionEngineTest {
     @Test
     fun notesNeverMarkSeen() = runTest(main.dispatcher) {
         val s = setup()
-        s.engine.markSeen(NOTES_PEER_ID, 5)
+        s.engine.markSeen(NotesIdentity.STORE_KEY, 5)
         assertTrue(s.world.server.seenCalls.isEmpty())
     }
 

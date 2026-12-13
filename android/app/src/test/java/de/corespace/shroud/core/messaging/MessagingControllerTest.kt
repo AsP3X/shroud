@@ -5,7 +5,7 @@ import de.corespace.shroud.core.crypto.PeerLocks
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.ChatPeerActivity
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ContentType
 import de.corespace.shroud.core.net.ListMessagesResponse
@@ -123,7 +123,7 @@ class MessagingControllerTest {
     }
 
     private fun hydrateWith(threads: Map<UUID, List<ChatMessage>>, conversations: List<CachedConversation> = emptyList(), unread: Map<UUID, Int> = emptyMap()) {
-        store.hydrated = HydratedMessages(RosterSnapshot(conversations, emptyList(), emptyList(), unread), threads + (NOTES_PEER_ID to emptyList()))
+        store.hydrated = HydratedMessages(RosterSnapshot(conversations, emptyList(), emptyList(), unread), threads + (NotesIdentity.STORE_KEY to emptyList()))
     }
 
     private fun cachedConversation() = CachedConversation(conversation, peer, "bob", Instant.parse("2026-09-01T10:00:00Z"), null, null, null)
@@ -144,7 +144,7 @@ class MessagingControllerTest {
         assertEquals(1, socket.holds)
         assertEquals("hydrate", store.events.first())
         assertEquals(cached, controller.threads.value[peer])
-        assertEquals(emptyList<ChatMessage>(), controller.threads.value[NOTES_PEER_ID])
+        assertEquals(emptyList<ChatMessage>(), controller.threads.value[NotesIdentity.STORE_KEY])
         assertEquals(listOf(peer), controller.conversations.value.map { it.peer.id })
         assertTrue(controller.listStatus.value.hasLoadedChats)
         assertEquals(2, controller.unreadCount(peer))
@@ -293,7 +293,7 @@ class MessagingControllerTest {
         controller.start()
         runCurrent()
         assertFalse("hydrate" in store.events)
-        assertEquals(emptyList<ChatMessage>(), controller.threads.value[NOTES_PEER_ID])
+        assertEquals(emptyList<ChatMessage>(), controller.threads.value[NotesIdentity.STORE_KEY])
         // An empty memory saved now would delete every thread file.
         controller.persistRoster()
         runCurrent()

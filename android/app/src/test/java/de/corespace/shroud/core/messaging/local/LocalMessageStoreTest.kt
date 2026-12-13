@@ -2,7 +2,7 @@ package de.corespace.shroud.core.messaging.local
 
 import de.corespace.shroud.core.crypto.LocalHistoryCrypto
 import de.corespace.shroud.core.keys.SealedLocalState
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.testing.TempDirRule
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -54,12 +54,12 @@ class LocalMessageStoreTest {
     fun pruneKeepsNotesRegardlessOfAge() {
         val store = fixture.store()
         val now = fixture.now
-        val note = sampleStored(UUID.randomUUID(), NOTES_PEER_ID, daysBefore(now, 400), pending = false)
+        val note = sampleStored(UUID.randomUUID(), NotesIdentity.STORE_KEY, daysBefore(now, 400), pending = false)
 
-        val (pruned, dropped) = store.prune(LocalMessageStore.Snapshot(threads = mapOf(NOTES_PEER_ID to listOf(note))), now)
+        val (pruned, dropped) = store.prune(LocalMessageStore.Snapshot(threads = mapOf(NotesIdentity.STORE_KEY to listOf(note))), now)
 
         assertTrue(dropped.isEmpty())
-        assertEquals(listOf(note.id), pruned.threads[NOTES_PEER_ID].orEmpty().map { it.id })
+        assertEquals(listOf(note.id), pruned.threads[NotesIdentity.STORE_KEY].orEmpty().map { it.id })
     }
 
     /** `testPerPeerSaveDoesNotRequireFullSnapshot` (`:48-94`). */
@@ -185,7 +185,7 @@ class LocalMessageStoreTest {
         store.save(
             LocalMessageStore.Snapshot(
                 conversations = listOf(StoredConversation(UUID.randomUUID(), peer, "alice", fixture.now)),
-                threads = mapOf(peer to listOf(sampleStored(UUID.randomUUID(), peer, fixture.now, false)), NOTES_PEER_ID to emptyList()),
+                threads = mapOf(peer to listOf(sampleStored(UUID.randomUUID(), peer, fixture.now, false)), NotesIdentity.STORE_KEY to emptyList()),
                 unreadByPeer = mapOf(peer.toString() to 2),
             ),
             userId,
@@ -197,7 +197,7 @@ class LocalMessageStoreTest {
         for (file in files) {
             val relative = file.relativeTo(store.messagesDir).path
             assertTrue(relative, Regex("[0-9a-f]{32}/(roster|reactions)\\.sealed|[0-9a-f]{32}/threads/[0-9a-f]{32}\\.sealed").matches(relative))
-            for (id in listOf(userId, peer, NOTES_PEER_ID)) assertFalse(relative.contains(id.toString(), ignoreCase = true))
+            for (id in listOf(userId, peer, NotesIdentity.STORE_KEY)) assertFalse(relative.contains(id.toString(), ignoreCase = true))
             assertArrayEquals(relative, "SHRD1".toByteArray(), file.readBytes().copyOf(5))
         }
     }
@@ -227,9 +227,9 @@ class LocalMessageStoreTest {
         val store = fixture.store()
         val peer = UUID.randomUUID()
         val old = sampleStored(UUID.randomUUID(), peer, daysBefore(fixture.now, 120), false)
-        val (pruned, dropped) = store.prune(LocalMessageStore.Snapshot(threads = mapOf(peer to listOf(old), NOTES_PEER_ID to emptyList())), fixture.now)
+        val (pruned, dropped) = store.prune(LocalMessageStore.Snapshot(threads = mapOf(peer to listOf(old), NotesIdentity.STORE_KEY to emptyList())), fixture.now)
         assertFalse(pruned.threads.containsKey(peer))
-        assertTrue(pruned.threads.containsKey(NOTES_PEER_ID))
+        assertTrue(pruned.threads.containsKey(NotesIdentity.STORE_KEY))
         assertEquals(listOf(old.id), dropped)
     }
 

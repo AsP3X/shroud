@@ -6,7 +6,7 @@ import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.ChatPeerActivity
 import de.corespace.shroud.core.model.MediaTransfer
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReactionFailure
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.CallModality
@@ -53,7 +53,7 @@ internal object ConversationFixtures {
 internal class FakeConversationBackend(override val myUserId: UUID? = ConversationFixtures.ME) : ConversationBackend {
     val log = ArrayList<String>()
 
-    override fun isNotesChat(peer: UUID): Boolean = peer == NOTES_PEER_ID
+    override fun isNotesChat(peer: UUID): Boolean = peer == NotesIdentity.STORE_KEY
 
     override val threads = MutableStateFlow<Map<UUID, List<ChatMessage>>>(emptyMap())
     override val presence = MutableStateFlow<Map<UUID, PresenceDto>>(emptyMap())
@@ -113,7 +113,7 @@ internal class FakeConversationBackend(override val myUserId: UUID? = Conversati
     }
 
     override fun setActivePeer(peer: UUID?) {
-        log += "setActivePeer:${peer?.let { if (it == NOTES_PEER_ID) "notes" else "peer" }}"
+        log += "setActivePeer:${peer?.let { if (it == NotesIdentity.STORE_KEY) "notes" else "peer" }}"
         activePeerId.value = peer
     }
 

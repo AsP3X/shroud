@@ -2,7 +2,7 @@ package de.corespace.shroud.core.messaging
 
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.net.PresenceDto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -56,7 +56,7 @@ class ChatListFormattingTest {
     fun emptyChats() {
         assertEquals("Encrypted conversation", preview(emptyMap()))
         assertEquals("Encrypted conversation", preview(mapOf(peer to emptyList())))
-        assertEquals("Personal notes, photos & todos", ChatListFormatting.preview(NOTES_PEER_ID, emptyMap(), isNotes = true))
+        assertEquals("Personal notes, photos & todos", ChatListFormatting.preview(NotesIdentity.STORE_KEY, emptyMap(), isNotes = true))
     }
 
     @Test

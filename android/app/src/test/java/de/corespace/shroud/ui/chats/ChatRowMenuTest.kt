@@ -1,8 +1,8 @@
 package de.corespace.shroud.ui.chats
 
 import de.corespace.shroud.core.model.MuteDuration
-import de.corespace.shroud.core.model.NOTES_DISPLAY_NAME
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesPresentation
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.net.ConversationDeleteScope
 import de.corespace.shroud.ui.chats.ChatsFixtures.jane
 import de.corespace.shroud.ui.theme.ShroudIcons
@@ -17,7 +17,7 @@ import org.junit.Test
  */
 class ChatRowMenuTest {
     private val row = ChatRowModel(jane, "jane", "Ok", "9:38")
-    private val notes = ChatRowModel(NOTES_PEER_ID, NOTES_DISPLAY_NAME, "Photo", null, isNotes = true)
+    private val notes = ChatRowModel(NotesIdentity.STORE_KEY, NotesPresentation.TITLE, "Photo", null, isNotes = true)
 
     @Test
     fun notesOfferOnlyDeleteAllNotes() {
@@ -121,7 +121,7 @@ class ChatRowMenuTest {
 
     @Test
     fun notesConfirmationOnlyDeletesForMe() {
-        val pending = PendingChatDelete(NOTES_PEER_ID, NOTES_DISPLAY_NAME, isNotes = true)
+        val pending = PendingChatDelete(NotesIdentity.STORE_KEY, NotesPresentation.TITLE, isNotes = true)
         assertEquals("Delete all notes?", ChatDeleteCopy.title(pending))
         assertEquals("Removes every note from this device and your account.", ChatDeleteCopy.message(pending))
         assertEquals(listOf(ChatDeleteCopy.Choice("Delete", ConversationDeleteScope.Me)), ChatDeleteCopy.choices(pending))

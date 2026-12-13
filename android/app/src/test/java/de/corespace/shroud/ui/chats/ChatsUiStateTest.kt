@@ -2,8 +2,8 @@ package de.corespace.shroud.ui.chats
 
 import de.corespace.shroud.core.model.ChatPeerActivity
 import de.corespace.shroud.core.model.ListStatus
-import de.corespace.shroud.core.model.NOTES_DISPLAY_NAME
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesPresentation
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.ui.chats.ChatsFixtures.conversation
 import de.corespace.shroud.ui.chats.ChatsFixtures.devon
 import de.corespace.shroud.ui.chats.ChatsFixtures.jane
@@ -117,7 +117,7 @@ class ChatsUiStateTest {
 
     @Test
     fun notesMatchByNameOrPreview() {
-        val previews = mapOf(NOTES_PEER_ID to "Buy oat milk")
+        val previews = mapOf(NotesIdentity.STORE_KEY to "Buy oat milk")
         assertNotNull(derive(snapshot(previews = previews), query = "notes TO").notesRow)
         assertNotNull(derive(snapshot(previews = previews), query = "OAT").notesRow)
         assertNull(derive(snapshot(previews = previews), query = "rice").notesRow)
@@ -175,7 +175,7 @@ class ChatsUiStateTest {
                 conversation(mom, "mom", last = null),
             ),
             status = loaded,
-            previews = mapOf(jane to "Ok", NOTES_PEER_ID to "Photo"),
+            previews = mapOf(jane to "Ok", NotesIdentity.STORE_KEY to "Photo"),
             notesLastActivity = nineThirtyEight,
             unread = mapOf(jane to 2, mom to 0),
             unseenReactions = setOf(mom),
@@ -193,7 +193,7 @@ class ChatsUiStateTest {
             momRow,
         )
         assertEquals(
-            ChatRowModel(NOTES_PEER_ID, NOTES_DISPLAY_NAME, "Photo", "9:38", isNotes = true),
+            ChatRowModel(NotesIdentity.STORE_KEY, NotesPresentation.TITLE, "Photo", "9:38", isNotes = true),
             ui.notesRow,
         )
         assertFalse(ui.hasNoConversations)
@@ -210,8 +210,8 @@ class ChatsUiStateTest {
 
     @Test
     fun theTwoPaneSelectionMarksNotesToo() {
-        assertTrue(derive(snapshot(jane to "jane"), selected = NOTES_PEER_ID).notesRow!!.selected)
-        assertFalse(derive(snapshot(jane to "jane"), selected = NOTES_PEER_ID).rows.single().selected)
+        assertTrue(derive(snapshot(jane to "jane"), selected = NotesIdentity.STORE_KEY).notesRow!!.selected)
+        assertFalse(derive(snapshot(jane to "jane"), selected = NotesIdentity.STORE_KEY).rows.single().selected)
         assertFalse(derive(snapshot(jane to "jane"), selected = null).notesRow!!.selected)
     }
 
@@ -224,6 +224,6 @@ class ChatsUiStateTest {
     @Test
     fun theInitialStateIsTheFirstLoad() {
         assertEquals(ChatsListBlock.Skeleton, ChatsUiState.Initial.block)
-        assertEquals(NOTES_DISPLAY_NAME, ChatsUiState.Initial.notesRow?.title)
+        assertEquals(NotesPresentation.TITLE, ChatsUiState.Initial.notesRow?.title)
     }
 }

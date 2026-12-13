@@ -51,7 +51,7 @@ enum class ReceiptStatus(val rank: Int, val storageKey: String, val spokenLabel:
 
 /**
  * One bubble (`MessagingController.ChatMessage`, `MessagingController.swift:197-374`). Threads are
- * `Map<storePeer, List<ChatMessage>>`, oldest first; Notes live under [NOTES_PEER_ID].
+ * `Map<storePeer, List<ChatMessage>>`, oldest first; Notes live under [de.corespace.shroud.core.notes.NotesIdentity.STORE_KEY].
  *
  * Unlike iOS, full media bytes never live in the model (plan C8, messaging-core D1): [hasFullMedia]
  * says the decrypted image, voice or video (or a text message's large link image) is on this
@@ -66,7 +66,7 @@ enum class ReceiptStatus(val rank: Int, val storageKey: String, val spokenLabel:
 data class ChatMessage(
     /** Server id once sent; a client UUID while optimistic ([pendingSync]) or local-only. */
     val id: UUID,
-    /** The thread key (Notes: [NOTES_PEER_ID]). */
+    /** The thread key (Notes: [de.corespace.shroud.core.notes.NotesIdentity.STORE_KEY]). */
     val peerUserId: UUID,
     val senderUserId: UUID,
     /**

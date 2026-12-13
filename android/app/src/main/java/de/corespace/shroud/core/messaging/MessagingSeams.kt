@@ -85,10 +85,10 @@ interface ThreadState {
 
     fun peerFor(messageId: UUID): UUID?
 
-    /** API peer → thread key: our own id becomes `NOTES_PEER_ID`. */
+    /** API peer → thread key: our own id becomes `NotesIdentity.STORE_KEY`. */
     fun storePeer(apiPeer: UUID): UUID
 
-    /** Thread key → API peer: `NOTES_PEER_ID` becomes our own id. */
+    /** Thread key → API peer: `NotesIdentity.STORE_KEY` becomes our own id. */
     fun apiPeer(storePeer: UUID): UUID
 
     fun isNotes(storePeer: UUID): Boolean

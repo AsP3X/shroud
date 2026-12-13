@@ -14,7 +14,7 @@ import de.corespace.shroud.core.model.Bytes
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.Ids
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.hasLargeLinkImage
 import de.corespace.shroud.core.net.wire.MediaMessagePayload
 import de.corespace.shroud.core.net.wire.MessageTextPayload
@@ -148,7 +148,7 @@ class MessagingLocalRepository(
         }
 
         val threads = LinkedHashMap<UUID, List<ChatMessage>>()
-        threads[NOTES_PEER_ID] = emptyList()
+        threads[NotesIdentity.STORE_KEY] = emptyList()
         val rowsRead = LinkedHashMap(snapshot.threads)
         val scrubbed = ArrayList<UUID>()
         for ((peer, rows) in snapshot.threads) {
@@ -357,7 +357,7 @@ class MessagingLocalRepository(
 
     private fun emptyHydrated() = HydratedMessages(
         roster = RosterSnapshot(emptyList(), emptyList(), emptyList(), emptyMap()),
-        threads = mapOf(NOTES_PEER_ID to emptyList()),
+        threads = mapOf(NotesIdentity.STORE_KEY to emptyList()),
     )
 
     /** A lock or unlock happened since the last I/O section: forget what that key's unlock knew. */
@@ -500,7 +500,7 @@ class MessagingLocalRepository(
             if (LocalTombstones.isFailedDecryptText(message.text) || message.id in skip) continue
             val recipient = when {
                 !message.isMine -> userId
-                message.peerUserId == NOTES_PEER_ID -> userId
+                message.peerUserId == NotesIdentity.STORE_KEY -> userId
                 else -> message.peerUserId
             }
             val wire = MessageTextPayload.wire(message.text, message.replyTo, message.linkPreview, recipient)

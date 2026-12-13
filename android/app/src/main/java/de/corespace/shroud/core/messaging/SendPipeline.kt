@@ -35,7 +35,7 @@ import de.corespace.shroud.core.model.Bytes
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.MediaTransfer
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.PeerIdentityChangedException
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ApiError
@@ -553,12 +553,12 @@ class SendPipeline(
         replyTo: MessageReplyReference? = null,
         linkPreview: LinkPreview? = null,
     ) {
-        val me = state.myUserId ?: NOTES_PEER_ID
+        val me = state.myUserId ?: NotesIdentity.STORE_KEY
         // A todo keeps its own marker format; only plain notes carry a quote or a preview (MC:4733-4738).
         val noteWire = MessageTextPayload.textWire(text, replyTo, if (kind == ChatMessageKind.Todo) null else linkPreview)
         val message = ChatMessage(
             id = UUID.randomUUID(),
-            peerUserId = NOTES_PEER_ID,
+            peerUserId = NotesIdentity.STORE_KEY,
             senderUserId = me,
             text = text,
             createdAt = deps.clock.now(),
@@ -570,11 +570,11 @@ class SendPipeline(
             linkPreview = noteWire.sealedPreview,
         )
         val generation = state.lockGeneration
-        state.edit(NOTES_PEER_ID) { it + message }
+        state.edit(NotesIdentity.STORE_KEY) { it + message }
         val wireText = if (kind == ChatMessageKind.Todo) todoWire(text, todoDone ?: false) else noteWire.wire
         savePlaintext(message.id, message.senderUserId, wireText.toByteArray(Charsets.UTF_8))
         if (state.lockGeneration != generation) return
-        state.persistThread(NOTES_PEER_ID)
+        state.persistThread(NotesIdentity.STORE_KEY)
 
         // Multi-device: sealed to ourselves when online (MC:4756-4761).
         if (!deps.isOnline()) return
@@ -585,14 +585,14 @@ class SendPipeline(
             if (state.lockGeneration != generation) return
             // Re-key to the server's id inside Notes: the plaintext is stored under it, and delete and
             // the next reload match on it (MC:4772-4798).
-            if (state.messages(NOTES_PEER_ID)?.any { it.id == message.id } == true) {
+            if (state.messages(NotesIdentity.STORE_KEY)?.any { it.id == message.id } == true) {
                 val dto = posted.dto
                 state.rekey(
-                    NOTES_PEER_ID,
+                    NotesIdentity.STORE_KEY,
                     message.id,
                     ChatMessage(
                         id = dto.id,
-                        peerUserId = NOTES_PEER_ID,
+                        peerUserId = NotesIdentity.STORE_KEY,
                         senderUserId = signed.me,
                         text = message.text,
                         createdAt = dto.createdAt,
@@ -605,13 +605,13 @@ class SendPipeline(
                         linkPreview = message.linkPreview,
                     ),
                 )
-                state.persistThread(NOTES_PEER_ID)
+                state.persistThread(NotesIdentity.STORE_KEY)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             if (state.lockGeneration != generation) return
-            if (state.update(message.id) { it.copy(pendingSync = true) }) state.persistThread(NOTES_PEER_ID)
+            if (state.update(message.id) { it.copy(pendingSync = true) }) state.persistThread(NotesIdentity.STORE_KEY)
         }
     }
 
@@ -627,12 +627,12 @@ class SendPipeline(
      * Local only: a re-send would duplicate the note, so other devices keep the old state.
      */
     override fun toggleTodo(messageId: UUID) {
-        val list = state.messages(NOTES_PEER_ID) ?: return
+        val list = state.messages(NotesIdentity.STORE_KEY) ?: return
         if (list.none { it.id == messageId && it.kind == ChatMessageKind.Todo }) return
-        state.edit(NOTES_PEER_ID) { thread ->
+        state.edit(NotesIdentity.STORE_KEY) { thread ->
             thread.map { if (it.id == messageId && it.kind == ChatMessageKind.Todo) it.copy(todoDone = !(it.todoDone ?: false)) else it }
         }
-        state.persistThread(NOTES_PEER_ID)
+        state.persistThread(NotesIdentity.STORE_KEY)
     }
 
     /**
@@ -640,15 +640,15 @@ class SendPipeline(
      * is already gone (`deleteLocalNote`, MC:1834-1850).
      */
     override fun deleteLocalNote(messageId: UUID) {
-        val list = state.messages(NOTES_PEER_ID)
+        val list = state.messages(NotesIdentity.STORE_KEY)
         if (list == null) {
             state.purge(listOf(messageId))
             return
         }
         val removed = list.any { it.id == messageId }
         state.purge(listOf(messageId))
-        if (removed) state.edit(NOTES_PEER_ID) { thread -> thread.filterNot { it.id == messageId } }
-        state.persistThread(NOTES_PEER_ID)
+        if (removed) state.edit(NotesIdentity.STORE_KEY) { thread -> thread.filterNot { it.id == messageId } }
+        state.persistThread(NotesIdentity.STORE_KEY)
     }
 
     // ---- photos ----
@@ -751,7 +751,7 @@ class SendPipeline(
         image: Encoded,
         replyTo: MessageReplyReference?,
     ) {
-        val me = state.myUserId ?: NOTES_PEER_ID
+        val me = state.myUserId ?: NotesIdentity.STORE_KEY
         val generation = state.lockGeneration
         val cached = saveMedia(optimisticId, image.bytes)
         if (state.lockGeneration != generation) return
@@ -921,7 +921,7 @@ class SendPipeline(
         val trimmedCaption = WireText.trimWhitespacesAndNewlines(plan.caption)
         val displayText = trimmedCaption.ifEmpty { VIDEO }
         val notes = state.isNotes(storePeer)
-        val me = state.myUserId ?: (if (notes) NOTES_PEER_ID else null) ?: return NOT_SIGNED_IN
+        val me = state.myUserId ?: (if (notes) NotesIdentity.STORE_KEY else null) ?: return NOT_SIGNED_IN
         if (!notes && (state.session == null || !deps.keyring.isUnlocked)) return NOT_SIGNED_IN
 
         val optimisticId = UUID.randomUUID()
@@ -1240,7 +1240,7 @@ class SendPipeline(
         if (file.sizeBytes > FileLimits.MAX_PLAINTEXT_BYTES) return FileCopy.tooLarge(name)
         val trimmedCaption = WireText.trimWhitespacesAndNewlines(caption)
         val notes = state.isNotes(storePeer)
-        val me = state.myUserId ?: (if (notes) NOTES_PEER_ID else null) ?: return NOT_SIGNED_IN
+        val me = state.myUserId ?: (if (notes) NotesIdentity.STORE_KEY else null) ?: return NOT_SIGNED_IN
         if (!notes && (state.session == null || !deps.keyring.isUnlocked)) return NOT_SIGNED_IN
 
         val optimisticId = UUID.randomUUID()
@@ -1632,7 +1632,7 @@ class SendPipeline(
         transcriptProvider: (suspend (messageId: UUID) -> String?)?,
     ): String? {
         val optimisticId = UUID.randomUUID()
-        val me = state.myUserId ?: NOTES_PEER_ID
+        val me = state.myUserId ?: NotesIdentity.STORE_KEY
         val notes = state.isNotes(storePeer)
         val generation = state.lockGeneration
         val wave = waveform?.let(Bytes::of)
@@ -1950,7 +1950,7 @@ class SendPipeline(
     private fun outboundItems(threads: Map<UUID, List<ChatMessage>>): List<Outbound> {
         val collected = ArrayList<Outbound>()
         for ((peer, messages) in threads) {
-            if (peer == NOTES_PEER_ID) continue
+            if (peer == NotesIdentity.STORE_KEY) continue
             for (message in messages) {
                 if (!message.pendingSync || !message.isMine) continue
                 val caption = when (message.kind) {
@@ -2124,13 +2124,13 @@ class SendPipeline(
      * 2672-2698): the server copy replaces the local note, a leftover of either id goes.
      */
     private fun rekeyIntoNotes(optimisticId: UUID, copy: ChatMessage) {
-        val notes = state.messages(NOTES_PEER_ID) ?: return
-        if (notes.any { it.id == optimisticId }) state.rekey(NOTES_PEER_ID, optimisticId, copy) else state.purge(listOf(optimisticId))
-        state.edit(NOTES_PEER_ID) { list ->
+        val notes = state.messages(NotesIdentity.STORE_KEY) ?: return
+        if (notes.any { it.id == optimisticId }) state.rekey(NotesIdentity.STORE_KEY, optimisticId, copy) else state.purge(listOf(optimisticId))
+        state.edit(NotesIdentity.STORE_KEY) { list ->
             val others = list.filter { it.id != copy.id && it.id != optimisticId }
             (others + copy).sortedBy { it.createdAt }
         }
-        state.persistThread(NOTES_PEER_ID)
+        state.persistThread(NotesIdentity.STORE_KEY)
     }
 
     private class SealedPayload(val payload: ByteArray, val envelope: ByteArray, val usedPreview: ByteArray?)

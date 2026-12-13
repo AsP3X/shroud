@@ -7,7 +7,7 @@ import de.corespace.shroud.core.model.ChatPeerActivity
 import de.corespace.shroud.core.model.ContactsListState
 import de.corespace.shroud.core.model.ListStatus
 import de.corespace.shroud.core.model.MuteDuration
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.net.ChatMuteDto
 import de.corespace.shroud.core.net.ContactItemDto
 import de.corespace.shroud.core.net.ConversationDeleteScope
@@ -28,7 +28,7 @@ import java.util.UUID
  * `peerActivity(for:)`) are evaluated here for every listed chat, each time any input changes.
  *
  * @property conversations the server's order, newest first; Notes are not in it.
- * @property previews subtitle per chat ([NOTES_PEER_ID] included), `ChatListFormatting.preview`.
+ * @property previews subtitle per chat ([NotesIdentity.STORE_KEY] included), `ChatListFormatting.preview`.
  * @property unread chats with a positive unread count only.
  * @property unseenReactions chats whose heart badge shows (never the open one, MC:5563-5570).
  * @property mutedUntil chats muted right now → when the mute ends (null: until turned back on).
@@ -126,7 +126,7 @@ class MessagingChatsSource(
         val conversations = messaging.conversations.value
         val peers = conversations.map { it.peer.id }
         val previews = HashMap<UUID, String>(peers.size + 1)
-        previews[NOTES_PEER_ID] = messaging.preview(NOTES_PEER_ID)
+        previews[NotesIdentity.STORE_KEY] = messaging.preview(NotesIdentity.STORE_KEY)
         val unread = HashMap<UUID, Int>()
         val unseen = HashSet<UUID>()
         val muted = HashMap<UUID, Instant?>()

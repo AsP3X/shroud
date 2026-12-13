@@ -4,7 +4,7 @@ import androidx.compose.ui.geometry.Rect
 import de.corespace.shroud.core.model.ChatDeleteOutcome
 import de.corespace.shroud.core.model.ChatPeerActivity
 import de.corespace.shroud.core.model.Haptic
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReactionFailure
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.CallModality
@@ -183,9 +183,9 @@ class ConversationViewModelTest {
 
     @Test
     fun notesNeitherTypesNorShowsPresence() = runTest {
-        val h = harness(this, peer = NOTES_PEER_ID, thread = listOf(message(0, mine = true, peer = NOTES_PEER_ID)))
-        h.backend.presence.value = mapOf(NOTES_PEER_ID to PresenceDto(NOTES_PEER_ID, online = true))
-        h.backend.peerActivities.value = mapOf(NOTES_PEER_ID to ChatPeerActivity.Typing)
+        val h = harness(this, peer = NotesIdentity.STORE_KEY, thread = listOf(message(0, mine = true, peer = NotesIdentity.STORE_KEY)))
+        h.backend.presence.value = mapOf(NotesIdentity.STORE_KEY to PresenceDto(NotesIdentity.STORE_KEY, online = true))
+        h.backend.peerActivities.value = mapOf(NotesIdentity.STORE_KEY to ChatPeerActivity.Typing)
         assertTrue(h.vm.isNotes)
         assertNull(h.vm.peerActivity)
         assertNull(h.vm.presence)
@@ -449,7 +449,7 @@ class ConversationViewModelTest {
 
     @Test
     fun deleteAllNotesLeavesTheChatOnlyWhenItWorked() = runTest {
-        val h = harness(this, peer = NOTES_PEER_ID, thread = listOf(message(0, mine = true, peer = NOTES_PEER_ID)))
+        val h = harness(this, peer = NotesIdentity.STORE_KEY, thread = listOf(message(0, mine = true, peer = NotesIdentity.STORE_KEY)))
         h.backend.deleteConversationOutcome = ChatDeleteOutcome.Failed("Couldn't delete your notes.")
         h.vm.askDeleteAllNotes()
         assertTrue(h.vm.showsNotesDeleteConfirm)

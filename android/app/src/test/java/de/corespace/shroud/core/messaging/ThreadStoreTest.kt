@@ -4,7 +4,7 @@ import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.MediaTransfer
 import de.corespace.shroud.core.model.MessageReaction
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ContactItemDto
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -115,13 +115,13 @@ class ThreadStoreTest {
     @Test
     fun aNotesRekeyDropsTheCopyUnderOurOwnId() = runTest { // MessagingController.swift:4801-4815
         val state = threadStore()
-        val note = ChatMessage(UUID.randomUUID(), NOTES_PEER_ID, me, "milk", base, isMine = true)
+        val note = ChatMessage(UUID.randomUUID(), NotesIdentity.STORE_KEY, me, "milk", base, isMine = true)
         val sent = note.copy(id = UUID.randomUUID(), createdAtWire = "2026-09-24T12:00:00.5Z")
-        state.setThread(NOTES_PEER_ID, listOf(note))
+        state.setThread(NotesIdentity.STORE_KEY, listOf(note))
         // The shared send helper appended the server copy under our own id.
         state.setThread(me, listOf(sent.copy(peerUserId = me)))
-        state.rekey(NOTES_PEER_ID, note.id, sent)
-        assertEquals(listOf(sent), state.messages(NOTES_PEER_ID))
+        state.rekey(NotesIdentity.STORE_KEY, note.id, sent)
+        assertEquals(listOf(sent), state.messages(NotesIdentity.STORE_KEY))
         assertNull(state.messages(me))
     }
 
@@ -242,11 +242,11 @@ class ThreadStoreTest {
     @Test
     fun notesMapToOurOwnIdOnTheWire() = runTest {
         val state = threadStore()
-        assertEquals(NOTES_PEER_ID, state.storePeer(me))
+        assertEquals(NotesIdentity.STORE_KEY, state.storePeer(me))
         assertEquals(peer, state.storePeer(peer))
-        assertEquals(me, state.apiPeer(NOTES_PEER_ID))
+        assertEquals(me, state.apiPeer(NotesIdentity.STORE_KEY))
         assertEquals(peer, state.apiPeer(peer))
-        assertTrue(state.isNotes(NOTES_PEER_ID))
+        assertTrue(state.isNotes(NotesIdentity.STORE_KEY))
         assertFalse(state.isNotes(me))
     }
 

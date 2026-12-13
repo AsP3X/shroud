@@ -8,7 +8,7 @@ import de.corespace.shroud.core.media.files.PickedFile
 import de.corespace.shroud.core.media.pdf.PdfEnvelopePreview
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.MediaTransfer
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.model.replyReference
 import de.corespace.shroud.core.net.ContentType
@@ -221,10 +221,10 @@ class SendPipelineFileTest {
     @Test
     fun aNotesFileIsRekeyedIntoNotes() = runTest(main.dispatcher) {
         val w = world()
-        assertNull(w.pipeline().sendFile(picked("todo.txt", "buy milk".toByteArray()), NOTES_PEER_ID, "", null))
+        assertNull(w.pipeline().sendFile(picked("todo.txt", "buy milk".toByteArray()), NotesIdentity.STORE_KEY, "", null))
         val request = w.server.lastRequest()
         assertEquals(w.me, request.peerUserId)
-        val note = w.state.messages(NOTES_PEER_ID)!!.single()
+        val note = w.state.messages(NotesIdentity.STORE_KEY)!!.single()
         assertEquals(w.server.dtoFor(request).id, note.id)
         assertEquals(ChatMessageKind.File, note.kind)
         assertEquals(ReceiptStatus.Sent, note.receipt)

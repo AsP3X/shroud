@@ -53,7 +53,7 @@ internal interface ComposeServices {
     /** The peer's name as messaging knows it (conversation list / contacts), for screens opened without one. */
     fun username(peer: UUID): String?
 
-    /** Every open thread, oldest first, keyed by store peer ([de.corespace.shroud.core.model.NOTES_PEER_ID] for Notes). */
+    /** Every open thread, oldest first, keyed by store peer ([de.corespace.shroud.core.notes.NotesIdentity.STORE_KEY] for Notes). */
     val threads: StateFlow<Map<UUID, List<ChatMessage>>>
 
     suspend fun sendText(text: String, peer: UUID, replyTo: MessageReplyReference?, linkPreview: LinkPreviewAttachment?)

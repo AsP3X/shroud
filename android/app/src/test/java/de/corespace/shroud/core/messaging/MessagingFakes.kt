@@ -17,7 +17,7 @@ import de.corespace.shroud.core.media.video.VideoSendPlan
 import de.corespace.shroud.core.model.AddContactOutcome
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ContactsListState
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.PeerIdentityChange
 import de.corespace.shroud.core.model.PeerIdentityEvent
 import de.corespace.shroud.core.model.ReactionFailure
@@ -140,7 +140,7 @@ class FakeMessagingStore : MessagingStore {
     val annotations = HashMap<UUID, MutableSet<UUID>>()
     val persisted = ArrayList<MessagingSnapshot>()
     val persistedThreads = ArrayList<Pair<UUID, List<ChatMessage>>>()
-    var hydrated: HydratedMessages = HydratedMessages(RosterSnapshot(emptyList(), emptyList(), emptyList(), emptyMap()), mapOf(NOTES_PEER_ID to emptyList()))
+    var hydrated: HydratedMessages = HydratedMessages(RosterSnapshot(emptyList(), emptyList(), emptyList(), emptyMap()), mapOf(NotesIdentity.STORE_KEY to emptyList()))
     var pruneOnPersist: Set<UUID> = emptySet()
     var lockCount = 0
     var flushCount = 0

@@ -10,7 +10,7 @@ import de.corespace.shroud.core.media.edit.MediaEdits
 import de.corespace.shroud.core.model.Bytes
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.PeerIdentityChangedException
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ApiError
@@ -316,14 +316,14 @@ class SendPipelineTest {
     @Test
     fun aNoteSyncsToOurselvesAndIsRekeyedInsideNotes() = runTest(main.dispatcher) {
         val w = world()
-        w.pipeline().sendText("remember the milk", NOTES_PEER_ID, null, null)
+        w.pipeline().sendText("remember the milk", NotesIdentity.STORE_KEY, null, null)
 
         val request = w.server.lastRequest()
         val dto = w.server.dtoFor(request)
         assertEquals(w.me, request.peerUserId)
-        val note = w.state.messages(NOTES_PEER_ID)!!.single()
+        val note = w.state.messages(NotesIdentity.STORE_KEY)!!.single()
         assertEquals(dto.id, note.id)
-        assertEquals(NOTES_PEER_ID, note.peerUserId)
+        assertEquals(NotesIdentity.STORE_KEY, note.peerUserId)
         assertEquals(ReceiptStatus.Sent, note.receipt)
         assertEquals("remember the milk", note.text)
         // Never a second chat under our own id (MC:4799-4807).
@@ -338,8 +338,8 @@ class SendPipelineTest {
     fun aNoteOfflineStaysLocalAndIsNotQueued() = runTest(main.dispatcher) {
         val w = world()
         w.online = false
-        w.pipeline().sendText("local", NOTES_PEER_ID, null, null)
-        val note = w.state.messages(NOTES_PEER_ID)!!.single()
+        w.pipeline().sendText("local", NotesIdentity.STORE_KEY, null, null)
+        val note = w.state.messages(NotesIdentity.STORE_KEY)!!.single()
         assertFalse(note.pendingSync)
         assertEquals("local", w.store.plaintextString(note.id))
         w.online = true
@@ -353,8 +353,8 @@ class SendPipelineTest {
         val w = world()
         w.server.sendFailures += ApiError.Transport("offline")
         val pipeline = w.pipeline()
-        pipeline.sendText("x", NOTES_PEER_ID, null, null)
-        assertTrue(w.state.messages(NOTES_PEER_ID)!!.single().pendingSync)
+        pipeline.sendText("x", NotesIdentity.STORE_KEY, null, null)
+        assertTrue(w.state.messages(NotesIdentity.STORE_KEY)!!.single().pendingSync)
         pipeline.flushOutbox()
         assertEquals(1, w.server.requests.size)
     }
@@ -369,16 +369,16 @@ class SendPipelineTest {
         val sealedTodo = MessageTextPayload.wire("[todo:0]Buy milk", null, null, w.me)
         assertEquals(sealedTodo, String(w.openAsSender(request)))
         assertEquals("[todo:0]Buy milk", MessageTextPayload.parse(w.openAsSender(request)).body)
-        val todo = w.state.messages(NOTES_PEER_ID)!!.single()
+        val todo = w.state.messages(NotesIdentity.STORE_KEY)!!.single()
         assertEquals(ChatMessageKind.Todo, todo.kind)
         assertEquals("Buy milk", todo.text)
         assertEquals(false, todo.todoDone)
         assertEquals(sealedTodo, w.store.plaintextString(todo.id))
 
         pipeline.toggleTodo(todo.id)
-        assertEquals(true, w.state.messages(NOTES_PEER_ID)!!.single().todoDone)
+        assertEquals(true, w.state.messages(NotesIdentity.STORE_KEY)!!.single().todoDone)
         pipeline.toggleTodo(todo.id)
-        assertEquals(false, w.state.messages(NOTES_PEER_ID)!!.single().todoDone)
+        assertEquals(false, w.state.messages(NotesIdentity.STORE_KEY)!!.single().todoDone)
         // Local only: no re-send.
         assertEquals(1, w.server.requests.size)
     }
@@ -388,10 +388,10 @@ class SendPipelineTest {
         val w = world()
         w.online = false
         val pipeline = w.pipeline()
-        pipeline.sendText("gone", NOTES_PEER_ID, null, null)
-        val note = w.state.messages(NOTES_PEER_ID)!!.single()
+        pipeline.sendText("gone", NotesIdentity.STORE_KEY, null, null)
+        val note = w.state.messages(NotesIdentity.STORE_KEY)!!.single()
         pipeline.deleteLocalNote(note.id)
-        assertTrue(w.state.messages(NOTES_PEER_ID)!!.isEmpty())
+        assertTrue(w.state.messages(NotesIdentity.STORE_KEY)!!.isEmpty())
         assertNull(w.store.plaintexts[note.id])
         assertTrue(note.id in w.state.purged)
 
@@ -403,13 +403,13 @@ class SendPipelineTest {
     @Test
     fun aNotesPhotoIsRekeyedIntoNotes() = runTest(main.dispatcher) {
         val w = world()
-        val error = w.pipeline().sendImage(MediaImageSource.FileBytes(photo), NOTES_PEER_ID, "", MediaComposeQuality.Original, MediaEdits.Identity, null)
+        val error = w.pipeline().sendImage(MediaImageSource.FileBytes(photo), NotesIdentity.STORE_KEY, "", MediaComposeQuality.Original, MediaEdits.Identity, null)
         assertNull(error)
 
         val request = w.server.lastRequest()
         val dto = w.server.dtoFor(request)
         assertEquals(w.me, request.peerUserId)
-        val note = w.state.messages(NOTES_PEER_ID)!!.single()
+        val note = w.state.messages(NotesIdentity.STORE_KEY)!!.single()
         assertEquals(dto.id, note.id)
         assertEquals(ChatMessageKind.Image, note.kind)
         assertEquals(ReceiptStatus.Sent, note.receipt)
@@ -425,8 +425,8 @@ class SendPipelineTest {
     fun aNotesPhotoOfflineStaysLocal() = runTest(main.dispatcher) {
         val w = world()
         w.online = false
-        w.pipeline().sendImage(MediaImageSource.FileBytes(photo), NOTES_PEER_ID, "", MediaComposeQuality.Original, MediaEdits.Identity, null)
-        val note = w.state.messages(NOTES_PEER_ID)!!.single()
+        w.pipeline().sendImage(MediaImageSource.FileBytes(photo), NotesIdentity.STORE_KEY, "", MediaComposeQuality.Original, MediaEdits.Identity, null)
+        val note = w.state.messages(NotesIdentity.STORE_KEY)!!.single()
         assertFalse(note.pendingSync)
         assertEquals(ReceiptStatus.Sent, note.receipt)
         assertArrayEquals(photo, w.media.files[note.id])
@@ -754,8 +754,8 @@ class SendPipelineTest {
     @Test
     fun voiceInNotesStaysLocal() = runTest(main.dispatcher) {
         val w = world()
-        assertNull(w.pipeline().sendVoice(voice, 1_000, NOTES_PEER_ID, waveform, "memo", null, null, null))
-        val note = w.state.messages(NOTES_PEER_ID)!!.single()
+        assertNull(w.pipeline().sendVoice(voice, 1_000, NotesIdentity.STORE_KEY, waveform, "memo", null, null, null))
+        val note = w.state.messages(NotesIdentity.STORE_KEY)!!.single()
         assertEquals(ReceiptStatus.Sent, note.receipt)
         assertFalse(note.pendingSync)
         assertEquals("memo", note.text)
@@ -943,7 +943,7 @@ class SendPipelineTest {
     @Test
     fun aNoteOfATakeInNotesKeepsItsTakeFields() = runTest(main.dispatcher) {
         val w = world()
-        assertNull(w.pipeline().sendVoice(voice, 1_000, NOTES_PEER_ID, waveform, null, null, take, null))
-        assertEquals(take, w.state.messages(NOTES_PEER_ID)!!.single().voiceTake)
+        assertNull(w.pipeline().sendVoice(voice, 1_000, NotesIdentity.STORE_KEY, waveform, null, null, take, null))
+        assertEquals(take, w.state.messages(NotesIdentity.STORE_KEY)!!.single().voiceTake)
     }
 }

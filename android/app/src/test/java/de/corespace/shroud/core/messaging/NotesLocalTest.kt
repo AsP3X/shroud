@@ -2,7 +2,7 @@ package de.corespace.shroud.core.messaging
 
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -53,12 +53,12 @@ class NotesLocalTest {
     fun aNoteIsOursSentAndUnderTheSentinel() {
         val me = UUID.randomUUID()
         val note = NotesLocal.makeNote("x", ChatMessageKind.Text, me)
-        assertEquals(NOTES_PEER_ID, note.peerUserId)
+        assertEquals(NotesIdentity.STORE_KEY, note.peerUserId)
         assertEquals(me, note.senderUserId)
         assertTrue(note.isMine)
         assertEquals(ReceiptStatus.Sent, note.receipt)
         assertFalse(note.pendingSync)
-        assertTrue(NotesLocal.isNotes(NOTES_PEER_ID))
+        assertTrue(NotesLocal.isNotes(NotesIdentity.STORE_KEY))
         assertFalse(NotesLocal.isNotes(me))
     }
 
@@ -73,7 +73,7 @@ class NotesLocalTest {
         assertEquals(ChatMessageKind.Todo, todo.kind)
         assertEquals("Buy milk", todo.text)
         assertEquals(true, todo.todoDone)
-        assertEquals(NOTES_PEER_ID, todo.peerUserId)
+        assertEquals(NotesIdentity.STORE_KEY, todo.peerUserId)
         assertEquals(ReceiptStatus.Sent, todo.receipt)
         assertEquals("2026-09-24T12:00:00.123456Z", todo.createdAtWire)
     }
@@ -83,7 +83,7 @@ class NotesLocalTest {
         val me = UUID.randomUUID()
         val server = ChatMessage(UUID.randomUUID(), me, me, "hello", Instant.now(), isMine = true, receipt = ReceiptStatus.Read)
         val note = NotesLocal.fromServer(server)
-        assertEquals(NOTES_PEER_ID, note.peerUserId)
+        assertEquals(NotesIdentity.STORE_KEY, note.peerUserId)
         assertEquals(ReceiptStatus.Sent, note.receipt)
         assertEquals("hello", note.text)
         // Already there: unchanged.
@@ -92,7 +92,7 @@ class NotesLocalTest {
 
     @Test
     fun mediaNotesComeBackAsTheyAre() {
-        val photo = ChatMessage(UUID.randomUUID(), NOTES_PEER_ID, UUID.randomUUID(), "Photo", Instant.now(), isMine = true, kind = ChatMessageKind.Image)
+        val photo = ChatMessage(UUID.randomUUID(), NotesIdentity.STORE_KEY, UUID.randomUUID(), "Photo", Instant.now(), isMine = true, kind = ChatMessageKind.Image)
         assertSame(photo, NotesLocal.fromServer(photo))
     }
 }

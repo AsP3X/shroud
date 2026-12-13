@@ -91,7 +91,7 @@ import java.util.UUID
  *
  * Main-confined.
  *
- * @param peer the thread key (`NOTES_PEER_ID` for Notes).
+ * @param peer the thread key (`NotesIdentity.STORE_KEY` for Notes).
  * @param peerUsername the chat's title; when empty, messaging's name for [peer] is used.
  */
 class ComposeController internal constructor(

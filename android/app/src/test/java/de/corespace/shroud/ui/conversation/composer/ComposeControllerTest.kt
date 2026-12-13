@@ -11,7 +11,7 @@ import de.corespace.shroud.core.media.edit.MediaEdits
 import de.corespace.shroud.core.media.video.VideoSendPlan
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.Haptic
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.model.replyReference
 import de.corespace.shroud.core.net.wire.Icu4jTextUnitsRule
@@ -84,7 +84,7 @@ class ComposeControllerTest {
     private fun TestScope.env(isNotes: Boolean = false, peerName: String = "jane", configure: FakeComposeServices.() -> Unit = {}): Env {
         val services = FakeComposeServices(backgroundScope).apply(configure)
         val host = FakeComposeHost()
-        val controller = ComposeController(if (isNotes) NOTES_PEER_ID else PEER, isNotes, services, backgroundScope, host, peerName)
+        val controller = ComposeController(if (isNotes) NotesIdentity.STORE_KEY else PEER, isNotes, services, backgroundScope, host, peerName)
         val effects = ArrayList<ComposeEffect>()
         backgroundScope.launch { controller.effects.collect { effects += it } }
         return Env(services, host, controller, effects)

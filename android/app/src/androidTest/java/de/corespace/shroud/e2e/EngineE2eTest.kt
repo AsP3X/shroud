@@ -30,7 +30,7 @@ import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.ChatPeerActivity
 import de.corespace.shroud.core.model.Ids
 import de.corespace.shroud.core.model.MuteDuration
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.model.replyReference
 import de.corespace.shroud.core.net.CallModality
@@ -539,9 +539,9 @@ class EngineE2eTest {
         }
 
         // ---- Notes: synced to Saved Messages, re-keyed, readable on the other device ----------------
-        onMain { messaging.sendText("Note from Android", NOTES_PEER_ID) }
+        onMain { messaging.sendText("Note from Android", NotesIdentity.STORE_KEY) }
         val note = eventuallyBlocking("the note is synced", 30_000) {
-            onMain { messaging.threads.value[NOTES_PEER_ID]?.lastOrNull { it.text == "Note from Android" && !it.pendingSync } }
+            onMain { messaging.threads.value[NotesIdentity.STORE_KEY]?.lastOrNull { it.text == "Note from Android" && !it.pendingSync } }
                 ?.takeIf { n -> other.messages(me).any { it.str("id") == Ids.wire(n.id) } }
         }
         val synced = other.messages(me).first { it.str("id") == Ids.wire(note.id) }

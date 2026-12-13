@@ -3,7 +3,7 @@ package de.corespace.shroud.core.messaging.local
 import de.corespace.shroud.core.crypto.LocalHistoryCrypto
 import de.corespace.shroud.core.keys.LocalNames
 import de.corespace.shroud.core.model.AppClock
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.storage.StorageSeal
 import kotlinx.serialization.KSerializer
 import java.io.File
@@ -43,7 +43,7 @@ class LocalMessageStore(
 ) {
     /**
      * Roster + threads in memory (`LocalMessageStore.Snapshot`, `:25-35`). [threads] is keyed by the
-     * thread key (Notes: [NOTES_PEER_ID]); [unreadByPeer] by lower-case peer id, as on disk.
+     * thread key (Notes: [NotesIdentity.STORE_KEY]); [unreadByPeer] by lower-case peer id, as on disk.
      * [rosterOnDisk] is set by [load] when a roster file was read (Android: an empty install's
      * written-state must not claim that an empty roster is on disk, see `MessagingLocalRepository.hydrate`).
      */
@@ -242,7 +242,7 @@ class LocalMessageStore(
         val dropped = ArrayList<UUID>()
         val threads = LinkedHashMap<UUID, List<StoredMessage>>()
         for ((peer, messages) in snapshot.threads) {
-            if (peer == NOTES_PEER_ID) {
+            if (peer == NotesIdentity.STORE_KEY) {
                 threads[peer] = messages
                 continue
             }
@@ -262,7 +262,7 @@ class LocalMessageStore(
      * Notes keep everything; others keep recent and pending rows. Dropped ids go into [dropped].
      */
     fun pruneThread(peerId: UUID, messages: List<StoredMessage>, dropped: MutableList<UUID>, now: Instant = clock.now()): List<StoredMessage> =
-        if (peerId == NOTES_PEER_ID) messages else keepRecent(messages, cutoff(now), dropped)
+        if (peerId == NotesIdentity.STORE_KEY) messages else keepRecent(messages, cutoff(now), dropped)
 
     /** `Calendar.current.date(byAdding: .day, value: -90, to: now)`. */
     fun cutoff(now: Instant): Instant = ZonedDateTime.ofInstant(now, zone()).minusDays(RETENTION_DAYS.toLong()).toInstant()

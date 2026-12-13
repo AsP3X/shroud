@@ -10,7 +10,7 @@ import de.corespace.shroud.core.media.files.FileNames
 import de.corespace.shroud.core.model.Bytes
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.model.hasLargeLinkImage
 import de.corespace.shroud.core.net.ContentType
@@ -238,7 +238,7 @@ class MessageDecoder(
      * thread, or Notes for us. Any thread when the chat is not known ([recipient] null).
      */
     private fun ownCopyInChat(threadKey: UUID, recipient: UUID?, me: UUID): Boolean =
-        recipient == null || threadKey == recipient || (recipient == me && threadKey == NOTES_PEER_ID)
+        recipient == null || threadKey == recipient || (recipient == me && threadKey == NotesIdentity.STORE_KEY)
 
     /**
      * The thread already shows a readable copy (`MessageDecoder.swift:60-136`): keep it, raise our

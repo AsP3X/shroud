@@ -2,8 +2,8 @@ package de.corespace.shroud.ui.chats
 
 import androidx.compose.runtime.Immutable
 import de.corespace.shroud.core.model.ChatPeerActivity
-import de.corespace.shroud.core.model.NOTES_DISPLAY_NAME
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesPresentation
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.net.ConversationItemDto
 import de.corespace.shroud.ui.components.AvatarPalette
 import java.time.Instant
@@ -114,9 +114,9 @@ data class ChatsUiState(
                         ChatsSearch.matches(preview(snapshot, item.peer.id), trimmed, locale)
                 }
             }
-            val notesPreview = preview(snapshot, NOTES_PEER_ID)
+            val notesPreview = preview(snapshot, NotesIdentity.STORE_KEY)
             val showsNotes = trimmed.isEmpty() ||
-                ChatsSearch.matches(NOTES_DISPLAY_NAME, trimmed, locale) ||
+                ChatsSearch.matches(NotesPresentation.TITLE, trimmed, locale) ||
                 ChatsSearch.matches(notesPreview, trimmed, locale)
             val showsSkeleton = !snapshot.status.hasLoadedChats && conversations.isEmpty() && query.isEmpty()
             val chatsError = snapshot.status.chatsError
@@ -129,12 +129,12 @@ data class ChatsUiState(
             }
             val notesRow = if (showsNotes) {
                 ChatRowModel(
-                    peerId = NOTES_PEER_ID,
-                    title = NOTES_DISPLAY_NAME,
+                    peerId = NotesIdentity.STORE_KEY,
+                    title = NotesPresentation.TITLE,
                     subtitle = notesPreview,
                     time = timeLabel(snapshot.notesLastActivity).ifEmpty { null },
                     isNotes = true,
-                    selected = selectedPeer == NOTES_PEER_ID,
+                    selected = selectedPeer == NotesIdentity.STORE_KEY,
                 )
             } else {
                 null
@@ -179,7 +179,7 @@ data class ChatsUiState(
         }
 
         private fun preview(snapshot: ChatsSnapshot, peer: UUID): String =
-            snapshot.previews[peer] ?: if (peer == NOTES_PEER_ID) EMPTY_NOTES else EMPTY_CHAT
+            snapshot.previews[peer] ?: if (peer == NotesIdentity.STORE_KEY) EMPTY_NOTES else EMPTY_CHAT
 
         private const val EMPTY_NOTES = "Personal notes, photos & todos"
         private const val EMPTY_CHAT = "Encrypted conversation"

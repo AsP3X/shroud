@@ -27,7 +27,7 @@ import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatPeerActivity
 import de.corespace.shroud.core.model.ContactsListState
 import de.corespace.shroud.core.model.MuteDuration
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.net.ChatMuteDto
 import de.corespace.shroud.core.net.ContactItemDto
 import de.corespace.shroud.core.net.ConversationDeleteScope
@@ -126,7 +126,7 @@ class MessagingChatsSourceTest {
             ),
             mapOf(
                 jane to listOf(message(jane, "Ok", "2026-09-21T09:38:00Z")),
-                NOTES_PEER_ID to listOf(message(NOTES_PEER_ID, "Buy milk", "2026-09-21T08:15:00Z")),
+                NotesIdentity.STORE_KEY to listOf(message(NotesIdentity.STORE_KEY, "Buy milk", "2026-09-21T08:15:00Z")),
             ),
         )
         backend.conversationList = listOf(
@@ -142,7 +142,7 @@ class MessagingChatsSourceTest {
         assertTrue(snapshot.status.hasLoadedChats)
         assertEquals("Ok", snapshot.previews[jane])
         assertEquals("Encrypted conversation", snapshot.previews[mom])
-        assertEquals("Buy milk", snapshot.previews[NOTES_PEER_ID])
+        assertEquals("Buy milk", snapshot.previews[NotesIdentity.STORE_KEY])
         assertEquals(Instant.parse("2026-09-21T08:15:00Z"), snapshot.notesLastActivity)
         assertEquals(mapOf(jane to 2), snapshot.unread)
         assertEquals(mapOf<UUID, Instant?>(mom to null), snapshot.mutedUntil)
@@ -232,7 +232,7 @@ class MessagingChatsSourceTest {
         // Notes cannot be deleted for both (MC:1975-1977); the engine says why.
         assertEquals(
             ChatDeleteOutcome.Failed("Saved Messages can only be deleted for you."),
-            source.deleteConversation(NOTES_PEER_ID, ConversationDeleteScope.Everyone),
+            source.deleteConversation(NotesIdentity.STORE_KEY, ConversationDeleteScope.Everyone),
         )
         assertEquals(ChatDeleteOutcome.ClearedForMe, source.deleteConversation(jane, ConversationDeleteScope.Me))
         assertEquals(listOf(jane to ConversationDeleteScope.Me), backend.deletedConversations)

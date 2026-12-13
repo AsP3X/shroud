@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.dp
 import de.corespace.shroud.core.messaging.MessageArtifactSinks
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatPeerActivity
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.transcription.VoiceTranscription
 import de.corespace.shroud.core.voice.VoicePlaybackCoordinator
 import de.corespace.shroud.core.voice.VoicePlayer
@@ -154,7 +154,7 @@ class ConversationScreenStatesTest {
     @Test
     fun notesHasTheBookmarkTheMoreMenuAndNoCalls() {
         val backend = FakeConversationBackend()
-        val (host, vm) = screen(backend, peer = NOTES_PEER_ID, username = "Notes to me")
+        val (host, vm) = screen(backend, peer = NotesIdentity.STORE_KEY, username = "Notes to me")
         assertTrue(vm.isNotes)
         host.assertShows("Notes to me", ConversationPresence.NOTES, ConversationHeaderCopy.MORE, E2E_NOTICE)
         host.assertHides(ConversationHeaderCopy.CALL, ConversationHeaderCopy.VIDEO_CALL)

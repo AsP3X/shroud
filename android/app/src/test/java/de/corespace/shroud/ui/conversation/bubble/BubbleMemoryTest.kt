@@ -28,7 +28,7 @@ import de.corespace.shroud.core.messaging.MessagingDependencies
 import de.corespace.shroud.core.messaging.RosterSnapshot
 import de.corespace.shroud.core.messaging.testSession
 import de.corespace.shroud.core.model.ChatMessage
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.realtime.RealtimeEvent
 import de.corespace.shroud.testing.FakeAppClock
 import de.corespace.shroud.ui.components.ComposeHarness
@@ -237,7 +237,7 @@ class BubbleMemoryTest {
         val store = FakeMessagingStore()
         store.hydrated = HydratedMessages(
             RosterSnapshot(listOf(CachedConversation(conversation, peer, "bob", Instant.parse("2026-09-01T10:00:00Z"), null, null, null)), emptyList(), emptyList(), emptyMap()),
-            mapOf(peer to listOf(kept, deleted), NOTES_PEER_ID to emptyList()),
+            mapOf(peer to listOf(kept, deleted), NotesIdentity.STORE_KEY to emptyList()),
         )
         val backend = FakeBackend().apply { conversationList = listOf(Dtos.conversation(peer, conversation)) }
         val socket = FakeSocket()

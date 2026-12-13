@@ -13,7 +13,7 @@ import de.corespace.shroud.core.media.MediaComposeQuality
 import de.corespace.shroud.core.media.MediaImageSource
 import de.corespace.shroud.core.media.library.LibraryAccess
 import de.corespace.shroud.core.media.library.LibraryItem
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.net.wire.Icu4jTextUnitsRule
 import de.corespace.shroud.core.net.wire.LinkPreview
 import de.corespace.shroud.core.voice.VoiceRecorder
@@ -78,7 +78,7 @@ class ComposerScreensRenderTest {
     private fun prepare(isNotes: Boolean = false, configure: FakeComposeServices.() -> Unit = {}) {
         services = FakeComposeServices(scope).apply(configure)
         stageHost = StageComposeHost()
-        controller = ComposeController(if (isNotes) NOTES_PEER_ID else PEER, isNotes, services, scope, stageHost, if (isNotes) "" else "Jane Cooper")
+        controller = ComposeController(if (isNotes) NotesIdentity.STORE_KEY else PEER, isNotes, services, scope, stageHost, if (isNotes) "" else "Jane Cooper")
     }
 
     private fun stage(dark: Boolean = false, keyboard: Boolean = false): ComposerTestHost {

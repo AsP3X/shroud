@@ -2,7 +2,7 @@ package de.corespace.shroud.core.messaging
 
 import de.corespace.shroud.core.model.ChatDeleteOutcome
 import de.corespace.shroud.core.model.ChatMessage
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ApiError
 import de.corespace.shroud.core.net.ConversationDeleteScope
@@ -87,16 +87,16 @@ class DeleteEngine(
             }
         }
         // The Notes thread, and a copy a half-finished send parked under our own id.
-        val me = state.myUserId?.takeIf { it != NOTES_PEER_ID }
-        for (peer in listOfNotNull(NOTES_PEER_ID, me)) {
+        val me = state.myUserId?.takeIf { it != NotesIdentity.STORE_KEY }
+        for (peer in listOfNotNull(NotesIdentity.STORE_KEY, me)) {
             val list = state.messages(peer) ?: continue
             if (list.none { it.id == message.id }) continue
             val kept = list.filterNot { it.id == message.id }
             // No empty ghost thread under our own id.
-            state.setThread(peer, if (peer == NOTES_PEER_ID) kept else kept.ifEmpty { null })
+            state.setThread(peer, if (peer == NotesIdentity.STORE_KEY) kept else kept.ifEmpty { null })
         }
         state.purge(listOf(message.id))
-        state.persistThread(NOTES_PEER_ID)
+        state.persistThread(NotesIdentity.STORE_KEY)
         if (me != null && state.messages(me) != null) state.persistThread(me)
         refreshConversations(true)
         return null
@@ -208,7 +208,7 @@ class DeleteEngine(
         // The chat is always "the participant that isn't me".
         val peer = if (initiatedHere) event.otherUserId else event.initiatorUserId
         // Saved Messages arrive as the self conversation; they live under the sentinel.
-        val threadPeer = if (peer == me) NOTES_PEER_ID else peer
+        val threadPeer = if (peer == me) NotesIdentity.STORE_KEY else peer
         if (initiatedHere || event.clearedForPeer) {
             clearChatLocally(threadPeer)
         } else {

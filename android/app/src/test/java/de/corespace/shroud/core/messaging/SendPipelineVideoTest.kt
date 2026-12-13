@@ -7,7 +7,7 @@ import de.corespace.shroud.core.media.video.VideoUploadQuality
 import de.corespace.shroud.core.model.Bytes
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.MediaTransfer
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ContentType
 import de.corespace.shroud.core.net.wire.Icu4jTextUnitsRule
@@ -179,10 +179,10 @@ class SendPipelineVideoTest {
     @Test
     fun aNotesVideoIsRekeyedIntoNotes() = runTest(main.dispatcher) {
         val w = world()
-        assertNull(w.pipeline().sendVideo(plan(), NOTES_PEER_ID, null))
+        assertNull(w.pipeline().sendVideo(plan(), NotesIdentity.STORE_KEY, null))
         val request = w.server.lastRequest()
         assertEquals(w.me, request.peerUserId)
-        val note = w.state.messages(NOTES_PEER_ID)!!.single()
+        val note = w.state.messages(NotesIdentity.STORE_KEY)!!.single()
         assertEquals(w.server.dtoFor(request).id, note.id)
         assertEquals(ChatMessageKind.Video, note.kind)
         assertEquals(ReceiptStatus.Sent, note.receipt)

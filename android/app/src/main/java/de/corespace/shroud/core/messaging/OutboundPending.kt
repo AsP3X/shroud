@@ -2,7 +2,7 @@ package de.corespace.shroud.core.messaging
 
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -47,7 +47,7 @@ object OutboundPending {
      * order (`OutboundPending.swift:14-59`). Notes never queue (they stay local when a sync fails,
      * messaging-core §11.4, D6); todos are never sent.
      */
-    fun items(threads: Map<UUID, List<ChatMessage>>, notesPeerId: UUID = NOTES_PEER_ID): List<OutboundPendingItem> {
+    fun items(threads: Map<UUID, List<ChatMessage>>, notesPeerId: UUID = NotesIdentity.STORE_KEY): List<OutboundPendingItem> {
         val collected = ArrayList<Pair<ChatMessage, OutboundPendingItem>>()
         for ((peerId, messages) in threads) {
             if (peerId == notesPeerId) continue

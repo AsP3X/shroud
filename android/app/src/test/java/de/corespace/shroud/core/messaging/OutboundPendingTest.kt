@@ -2,7 +2,7 @@ package de.corespace.shroud.core.messaging
 
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -46,8 +46,8 @@ class OutboundPendingTest {
 
     @Test
     fun testSkipsNotesPeer() { // :261-274
-        val note = ChatMessage(UUID.randomUUID(), NOTES_PEER_ID, me, "local only", now, isMine = true, pendingSync = true)
-        assertTrue(OutboundPending.items(mapOf(NOTES_PEER_ID to listOf(note))).isEmpty())
+        val note = ChatMessage(UUID.randomUUID(), NotesIdentity.STORE_KEY, me, "local only", now, isMine = true, pendingSync = true)
+        assertTrue(OutboundPending.items(mapOf(NotesIdentity.STORE_KEY to listOf(note))).isEmpty())
     }
 
     @Test

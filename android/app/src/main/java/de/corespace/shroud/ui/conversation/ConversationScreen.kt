@@ -83,7 +83,7 @@ import de.corespace.shroud.ui.conversation.bubble.LocalChatRowWidth as BubbleRow
  * One conversation — iOS `ConversationView` (`ConversationView.swift:11-689`; conversation-thread §1;
  * plan §1.7.13 entry point): the glass header, the thread, the composer, the jump-to-latest control,
  * the long-press menu with its reactions, the delete confirmations and the toasts. Notes ("Notes to
- * me") is the same screen with `NOTES_PEER_ID`.
+ * me") is the same screen with `NotesIdentity.STORE_KEY`.
  *
  * Human: opens on the newest message and marks the chat read while it is on screen; the contact's
  * profile opens from the header and coming back keeps the reader's place. Back closes the message

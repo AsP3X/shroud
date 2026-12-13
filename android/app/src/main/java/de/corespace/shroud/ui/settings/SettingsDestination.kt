@@ -1,8 +1,8 @@
 package de.corespace.shroud.ui.settings
 
 import androidx.compose.runtime.Composable
-import de.corespace.shroud.core.model.NOTES_DISPLAY_NAME
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesPresentation
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.ui.conversation.ConversationScreen
 import de.corespace.shroud.ui.settings.about.AboutScreen
 import de.corespace.shroud.ui.settings.about.LicenseDetailScreen
@@ -40,7 +40,7 @@ fun SettingsDestination(route: SettingsRoute, onBack: () -> Unit) {
         SettingsRoute.Server -> ServerSettingsScreen(onBack)
         SettingsRoute.Transcription -> TranscriptionScreen(onBack)
         SettingsRoute.Appearance -> AppearanceScreen(onBack)
-        SettingsRoute.SavedMessages -> ConversationScreen(NOTES_PEER_ID, NOTES_DISPLAY_NAME, onBack)
+        SettingsRoute.SavedMessages -> ConversationScreen(NotesIdentity.STORE_KEY, NotesPresentation.TITLE, onBack)
         SettingsRoute.Devices -> DevicesScreen(onBack)
         SettingsRoute.Notifications -> NotificationsSettingsScreen(onBack, onOpenSound = { navigation.push(SettingsRoute.NotificationSound) })
         SettingsRoute.NotificationSound -> NotificationSoundScreen(onBack)

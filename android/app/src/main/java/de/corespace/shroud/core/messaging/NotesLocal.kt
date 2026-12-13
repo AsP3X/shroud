@@ -2,7 +2,7 @@ package de.corespace.shroud.core.messaging
 
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.wire.MessageReplyReference
 import java.time.Instant
@@ -10,12 +10,12 @@ import java.util.UUID
 
 /**
  * "Notes to me" helpers (`NotesLocal.swift`; messaging-core §3.9, §11.4). Notes live under
- * [NOTES_PEER_ID] in the threads and sync to the server as the self conversation ("Saved Messages",
+ * [NotesIdentity.STORE_KEY] in the threads and sync to the server as the self conversation ("Saved Messages",
  * `peer_user_id` = our own id). Pure: nothing here touches the network or disk.
  */
 object NotesLocal {
     /** `NotesLocal.swift:8-10`. */
-    fun isNotes(peerId: UUID): Boolean = peerId == NOTES_PEER_ID
+    fun isNotes(peerId: UUID): Boolean = peerId == NotesIdentity.STORE_KEY
 
     /**
      * A new note under the Notes key (`NotesLocal.swift:13-33`): ours, `receipt = sent`, not
@@ -31,7 +31,7 @@ object NotesLocal {
         now: Instant = Instant.now(),
     ): ChatMessage = ChatMessage(
         id = id,
-        peerUserId = NOTES_PEER_ID,
+        peerUserId = NotesIdentity.STORE_KEY,
         senderUserId = senderUserId,
         text = text,
         createdAt = now,
@@ -71,7 +71,7 @@ object NotesLocal {
     /**
      * A message of the self conversation as Notes show it (`notesMessageFromServer`,
      * `MessagingController.swift:1531-1580`): a synced todo becomes a [ChatMessageKind.Todo]; a text
-     * note sits under [NOTES_PEER_ID], ours, with `receipt = sent`. Media notes come back as they
+     * note sits under [NotesIdentity.STORE_KEY], ours, with `receipt = sent`. Media notes come back as they
      * are (`:1532`) — the page decode already keyed them under the sentinel (`forcePeer`).
      */
     fun fromServer(message: ChatMessage): ChatMessage {
@@ -79,7 +79,7 @@ object NotesLocal {
         val todo = parseSyncedTodo(message.text) ?: return toNotes(message)
         return ChatMessage(
             id = message.id,
-            peerUserId = NOTES_PEER_ID,
+            peerUserId = NotesIdentity.STORE_KEY,
             senderUserId = message.senderUserId,
             text = todo.first,
             createdAt = message.createdAt,
@@ -98,9 +98,9 @@ object NotesLocal {
      * reply and preview kept. A message already under the sentinel is returned as it is (`:1551`).
      */
     private fun toNotes(message: ChatMessage): ChatMessage {
-        if (message.peerUserId == NOTES_PEER_ID) return message
+        if (message.peerUserId == NotesIdentity.STORE_KEY) return message
         return message.copy(
-            peerUserId = NOTES_PEER_ID,
+            peerUserId = NotesIdentity.STORE_KEY,
             isMine = true,
             receipt = ReceiptStatus.Sent,
             // iOS rebuilds the message without these three (`:1552-1576`).

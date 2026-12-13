@@ -2,7 +2,7 @@ package de.corespace.shroud.core.messaging
 
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.MuteDuration
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ChatMuteDto
 import de.corespace.shroud.core.net.ContactItemDto
@@ -148,7 +148,7 @@ class ReadStateEngineTest {
     @Test
     fun notesAreNeverRead() = runTest {
         val read = engine()
-        read.didReadChat(NOTES_PEER_ID)
+        read.didReadChat(NotesIdentity.STORE_KEY)
         advanceUntilIdle()
         assertTrue(backend.chatReads.isEmpty())
     }
@@ -197,10 +197,10 @@ class ReadStateEngineTest {
     fun theServersCountsWinExceptForTheChatBeingRead() = runTest { // :5640-5657
         val read = engine()
         val other = UUID.randomUUID()
-        state.editUnread { mapOf(UUID.randomUUID() to 4, NOTES_PEER_ID to 0) }
+        state.editUnread { mapOf(UUID.randomUUID() to 4, NotesIdentity.STORE_KEY to 0) }
         state.setActivePeer(peer)
         read.adoptServerUnreadCounts(listOf(Dtos.conversation(peer, unread = 1), Dtos.conversation(other, unread = 2)))
-        assertEquals(mapOf(NOTES_PEER_ID to 0, peer to 0, other to 2), state.unread.value)
+        assertEquals(mapOf(NotesIdentity.STORE_KEY to 0, peer to 0, other to 2), state.unread.value)
         advanceUntilIdle()
         // The chat on screen that the server still counted was read now.
         assertEquals(listOf(peer), backend.chatReads)
@@ -235,7 +235,7 @@ class ReadStateEngineTest {
         val read = engine()
         val muted = UUID.randomUUID()
         state.setConversations(listOf(Dtos.conversation(peer), Dtos.conversation(muted, mute = ChatMuteDto(until = null))))
-        state.editUnread { mapOf(peer to 2, muted to 3, NOTES_PEER_ID to 9, UUID.randomUUID() to -1) }
+        state.editUnread { mapOf(peer to 2, muted to 3, NotesIdentity.STORE_KEY to 9, UUID.randomUUID() to -1) }
         assertEquals(2, read.unreadTotal(includeMuted = false))
         assertEquals(5, read.unreadTotal(includeMuted = true))
         notifier.badgeIncludesMuted = true
@@ -292,7 +292,7 @@ class ReadStateEngineTest {
     fun muteRulesAndStrings() = runTest {
         val read = engine()
         assertEquals("A chat can be muted once it has messages.", read.changeMute(peer, MuteDuration.Hour) { })
-        assertFalse(read.canMute(NOTES_PEER_ID))
+        assertFalse(read.canMute(NotesIdentity.STORE_KEY))
         state.setConversations(listOf(Dtos.conversation(peer, mute = ChatMuteDto(until = clock.now().minusSeconds(1)))))
         assertTrue(read.canMute(peer))
         // An expired mute is over before the next list says so.

@@ -284,7 +284,7 @@ data class JumpTarget(val messageId: UUID, val nonce: Int)
  * menu's, the pending delete) only until the chats lock: a lock or purge drops them
  * ([MessageArtifactSinks]). Never logs content.
  *
- * @param peer the thread key (`NOTES_PEER_ID` for Notes).
+ * @param peer the thread key (`NotesIdentity.STORE_KEY` for Notes).
  * @param username the peer's name (the chat's title).
  * @param haptic plays a haptic on the screen's view.
  * @param onBack leaves the chat (after "Delete all notes").

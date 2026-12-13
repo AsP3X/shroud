@@ -8,7 +8,7 @@ import de.corespace.shroud.core.model.Bytes
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.MessageReaction
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ContactItemDto
 import de.corespace.shroud.core.net.ContactRequestDto
@@ -56,14 +56,14 @@ class MessagingStoreBehaviourTest {
 
         val hydrated = repository.hydrate(fixture.userId)
 
-        assertEquals(mapOf(NOTES_PEER_ID to emptyList<Any>()), hydrated.threads)
+        assertEquals(mapOf(NotesIdentity.STORE_KEY to emptyList<Any>()), hydrated.threads)
         assertEquals(RosterSnapshot(emptyList(), emptyList(), emptyList(), emptyMap()), hydrated.roster)
     }
 
     @Test
     fun anEmptyStoreHydratesWithTheNotesKey() {
         val hydrated = fixture.repository().hydrate(fixture.userId)
-        assertEquals(setOf(NOTES_PEER_ID), hydrated.threads.keys)
+        assertEquals(setOf(NotesIdentity.STORE_KEY), hydrated.threads.keys)
     }
 
     @Test
@@ -72,12 +72,12 @@ class MessagingStoreBehaviourTest {
         // (`LocalMessageStore.swift:237-240`), so the empty roster must reach the disk too.
         val repository = fixture.repository()
         repository.hydrate(fixture.userId)
-        val note = fixture.message(NOTES_PEER_ID, "remember the milk")
+        val note = fixture.message(NotesIdentity.STORE_KEY, "remember the milk")
 
-        fixture.persistThread(repository, NOTES_PEER_ID, listOf(note))
+        fixture.persistThread(repository, NotesIdentity.STORE_KEY, listOf(note))
 
         assertTrue(fixture.rosterFile.exists())
-        assertEquals(listOf(note.id), fixture.repository().hydrate(fixture.userId).threads[NOTES_PEER_ID]?.map { it.id })
+        assertEquals(listOf(note.id), fixture.repository().hydrate(fixture.userId).threads[NotesIdentity.STORE_KEY]?.map { it.id })
     }
 
     @Test
@@ -245,11 +245,11 @@ class MessagingStoreBehaviourTest {
     fun everyFileUnderShroudHasAKeyedNameAndIsSealed() {
         val repository = fixture.repository()
         val voice = fixture.message(peer, "Voice message").copy(kind = ChatMessageKind.Voice)
-        val note = fixture.message(NOTES_PEER_ID, "remember")
+        val note = fixture.message(NotesIdentity.STORE_KEY, "remember")
         val annotation = UUID.randomUUID()
         fixture.persist(
             repository,
-            mapOf(peer to listOf(fixture.message(peer, "hello"), voice), NOTES_PEER_ID to listOf(note)),
+            mapOf(peer to listOf(fixture.message(peer, "hello"), voice), NotesIdentity.STORE_KEY to listOf(note)),
             RosterSnapshot(
                 conversations = listOf(CachedConversation(UUID.randomUUID(), peer, "alice", fixture.now, fixture.now, 4, 1)),
                 contacts = listOf(ContactItemDto(peer, "alice", fixture.now)),
@@ -265,7 +265,7 @@ class MessagingStoreBehaviourTest {
         assertTrue(files.size >= 8)
         val hex = "[0-9a-f]{32}"
         val shape = Regex("messages/$hex/(roster|reactions|annotations)\\.sealed|messages/$hex/threads/$hex\\.sealed|plaintext/$hex\\.sealed")
-        val ids = listOf(fixture.userId, peer, NOTES_PEER_ID, voice.id, note.id, annotation)
+        val ids = listOf(fixture.userId, peer, NotesIdentity.STORE_KEY, voice.id, note.id, annotation)
         for (file in files) {
             val relative = file.relativeTo(fixture.shroudDir).path
             assertTrue(relative, shape.matches(relative))
@@ -466,11 +466,11 @@ class MessagingStoreBehaviourTest {
         )
         val pending = fixture.message(peer, "on its way").copy(isMine = true, senderUserId = me, receipt = ReceiptStatus.Sending, pendingSync = true)
         val gone = LocalTombstones.tombstone(fixture.message(peer, "gone"))
-        val note = fixture.message(NOTES_PEER_ID, "[todo:0]Buy milk").copy(kind = ChatMessageKind.Todo, todoDone = false)
+        val note = fixture.message(NotesIdentity.STORE_KEY, "[todo:0]Buy milk").copy(kind = ChatMessageKind.Todo, todoDone = false)
         repository.savePlaintext(voice.id, voice.senderUserId, "{\"t\":\"voice\",\"mime\":\"audio/mp4\",\"k\":\"blob-key\"}".toByteArray())
         fixture.persist(
             repository,
-            mapOf(peer to listOf(reply, link, voice, pending, gone), NOTES_PEER_ID to listOf(note)),
+            mapOf(peer to listOf(reply, link, voice, pending, gone), NotesIdentity.STORE_KEY to listOf(note)),
             RosterSnapshot(
                 conversations = listOf(CachedConversation(UUID.randomUUID(), peer, "alice", fixture.now.minusSeconds(86_400), at, 9, 2)),
                 contacts = listOf(ContactItemDto(peer, "alice", fixture.now.minusSeconds(86_400))),
@@ -500,18 +500,18 @@ class MessagingStoreBehaviourTest {
         val old = fixture.message(peer, "old", createdAt = daysAgo(91))
         val pendingOld = fixture.message(peer, "pending", createdAt = daysAgo(91)).copy(pendingSync = true)
         val recent = fixture.message(peer, "recent", createdAt = daysAgo(1))
-        val ancientNote = fixture.message(NOTES_PEER_ID, "note", createdAt = daysAgo(400))
+        val ancientNote = fixture.message(NotesIdentity.STORE_KEY, "note", createdAt = daysAgo(400))
         repository.savePlaintext(old.id, old.senderUserId, "old".toByteArray())
         fixture.media.put(old.id, "m4a".toByteArray())
 
-        val dropped = fixture.persist(repository, mapOf(peer to listOf(old, pendingOld, recent), NOTES_PEER_ID to listOf(ancientNote)))
+        val dropped = fixture.persist(repository, mapOf(peer to listOf(old, pendingOld, recent), NotesIdentity.STORE_KEY to listOf(ancientNote)))
 
         assertEquals(setOf(old.id), dropped)
         assertFalse(fixture.plaintextFile(old.id).exists())
         assertFalse(fixture.media.has(old.id))
         val hydrated = fixture.repository().hydrate(fixture.userId)
         assertEquals(listOf(pendingOld.id, recent.id), hydrated.threads[peer]?.map { it.id })
-        assertEquals(listOf(ancientNote.id), hydrated.threads[NOTES_PEER_ID]?.map { it.id })
+        assertEquals(listOf(ancientNote.id), hydrated.threads[NotesIdentity.STORE_KEY]?.map { it.id })
     }
 
     @Test
@@ -527,8 +527,8 @@ class MessagingStoreBehaviourTest {
         // Not re-cached after the prune (iOS re-caches the pruned text, `MessagingLocalRepository.swift:256-261`).
         assertFalse(fixture.plaintextFile(old.id).exists())
         assertEquals(setOf(old.id), fixture.persistThread(repository, peer, listOf(old, recent)))
-        val note = fixture.message(NOTES_PEER_ID, "note", createdAt = daysAgo(400))
-        assertEquals(emptySet<UUID>(), fixture.persistThread(repository, NOTES_PEER_ID, listOf(note)))
+        val note = fixture.message(NotesIdentity.STORE_KEY, "note", createdAt = daysAgo(400))
+        assertEquals(emptySet<UUID>(), fixture.persistThread(repository, NotesIdentity.STORE_KEY, listOf(note)))
     }
 
     // ---- Clear (`:386-404`) ----
@@ -549,7 +549,7 @@ class MessagingStoreBehaviourTest {
         assertFalse(File(fixture.shroudDir, "plaintext").exists())
         assertEquals(1, fixture.media.clearedAll)
         assertTrue(otherAccount.rosterLocation(stranger)!!.file.exists())
-        assertEquals(setOf(NOTES_PEER_ID), repository.hydrate(fixture.userId).threads.keys)
+        assertEquals(setOf(NotesIdentity.STORE_KEY), repository.hydrate(fixture.userId).threads.keys)
 
         repository.clear(null)
         assertFalse(File(fixture.shroudDir, "messages").exists())

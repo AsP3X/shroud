@@ -14,8 +14,8 @@ import androidx.compose.ui.semantics.getOrNull
 import de.corespace.shroud.core.model.ChatDeleteOutcome
 import de.corespace.shroud.core.model.ContactsListState
 import de.corespace.shroud.core.model.ListStatus
-import de.corespace.shroud.core.model.NOTES_DISPLAY_NAME
-import de.corespace.shroud.core.model.NOTES_PEER_ID
+import de.corespace.shroud.core.notes.NotesPresentation
+import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.net.ChatMuteDto
 import de.corespace.shroud.core.net.ContactItemDto
 import de.corespace.shroud.core.net.PresenceDto
@@ -154,7 +154,7 @@ class ChatsScreenTest {
     fun theFirstLoadShowsNotesOverPlaceholdersAndAsksForTheList() {
         val source = FakeChatsSource()
         val ui = screen(source)
-        ui.node("$NOTES_DISPLAY_NAME, Personal notes, photos & todos")
+        ui.node("${NotesPresentation.TITLE}, Personal notes, photos & todos")
         ui.node("Loading")
         ui.node("New chat")
         assertTrue(ui.describe(), ui.nodes().any { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Chats") == true })
@@ -165,7 +165,7 @@ class ChatsScreenTest {
     fun aFailedLoadShowsTheErrorUnderNotesAndRetries() {
         val source = FakeChatsSource(ChatsSnapshot(status = ListStatus(hasLoadedChats = true, chatsError = "Could not connect to the server.")))
         val ui = screen(source)
-        ui.labelledStarting(NOTES_DISPLAY_NAME)
+        ui.labelledStarting(NotesPresentation.TITLE)
         val title = ui.nodesWithText("Can't load chats").single()
         assertTrue(SemanticsProperties.Heading in title.config)
         ui.nodesWithText("Could not connect to the server.").single()
@@ -179,7 +179,7 @@ class ChatsScreenTest {
         ui.nodesWithText("No matches").single()
         ui.nodesWithText("Try a different name.").single()
         assertTrue(ui.describe(), ui.nodesWithText("New Chat").isEmpty())
-        assertTrue(ui.describe(), ui.nodes().none { it.config.getOrNull(SemanticsProperties.ContentDescription)?.any { d -> d.startsWith(NOTES_DISPLAY_NAME) } == true })
+        assertTrue(ui.describe(), ui.nodes().none { it.config.getOrNull(SemanticsProperties.ContentDescription)?.any { d -> d.startsWith(NotesPresentation.TITLE) } == true })
     }
 
     @Test
@@ -210,9 +210,9 @@ class ChatsScreenTest {
         ui.node("mom, Ok, muted")
         assertEquals("Chat options", janeRow.config[SemanticsActions.OnLongClick].label)
         ui.click(janeRow)
-        ui.click(ui.labelledStarting(NOTES_DISPLAY_NAME))
+        ui.click(ui.labelledStarting(NotesPresentation.TITLE))
         assertEquals(
-            listOf("push:${ChatRoute.Conversation(jane, "jane")}", "push:${ChatRoute.Conversation(NOTES_PEER_ID, NOTES_DISPLAY_NAME)}"),
+            listOf("push:${ChatRoute.Conversation(jane, "jane")}", "push:${ChatRoute.Conversation(NotesIdentity.STORE_KEY, NotesPresentation.TITLE)}"),
             navigation.log,
         )
     }
@@ -281,7 +281,7 @@ class ChatsScreenTest {
     fun notesOnlyOfferDeleteAllNotesForMe() {
         val source = listed(jane to "jane")
         val ui = screen(source)
-        ui.longPress("$NOTES_DISPLAY_NAME, Personal notes, photos & todos")
+        ui.longPress("${NotesPresentation.TITLE}, Personal notes, photos & todos")
         val items = ui.texts()
         assertTrue(ui.describe(), "Delete All Notes" in items)
         assertTrue(ui.describe(), "Mute" !in items && "Delete Chat" !in items)
@@ -290,7 +290,7 @@ class ChatsScreenTest {
         ui.nodesWithText("Removes every note from this device and your account.").single()
         ui.clickText("Delete")
         ui.settle()
-        assertEquals("deleteConversation:$NOTES_PEER_ID:me", source.log.last())
+        assertEquals("deleteConversation:${NotesIdentity.STORE_KEY}:me", source.log.last())
         ui.nodesWithText("Chat deleted").single()
     }
 
