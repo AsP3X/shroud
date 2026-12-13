@@ -191,27 +191,6 @@ class ComposeControllerTest {
         assertEquals(listOf(Haptic.Light), env.effects.haptics())
     }
 
-    // ---- Notes todo (CV:1694-1721) ----------------------------------------------------------------
-
-    @Test
-    fun `Todo with an empty draft explains itself (CV 1697-1701)`() = runTest(main.dispatcher) {
-        val env = env(isNotes = true)
-        env.controller.sendTodo()
-        assertEquals(Toast.info("Type a todo, then tap Todo."), env.host.toasts.single())
-        assertTrue(env.services.todos.isEmpty())
-    }
-
-    @Test
-    fun `Todo sends the trimmed draft, clears it and pins (CV 1702-1705)`() = runTest(main.dispatcher) {
-        val env = env(isNotes = true)
-        env.controller.draft.setTextAndPlaceCursorAtEnd("  buy milk \n")
-        env.controller.sendTodo()
-        assertEquals(listOf("buy milk"), env.services.todos)
-        assertEquals("", env.controller.draft.text.toString())
-        assertEquals(1, env.host.pins)
-        assertEquals(listOf(Haptic.Success), env.effects.haptics())
-    }
-
     // ---- Voice (CV:1414-1507; §4.7) ----------------------------------------------------------------
 
     @Test

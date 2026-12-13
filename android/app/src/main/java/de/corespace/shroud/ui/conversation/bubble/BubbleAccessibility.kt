@@ -143,7 +143,4 @@ object BubbleAccessibility {
         if (isMine) parts += receipt.spokenLabel
         return parts.joinToString(", ")
     }
-
-    /** `TodoMessageBubble.swift:49-50`. */
-    fun todo(text: String, done: Boolean): String = "Todo, $text, ${if (done) "done" else "open"}"
 }

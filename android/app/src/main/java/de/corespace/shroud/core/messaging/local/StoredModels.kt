@@ -117,7 +117,6 @@ data class StoredMessage(
     val voiceWaveform: List<Int>? = null,
     val transcript: String? = null,
     val sendError: String? = null,
-    val todoDone: Boolean? = null,
     /** `true` or left out (`:131`). */
     val pendingSync: Boolean? = null,
     val replyTo: JsonObject? = null,
@@ -159,6 +158,7 @@ data class StoredMessage(
      * link preview has a large image (`:145-160`).
      */
     fun toChatMessage(hasFullMedia: (UUID) -> Boolean): ChatMessage {
+        // An unknown kind reads as text; so does the retired `todo` of older builds, its text unchanged.
         val kind = ChatMessageKind.fromStorageKey(kind) ?: ChatMessageKind.Text
         // A row written before the text-link rule may hold a preview for a link the text doesn't
         // have; it is dropped like a newly received one (security audit L14).
@@ -167,7 +167,6 @@ data class StoredMessage(
             ChatMessageKind.Image, ChatMessageKind.Voice, ChatMessageKind.Video, ChatMessageKind.File -> hasFullMedia(id)
             // A link preview's large image is stored like a photo.
             ChatMessageKind.Text -> preview != null && mediaObjectId != null && hasFullMedia(id)
-            ChatMessageKind.Todo -> false
         }
         return ChatMessage(
             id = id,
@@ -189,7 +188,6 @@ data class StoredMessage(
             voiceTake = if (kind == ChatMessageKind.Voice) VoiceTake.of(voiceTakeId, voiceTakePart, voiceTakeCount) else null,
             transcript = transcript,
             sendError = sendError,
-            todoDone = todoDone,
             pendingSync = pendingSync == true,
             replyTo = replyTo?.let(MessageReplyReference::parse),
             linkPreview = preview,
@@ -225,7 +223,6 @@ data class StoredMessage(
             voiceWaveform = message.voiceWaveform?.toByteArray()?.map { it.toInt() and 0xFF },
             transcript = message.transcript,
             sendError = message.sendError,
-            todoDone = message.todoDone,
             pendingSync = if (message.pendingSync) true else null,
             replyTo = message.replyTo?.wireObject(),
             linkPreview = message.linkPreview?.wire(),

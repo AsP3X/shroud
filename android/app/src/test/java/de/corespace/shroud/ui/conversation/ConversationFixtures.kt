@@ -166,10 +166,6 @@ internal class FakeConversationBackend(override val myUserId: UUID? = Conversati
         return null
     }
 
-    override fun toggleTodo(messageId: UUID) {
-        log += "toggleTodo"
-    }
-
     override suspend fun startCall(peer: UUID, username: String, modality: CallModality): String? {
         log += "call:$modality"
         return callError

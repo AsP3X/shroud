@@ -275,7 +275,6 @@ class ThreadMessageMergeTest {
             ChatMessageKind.Image to ChatMessageKind.Image,
             ChatMessageKind.Video to ChatMessageKind.Video,
             ChatMessageKind.Voice to ChatMessageKind.Voice,
-            ChatMessageKind.Todo to ChatMessageKind.Text,
         )
         for ((kind, tombstoneKind) in expected) {
             assertEquals("$kind", tombstoneKind, ThreadMessageMerge.tombstone(chatMessage("x").copy(kind = kind)).kind)

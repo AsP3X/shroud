@@ -360,30 +360,6 @@ class SendPipelineTest {
     }
 
     @Test
-    fun todosSyncWithTheirMarkerAndToggleLocally() = runTest(main.dispatcher) {
-        val w = world()
-        val pipeline = w.pipeline()
-        pipeline.sendTodo("  Buy milk ")
-        val request = w.server.lastRequest()
-        // The marker rides as the body of an envelope naming us (security audit M7).
-        val sealedTodo = MessageTextPayload.wire("[todo:0]Buy milk", null, null, w.me)
-        assertEquals(sealedTodo, String(w.openAsSender(request)))
-        assertEquals("[todo:0]Buy milk", MessageTextPayload.parse(w.openAsSender(request)).body)
-        val todo = w.state.messages(NotesIdentity.STORE_KEY)!!.single()
-        assertEquals(ChatMessageKind.Todo, todo.kind)
-        assertEquals("Buy milk", todo.text)
-        assertEquals(false, todo.todoDone)
-        assertEquals(sealedTodo, w.store.plaintextString(todo.id))
-
-        pipeline.toggleTodo(todo.id)
-        assertEquals(true, w.state.messages(NotesIdentity.STORE_KEY)!!.single().todoDone)
-        pipeline.toggleTodo(todo.id)
-        assertEquals(false, w.state.messages(NotesIdentity.STORE_KEY)!!.single().todoDone)
-        // Local only: no re-send.
-        assertEquals(1, w.server.requests.size)
-    }
-
-    @Test
     fun deletingALocalNotePurgesItsArtifactsEvenWhenTheRowIsGone() = runTest(main.dispatcher) {
         val w = world()
         w.online = false

@@ -103,7 +103,6 @@ interface ConversationBackend {
     suspend fun retryFailedVideo(messageId: UUID, peer: UUID): String?
     suspend fun retryFailedVoice(messageId: UUID, peer: UUID): String?
     suspend fun retryFailedFile(messageId: UUID, peer: UUID): String?
-    fun toggleTodo(messageId: UUID)
 
     /** Places a call; the user-facing error, or null when it started (`startCall`, CV:821-833). */
     suspend fun startCall(peer: UUID, username: String, modality: CallModality): String?
@@ -181,7 +180,6 @@ private class ContainerConversationBackend(
     override suspend fun retryFailedVideo(messageId: UUID, peer: UUID): String? = messaging.retryFailedVideo(messageId, peer)
     override suspend fun retryFailedVoice(messageId: UUID, peer: UUID): String? = messaging.retryFailedVoice(messageId, peer)
     override suspend fun retryFailedFile(messageId: UUID, peer: UUID): String? = messaging.retryFailedFile(messageId, peer)
-    override fun toggleTodo(messageId: UUID) = messaging.toggleTodo(messageId)
 
     override suspend fun startCall(peer: UUID, username: String, modality: CallModality): String? {
         val calls = container.calls.controller
@@ -896,12 +894,6 @@ class ConversationViewModel(
     }
 
     override fun onToggleReaction(emoji: String, message: ChatMessage) = react(emoji, message)
-
-    /** A Notes to-do's circle (CV:1667-1676). */
-    override fun onToggleTodo(message: ChatMessage) {
-        backend.toggleTodo(message.id)
-        haptic(Haptic.Light)
-    }
 
     /**
      * A transcript unfolded or folded. Nothing to do: the reversed list keeps its newest row anchored

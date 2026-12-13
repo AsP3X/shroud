@@ -307,7 +307,6 @@ class ReactionEngineTest {
         assertTrue(s.engine.canReact(base))
         assertFalse(s.engine.canReact(base.copy(deleted = true)))
         assertFalse(s.engine.canReact(base.copy(peerUserId = NotesIdentity.STORE_KEY)))
-        assertFalse(s.engine.canReact(base.copy(kind = ChatMessageKind.Todo)))
         assertFalse(s.engine.canReact(base.copy(pendingSync = true)))
         assertFalse(s.engine.canReact(base.copy(isMine = true, receipt = ReceiptStatus.Sending)))
         assertFalse(s.engine.canReact(base.copy(isMine = true, receipt = ReceiptStatus.Failed)))

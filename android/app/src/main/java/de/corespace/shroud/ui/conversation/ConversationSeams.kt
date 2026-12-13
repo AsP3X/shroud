@@ -69,7 +69,6 @@ interface BubbleContext {
     fun onTapQuote(messageId: UUID)
     fun onOpenLink(url: String)
     fun onToggleReaction(emoji: String, message: ChatMessage)
-    fun onToggleTodo(message: ChatMessage)
     fun onTranscriptToggled(message: ChatMessage, expanded: Boolean)
 
     /** The bubble's bounds in the root, for the menu hero and reaction flights. */

@@ -154,7 +154,7 @@ class ChatsScreenTest {
     fun theFirstLoadShowsNotesOverPlaceholdersAndAsksForTheList() {
         val source = FakeChatsSource()
         val ui = screen(source)
-        ui.node("${NotesPresentation.TITLE}, Personal notes, photos & todos")
+        ui.node("${NotesPresentation.TITLE}, Personal notes, photos & files")
         ui.node("Loading")
         ui.node("New chat")
         assertTrue(ui.describe(), ui.nodes().any { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Chats") == true })
@@ -281,7 +281,7 @@ class ChatsScreenTest {
     fun notesOnlyOfferDeleteAllNotesForMe() {
         val source = listed(jane to "jane")
         val ui = screen(source)
-        ui.longPress("${NotesPresentation.TITLE}, Personal notes, photos & todos")
+        ui.longPress("${NotesPresentation.TITLE}, Personal notes, photos & files")
         val items = ui.texts()
         assertTrue(ui.describe(), "Delete All Notes" in items)
         assertTrue(ui.describe(), "Mute" !in items && "Delete Chat" !in items)

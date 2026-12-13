@@ -43,7 +43,7 @@ import kotlin.math.sin
  * Renders every state of the composer (W3-COMPOSER) to a PNG under
  * `android/app/build/outputs/c11-screens/`, for the design pass (C16) to lay next to the frames
  * `hc3Jf` (Conversation), `tBB5Y` (Keyboard Open), `RueI9` (Replying), `aMbL0` / `k81Ye` / `yYKYM`
- * (link strip), `r3Ij1X` (link options), `UM352` (locked recording), `nPQKZ` (Notes Todo bar),
+ * (link strip), `r3Ij1X` (link options), `UM352` (locked recording),
  * `w4lZ1` / `vZsy8` / `Sy9qO` (attach sheet), `u3il8T` (microphone denied), `wFOwa` (dark) and
  * `t2Jue` (360). The finger-down recording bar with its lock pill has no Android frame yet
  * (conversation-compose-media "Not designed"). The pictures are not committed; each test checks
@@ -302,26 +302,6 @@ class ComposerScreensRenderTest {
         controller.gesture.pointerUp()
         ui.render("toast-hold-to-record")
         assertTrue(ui.nodesWithText("Hold to record, release to send").isNotEmpty())
-    }
-
-    // ---- Notes (nPQKZ) ----
-
-    @Test
-    fun notesTodoBar() {
-        prepare(isNotes = true)
-        val ui = stage()
-        type(ui, "Buy oat milk")
-        ui.render("notes-todo")
-        assertTrue(ui.has("Add as todo"))
-    }
-
-    @Test
-    fun notesTodoWithoutADraft() {
-        prepare(isNotes = true)
-        val ui = stage()
-        ui.click("Add as todo")
-        ui.render("notes-todo-empty")
-        assertTrue(ui.nodesWithText("Type a todo, then tap Todo.").isNotEmpty())
     }
 
     // ---- Permission toasts (u3il8T; P14 Q12) ----

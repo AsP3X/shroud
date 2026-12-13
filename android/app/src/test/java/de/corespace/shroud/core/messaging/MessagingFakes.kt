@@ -482,12 +482,6 @@ class FakeSendEngine : SendEngine {
     override suspend fun sendText(text: String, storePeer: UUID, replyTo: MessageReplyReference?, linkPreview: LinkPreviewAttachment?) {
         log += "sendText"
     }
-    override fun sendTodo(text: String) {
-        log += "sendTodo"
-    }
-    override fun toggleTodo(messageId: UUID) {
-        log += "toggleTodo"
-    }
     override fun deleteLocalNote(messageId: UUID) {
         log += "deleteLocalNote"
     }

@@ -203,7 +203,7 @@ class ChatsUiStateTest {
     @Test
     fun notesWithoutAnythingSayTheirEmptyLine() {
         val notes = derive(snapshot()).notesRow!!
-        assertEquals("Personal notes, photos & todos", notes.subtitle)
+        assertEquals("Personal notes, photos & files", notes.subtitle)
         assertNull(notes.time)
         assertTrue(derive(snapshot()).hasNoConversations)
     }

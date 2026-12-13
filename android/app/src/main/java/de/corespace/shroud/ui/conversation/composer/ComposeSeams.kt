@@ -76,7 +76,7 @@ interface ComposeHost {
 
 /**
  * The composer bar and everything that hangs off it (iOS `ConversationView`'s bottom bar and its
- * compose layers; conversation-compose-media §3–§8, §19, §20): the Notes "Todo" bar, the reply and
+ * compose layers; conversation-compose-media §3–§8, §19, §20): the reply and
  * link strips, the field, the hold-to-record mic and recording bars, the attach sheet with its
  * Recents strip, the system photo and document pickers, the file composer sheet and a received
  * file's warning, the camera, and the full-screen photo compose, video compose, photo viewer, video
@@ -175,7 +175,6 @@ fun ConversationComposeHost(
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom)),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (controller.isNotes) NotesTodoBar(onTodo = controller::sendTodo)
         ChatComposer(
             draft = controller.draft,
             recorder = recorder,

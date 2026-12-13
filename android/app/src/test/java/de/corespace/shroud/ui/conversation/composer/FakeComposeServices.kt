@@ -45,7 +45,6 @@ internal class FakeComposeServices(override val sendScope: CoroutineScope) : Com
     data class SentVoice(val durationMs: Int, val waveform: ByteArray?, val replyTo: MessageReplyReference?, val transcriptProvider: (suspend (UUID) -> String?)?, val take: VoiceTake? = null)
 
     val texts = ArrayList<SentText>()
-    val todos = ArrayList<String>()
     val images = ArrayList<SentImage>()
     val videos = ArrayList<SentVideo>()
     val voices = ArrayList<SentVoice>()
@@ -62,10 +61,6 @@ internal class FakeComposeServices(override val sendScope: CoroutineScope) : Com
 
     override suspend fun sendText(text: String, peer: UUID, replyTo: MessageReplyReference?, linkPreview: LinkPreviewAttachment?) {
         texts += SentText(text, peer, replyTo, linkPreview)
-    }
-
-    override fun sendTodo(text: String) {
-        todos += text
     }
 
     override suspend fun sendImage(

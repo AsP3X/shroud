@@ -3,6 +3,7 @@ package de.corespace.shroud.core.messaging
 import de.corespace.shroud.core.messaging.reactions.ReactionMerge
 import de.corespace.shroud.core.model.AppClock
 import de.corespace.shroud.core.model.ChatMessage
+import de.corespace.shroud.core.notes.NoteCodec
 import de.corespace.shroud.core.net.ContentType
 import de.corespace.shroud.core.net.MessageDto
 import de.corespace.shroud.core.net.ReactionDto
@@ -179,7 +180,7 @@ class HistoryPager(
                 if (inbound) page.inboundIds += dto.id
                 continue
             }
-            if (isNotes) message = NotesLocal.fromServer(message)
+            if (isNotes) message = NoteCodec.fromServer(message)
             // Over retention: drop now rather than publish and strip.
             if (!isNotes && message.createdAt < cutoff && !message.pendingSync) continue
             page.messages += message

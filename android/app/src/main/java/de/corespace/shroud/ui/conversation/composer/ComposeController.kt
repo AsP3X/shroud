@@ -333,19 +333,6 @@ class ComposeController internal constructor(
         return SentDraft(text, hasReply = reference != null, hasLinkPreview = preview != null)
     }
 
-    /** Notes' "Todo" button (CV:1694-1721). */
-    fun sendTodo() {
-        val text = draft.text.toString().trim()
-        if (text.isEmpty()) {
-            showToast(Toast.info("Type a todo, then tap Todo."))
-            return
-        }
-        services.sendTodo(text)
-        draft.clearText()
-        playHaptic(Haptic.Success)
-        host.pinToBottom()
-    }
-
     /** ✕ / "Remove Preview" on the link strip (CV:331-334). */
     fun removeLinkPreview() {
         playHaptic(Haptic.Light)

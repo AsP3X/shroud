@@ -232,15 +232,4 @@ class ComposerSemanticsTest {
         close.config[SemanticsActions.OnClick].action!!.invoke()
         assertEquals(1, cancels)
     }
-
-    @Test
-    fun notesTodoIsOneButtonCalledAddAsTodo() {
-        var todos = 0
-        val ui = host { Column { NotesTodoBar(onTodo = { todos++ }) } }
-        val todo = ui.node("Add as todo")
-        assertEquals(Role.Button, todo.config[SemanticsProperties.Role])
-        assertTrue("the label replaces the visible word: ${ui.describe()}", ui.nodesWithText("Todo").isEmpty())
-        todo.config[SemanticsActions.OnClick].action!!.invoke()
-        assertEquals(1, todos)
-    }
 }

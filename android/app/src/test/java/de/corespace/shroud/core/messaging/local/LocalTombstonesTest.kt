@@ -128,7 +128,6 @@ class LocalTombstonesTest {
             ChatMessageKind.Image to ChatMessageKind.Image,
             ChatMessageKind.Video to ChatMessageKind.Video,
             ChatMessageKind.Voice to ChatMessageKind.Voice,
-            ChatMessageKind.Todo to ChatMessageKind.Text,
         )
         for ((kind, tombstoneKind) in expected) {
             val message = chatMessage("x").copy(kind = kind)

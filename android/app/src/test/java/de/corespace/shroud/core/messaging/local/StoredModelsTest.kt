@@ -133,7 +133,6 @@ class StoredModelsTest {
             voiceWaveform = Bytes.of(byteArrayOf(0, 127, 128.toByte(), 255.toByte())),
             transcript = "Bis gleich!",
             sendError = "Couldn’t send",
-            todoDone = true,
             pendingSync = true,
             replyTo = reply,
             linkPreview = preview,
@@ -187,6 +186,18 @@ class StoredModelsTest {
         assertEquals(ChatMessageKind.Text, message.kind)
         assertEquals(ReceiptStatus.Sent, message.receipt)
         assertFalse(message.hasFullMedia) // plain text never asks the media cache
+    }
+
+    @Test
+    fun legacyTodoRowLoadsAsText() {
+        // Older builds stored a to-do as kind "todo" with a "todoDone" flag; it reads as plain text, text unchanged.
+        val json = "{\"id\":\"3f2504e0-4f89-41d3-9a0c-0305e82c3301\",\"peerUserID\":\"00000000-0000-4000-8000-6e6f74657321\"," +
+            "\"senderUserID\":\"6ba7b810-9dad-11d1-80b4-00c04fd430c8\",\"text\":\"Buy milk\",\"createdAt\":\"2026-09-19T10:00:00.000Z\"," +
+            "\"isMine\":true,\"deleted\":false,\"receipt\":\"sent\",\"kind\":\"todo\",\"todoDone\":true}"
+        val message = LocalStoreJson.decodeFromString(StoredMessage.serializer(), json).toChatMessage { true }
+        assertEquals(ChatMessageKind.Text, message.kind)
+        assertEquals("Buy milk", message.text)
+        assertFalse(message.hasFullMedia)
     }
 
     /** Security audit L14: a stored preview for a link the text doesn't have is dropped on load too. */

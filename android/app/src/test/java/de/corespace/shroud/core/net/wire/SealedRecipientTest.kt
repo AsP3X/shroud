@@ -53,10 +53,10 @@ class SealedRecipientTest {
         val replyWire = MessageTextPayload.wire("Yes", reply)
         assertEquals(MessageTextPayload.wire("Yes", reply, null, bob), MessageTextPayload.bound(replyWire, bob))
         assertEquals(MessageTextPayload.wire("hi", null, null, bob), MessageTextPayload.bound("hi", bob))
-        // A Notes todo keeps its marker as the body.
-        val todo = MessageTextPayload.bound("[todo:0]Buy milk", me)
-        assertEquals("[todo:0]Buy milk", MessageTextPayload.parse(todo).body)
-        assertTrue(accepts(todo, "text", me))
+        // A Notes body that is not an envelope keeps its text as the body.
+        val raw = MessageTextPayload.bound("Buy milk", me)
+        assertEquals("Buy milk", MessageTextPayload.parse(raw).body)
+        assertTrue(accepts(raw, "text", me))
         // An envelope that already names someone is re-addressed, not doubled.
         val readdressed = MessageTextPayload.bound(MessageTextPayload.wire("x", null, null, alice), bob)
         assertEquals(MessageTextPayload.wire("x", null, null, bob), readdressed)

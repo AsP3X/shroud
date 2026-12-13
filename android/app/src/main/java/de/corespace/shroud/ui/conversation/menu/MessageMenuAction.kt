@@ -91,7 +91,7 @@ object MessageActions {
     fun copyableText(message: ChatMessage): String? {
         if (message.deleted) return null
         val raw = when (message.kind) {
-            ChatMessageKind.Text, ChatMessageKind.Todo ->
+            ChatMessageKind.Text ->
                 if (message.text == UNABLE_TO_DECRYPT || message.text == BINARY_MESSAGE) "" else message.text
             ChatMessageKind.Image -> if (message.text == PHOTO || message.text == MEDIA) "" else message.text
             ChatMessageKind.Video -> if (message.text == VIDEO || message.text == MEDIA) "" else message.text

@@ -78,7 +78,7 @@ import java.util.UUID
 import kotlin.coroutines.CoroutineContext
 
 // The send paths of the messaging engine (messaging-core §11, media-voice-links §1.6, §3; plan §1.7.7):
-// text, link previews with a large image, Notes, todos, photos, videos, files (docs/file-sharing.md),
+// text, link previews with a large image, Notes, photos, videos, files (docs/file-sharing.md),
 // voice notes, retries and the offline queue. iOS: `ios/shroud/Services/Messaging/MessagingController.swift` (MC below).
 //
 // Every path keeps the rules of messaging-core §11.1:
@@ -328,7 +328,7 @@ class SendPipeline(
         if (trimmed.isEmpty()) return
         if (state.isNotes(storePeer)) {
             // Notes sync as text, so their preview is always the inline (small) one (MC:1599-1608).
-            appendAndSyncNote(trimmed, ChatMessageKind.Text, null, replyTo, linkPreview?.preview)
+            appendAndSyncNote(trimmed, replyTo, linkPreview?.preview)
             return
         }
         val signed = signedIn() ?: return
@@ -528,7 +528,7 @@ class SendPipeline(
         val peerPublic = deps.peerIdentities().publicKeyForSending(apiPeer)
         // A reply / preview seals body + extras together (MC:4832-4833), and every message names its
         // recipient (security audit M7): [apiPeer], our own id in Notes. A Notes wire comes ready made
-        // (quote, preview or todo marker), so the recipient is added to it rather than wrapped around.
+        // (quote or preview), so the recipient is added to it rather than wrapped around.
         val wire = MessageTextPayload.textWire(body, replyTo, linkPreview, apiPeer)
         val plaintext = MessageTextPayload.bound(wire.wire, apiPeer).toByteArray(Charsets.UTF_8)
         val sealed = deps.seal(plaintext, apiPeer, signed.me, peerPublic)
@@ -541,21 +541,18 @@ class SendPipeline(
     // ---- Notes ----
 
     /**
-     * A text or todo note: shown at once, synced to the server's "Saved Messages" (our own id) when
+     * A text note: shown at once, synced to the server's "Saved Messages" (our own id) when
      * online, and re-keyed to the server's id in the Notes thread (`appendAndSyncNote`, MC:4724-4817).
      * A note that cannot sync stays local; one whose sync failed is marked `pendingSync` and never
      * retried (messaging-core D6, iOS parity).
      */
     private suspend fun appendAndSyncNote(
         text: String,
-        kind: ChatMessageKind,
-        todoDone: Boolean?,
         replyTo: MessageReplyReference? = null,
         linkPreview: LinkPreview? = null,
     ) {
         val me = state.myUserId ?: NotesIdentity.STORE_KEY
-        // A todo keeps its own marker format; only plain notes carry a quote or a preview (MC:4733-4738).
-        val noteWire = MessageTextPayload.textWire(text, replyTo, if (kind == ChatMessageKind.Todo) null else linkPreview)
+        val noteWire = MessageTextPayload.textWire(text, replyTo, linkPreview)
         val message = ChatMessage(
             id = UUID.randomUUID(),
             peerUserId = NotesIdentity.STORE_KEY,
@@ -564,14 +561,12 @@ class SendPipeline(
             createdAt = deps.clock.now(),
             isMine = true,
             receipt = ReceiptStatus.Sent,
-            kind = kind,
-            todoDone = todoDone,
             replyTo = replyTo,
             linkPreview = noteWire.sealedPreview,
         )
         val generation = state.lockGeneration
         state.edit(NotesIdentity.STORE_KEY) { it + message }
-        val wireText = if (kind == ChatMessageKind.Todo) todoWire(text, todoDone ?: false) else noteWire.wire
+        val wireText = noteWire.wire
         savePlaintext(message.id, message.senderUserId, wireText.toByteArray(Charsets.UTF_8))
         if (state.lockGeneration != generation) return
         state.persistThread(NotesIdentity.STORE_KEY)
@@ -599,8 +594,6 @@ class SendPipeline(
                         createdAtWire = dto.createdAtWire,
                         isMine = true,
                         receipt = ReceiptStatus.Sent,
-                        kind = message.kind,
-                        todoDone = message.todoDone,
                         replyTo = message.replyTo,
                         linkPreview = message.linkPreview,
                     ),
@@ -613,26 +606,6 @@ class SendPipeline(
             if (state.lockGeneration != generation) return
             if (state.update(message.id) { it.copy(pendingSync = true) }) state.persistThread(NotesIdentity.STORE_KEY)
         }
-    }
-
-    /** A todo in Notes, synced as text with its marker (`sendTodo`, MC:1814-1818). */
-    override fun sendTodo(text: String) {
-        val trimmed = WireText.trimWhitespacesAndNewlines(text)
-        if (trimmed.isEmpty()) return
-        scope.launch { appendAndSyncNote(trimmed, ChatMessageKind.Todo, false) }
-    }
-
-    /**
-     * Flips a Notes todo (`toggleTodo`, MC:1821-1830; `NotesLocal.toggleTodo`, `NotesLocal.swift:36-46`).
-     * Local only: a re-send would duplicate the note, so other devices keep the old state.
-     */
-    override fun toggleTodo(messageId: UUID) {
-        val list = state.messages(NotesIdentity.STORE_KEY) ?: return
-        if (list.none { it.id == messageId && it.kind == ChatMessageKind.Todo }) return
-        state.edit(NotesIdentity.STORE_KEY) { thread ->
-            thread.map { if (it.id == messageId && it.kind == ChatMessageKind.Todo) it.copy(todoDone = !(it.todoDone ?: false)) else it }
-        }
-        state.persistThread(NotesIdentity.STORE_KEY)
     }
 
     /**
@@ -1933,7 +1906,6 @@ class SendPipeline(
                         if (state.lockGeneration == generation) markVideoFailed(message.id, userMessage(e))
                     }
                 }
-                ChatMessageKind.Todo -> Unit
             }
         }
         host().refreshConversations(force = true)
@@ -1944,7 +1916,7 @@ class SendPipeline(
 
     /**
      * `OutboundPending.items` (`OutboundPending.swift:14-59`): every `pendingSync` message of ours outside
-     * Notes, oldest first, todos excepted; captions without the stand-in label. W2-MSG-CORE owns the
+     * Notes, oldest first; captions without the stand-in label. W2-MSG-CORE owns the
      * shared `OutboundPending`; this is the same rule for the flush (integration note: use theirs once merged).
      */
     private fun outboundItems(threads: Map<UUID, List<ChatMessage>>): List<Outbound> {
@@ -1957,7 +1929,6 @@ class SendPipeline(
                     ChatMessageKind.Image -> if (message.text == PHOTO || message.text.isEmpty()) "" else message.text
                     ChatMessageKind.Video -> if (message.text == VIDEO || message.text.isEmpty()) "" else message.text
                     ChatMessageKind.Text, ChatMessageKind.Voice, ChatMessageKind.File -> message.text
-                    ChatMessageKind.Todo -> continue
                 }
                 collected += Outbound(message.id, peer, caption, message.createdAt)
             }
@@ -2268,8 +2239,5 @@ class SendPipeline(
             is PeerIdentityChangedException -> PeerIdentityChangedException.MESSAGE
             else -> SOMETHING_WENT_WRONG
         }
-
-        /** The synced todo marker, `[todo:1]` done / `[todo:0]` open (`NotesLocal.syncedTodoPlaintext`, `NotesLocal.swift:62-65`). */
-        internal fun todoWire(text: String, done: Boolean): String = "[todo:${if (done) "1" else "0"}]$text"
     }
 }

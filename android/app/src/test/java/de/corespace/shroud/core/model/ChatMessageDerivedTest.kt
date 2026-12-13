@@ -91,8 +91,8 @@ class ChatMessageDerivedTest {
 
     @Test
     fun replyKindsAndMediaPlaceholders() {
-        assertEquals(MessageReplyReference.Kind.Text, message(kind = ChatMessageKind.Todo, text = "Milk").replyReference?.kind)
-        assertEquals("Milk", message(kind = ChatMessageKind.Todo, text = "Milk").replyReference?.snippet)
+        assertEquals(MessageReplyReference.Kind.Text, message(kind = ChatMessageKind.Text, text = "Milk").replyReference?.kind)
+        assertEquals("Milk", message(kind = ChatMessageKind.Text, text = "Milk").replyReference?.snippet)
         assertEquals(MessageReplyReference.Kind.Voice, message(kind = ChatMessageKind.Voice).replyReference?.kind)
         assertEquals("", message(text = "Media", kind = ChatMessageKind.Image).replyReference?.snippet)
         assertEquals("", message(text = "Media", kind = ChatMessageKind.Video).replyReference?.snippet)

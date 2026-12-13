@@ -378,8 +378,7 @@ class HistoryPagerTest {
         val notes = state.messages(NotesIdentity.STORE_KEY)!!
         assertEquals(listOf("milk", "Buy milk"), notes.map { it.text })
         assertTrue(notes.all { it.peerUserId == NotesIdentity.STORE_KEY && it.isMine })
-        assertEquals(ChatMessageKind.Todo, notes[1].kind)
-        assertEquals(true, notes[1].todoDone)
+        assertEquals(ChatMessageKind.Text, notes[1].kind)
         // Opened from our self box, never a peer ratchet.
         assertTrue(opener.calls.all { it.peerUserId == me })
         // No acks, no read marker, no presence for Notes.

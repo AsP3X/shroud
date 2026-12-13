@@ -557,8 +557,6 @@ class ConversationViewModelTest {
         assertTrue("the ring's ✕ claims the tap", h.vm.tapClaim.isClaimed())
         h.vm.onRetry(photo)
         assertEquals("retryImage", h.backend.log.last())
-        h.vm.onToggleTodo(photo)
-        assertEquals("toggleTodo", h.backend.log.last())
         assertTrue(h.vm.opensOnTap(photo))
         assertFalse(h.vm.reactsOnDoubleTap(photo))
         assertTrue(h.vm.reactsOnDoubleTap(message(1)))

@@ -20,8 +20,8 @@ class ChatListFormattingTest {
     /** Thursday 2026-09-24 14:05 in Berlin. */
     private val now: Instant = Instant.parse("2026-09-24T12:05:00Z")
 
-    private fun last(text: String, kind: ChatMessageKind = ChatMessageKind.Text, deleted: Boolean = false, transcript: String? = null, done: Boolean? = null) =
-        mapOf(peer to listOf(ChatMessage(UUID.randomUUID(), peer, peer, text, now, isMine = false, deleted = deleted, kind = kind, transcript = transcript, todoDone = done)))
+    private fun last(text: String, kind: ChatMessageKind = ChatMessageKind.Text, deleted: Boolean = false, transcript: String? = null) =
+        mapOf(peer to listOf(ChatMessage(UUID.randomUUID(), peer, peer, text, now, isMine = false, deleted = deleted, kind = kind, transcript = transcript)))
 
     private fun preview(threads: Map<UUID, List<ChatMessage>>, isNotes: Boolean = false) = ChatListFormatting.preview(peer, threads, isNotes)
 
@@ -47,16 +47,17 @@ class ChatListFormattingTest {
         assertEquals("Voice message", preview(last("Voice message", kind = ChatMessageKind.Voice)))
         assertEquals("Voice message", preview(last("Voice message", kind = ChatMessageKind.Voice, transcript = "")))
         assertEquals("see you", preview(last("Voice message", kind = ChatMessageKind.Voice, transcript = "see you")))
-        assertEquals("✓ Buy milk", preview(last("Buy milk", kind = ChatMessageKind.Todo, done = true)))
-        assertEquals("○ Buy milk", preview(last("Buy milk", kind = ChatMessageKind.Todo, done = false)))
-        assertEquals("○ Buy milk", preview(last("Buy milk", kind = ChatMessageKind.Todo)))
+    }
+
+    @Test
+    fun notesEmptyPreviewLine() {
+        assertEquals("Personal notes, photos & files", ChatListFormatting.preview(NotesIdentity.STORE_KEY, emptyMap(), isNotes = true))
     }
 
     @Test
     fun emptyChats() {
         assertEquals("Encrypted conversation", preview(emptyMap()))
         assertEquals("Encrypted conversation", preview(mapOf(peer to emptyList())))
-        assertEquals("Personal notes, photos & todos", ChatListFormatting.preview(NotesIdentity.STORE_KEY, emptyMap(), isNotes = true))
     }
 
     @Test

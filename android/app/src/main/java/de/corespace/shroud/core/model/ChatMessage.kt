@@ -15,13 +15,12 @@ import java.util.UUID
 // The bubble model every engine and screen shares (plan §1.7.5, messaging-core §2.1 with C1 and C8).
 // Seam published by W1-INT; W2-MSG-CORE builds and merges these, W3 draws them.
 
-/** What a bubble shows (`MessagingController.swift:188-195`). [Todo] exists only in Notes. */
+/** What a bubble shows (`MessagingController.swift:188-195`). */
 enum class ChatMessageKind(val storageKey: String) {
     Text("text"),
     Image("image"),
     Voice("voice"),
     Video("video"),
-    Todo("todo"),
 
     /** A document sent as it is (docs/file-sharing.md): `t: "file"`, its name in [ChatMessage.fileName]. */
     File("file"),
@@ -119,8 +118,6 @@ data class ChatMessage(
     val transcript: String? = null,
     /** Outbound failure text; the bubble stays for a retry. */
     val sendError: String? = null,
-    /** Notes todo only. */
-    val todoDone: Boolean? = null,
     /** Outbound and waiting for the network (the offline queue's source). */
     val pendingSync: Boolean = false,
     val replyTo: MessageReplyReference? = null,
@@ -224,7 +221,7 @@ val ChatMessage.replyReference: MessageReplyReference?
             ChatMessageKind.Video -> MessageReplyReference.Kind.Video
             ChatMessageKind.Voice -> MessageReplyReference.Kind.Voice
             ChatMessageKind.File -> if (isAudioFile) MessageReplyReference.Kind.Audio else MessageReplyReference.Kind.File
-            ChatMessageKind.Text, ChatMessageKind.Todo -> MessageReplyReference.Kind.Text
+            ChatMessageKind.Text -> MessageReplyReference.Kind.Text
         }
         val snippet = when (kind) {
             ChatMessageKind.Image -> if (text == "Photo" || text == "Media") "" else text
@@ -233,7 +230,7 @@ val ChatMessage.replyReference: MessageReplyReference?
             // `x` = the file name (docs/file-sharing.md §1): old builds show it as a text quote.
             // An audio file quotes as `k: "audio"` with `x` = its display title (§1, §11.2).
             ChatMessageKind.File -> if (isAudioFile) audioDisplayTitle else fileName.orEmpty()
-            ChatMessageKind.Text, ChatMessageKind.Todo -> text
+            ChatMessageKind.Text -> text
         }
         return MessageReplyReference(messageId = id, senderUserId = senderUserId, kind = quotedKind, snippet = snippet)
     }

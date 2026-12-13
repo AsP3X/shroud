@@ -143,7 +143,6 @@ class SendMorphRenderTest {
         override fun onTapQuote(messageId: UUID) = Unit
         override fun onOpenLink(url: String) = Unit
         override fun onToggleReaction(emoji: String, message: ChatMessage) = Unit
-        override fun onToggleTodo(message: ChatMessage) = Unit
         override fun onTranscriptToggled(message: ChatMessage, expanded: Boolean) = Unit
         override fun reportBubbleBounds(messageId: UUID, boundsInRoot: Rect) = onBounds(boundsInRoot)
         override fun reportChipBounds(messageId: UUID, chipId: String, boundsInRoot: Rect) = Unit

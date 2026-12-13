@@ -466,7 +466,7 @@ class MessagingStoreBehaviourTest {
         )
         val pending = fixture.message(peer, "on its way").copy(isMine = true, senderUserId = me, receipt = ReceiptStatus.Sending, pendingSync = true)
         val gone = LocalTombstones.tombstone(fixture.message(peer, "gone"))
-        val note = fixture.message(NotesIdentity.STORE_KEY, "[todo:0]Buy milk").copy(kind = ChatMessageKind.Todo, todoDone = false)
+        val note = fixture.message(NotesIdentity.STORE_KEY, "Buy milk")
         repository.savePlaintext(voice.id, voice.senderUserId, "{\"t\":\"voice\",\"mime\":\"audio/mp4\",\"k\":\"blob-key\"}".toByteArray())
         fixture.persist(
             repository,
@@ -479,7 +479,7 @@ class MessagingStoreBehaviourTest {
             ),
         )
         val files = fixture.shroudDir.walkTopDown().filter { it.isFile }.toList()
-        assertEquals(7, files.size) // roster, two threads, three text plaintexts and the voice payload
+        assertEquals(8, files.size) // roster, two threads, four text plaintexts and the voice payload
         fixture.backdate(*files.toTypedArray())
 
         val fresh = fixture.repository()

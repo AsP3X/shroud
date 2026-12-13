@@ -293,11 +293,11 @@ class MessageDecoderTest {
     @Test
     fun aNoteNamingUsOpensInNotesOnly() = runTest {
         val decoder = decoder()
-        val dto = Dtos.message(sender = me, ciphertext = Dtos.sealed(MessageTextPayload.bound("[todo:0]Buy milk", me)))
+        val dto = Dtos.message(sender = me, ciphertext = Dtos.sealed(MessageTextPayload.bound("Buy milk", me)))
         assertTrue(decoder.decodeChecked(dto, context(), forcePeer = peer, chatPeer = peer).refused)
         val note = decoder.decodeChecked(dto, context(), forcePeer = de.corespace.shroud.core.notes.NotesIdentity.STORE_KEY, chatPeer = me)
         assertFalse(note.refused)
-        assertEquals("[todo:0]Buy milk", note.message.text)
+        assertEquals("Buy milk", note.message.text)
     }
 
     @Test

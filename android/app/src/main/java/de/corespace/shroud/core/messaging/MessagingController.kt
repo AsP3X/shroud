@@ -21,6 +21,7 @@ import de.corespace.shroud.core.model.ChatPeerActivity
 import de.corespace.shroud.core.model.ListStatus
 import de.corespace.shroud.core.model.MediaTransfer
 import de.corespace.shroud.core.model.MuteDuration
+import de.corespace.shroud.core.notes.NoteCodec
 import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.PeerIdentityChangedException
 import de.corespace.shroud.core.model.ReactionFailure
@@ -249,7 +250,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
     val myUserId: UUID? get() = state.myUserId
     val myUsername: String? get() = deps.session.value?.username
 
-    fun isNotesChat(peer: UUID): Boolean = NotesLocal.isNotes(peer)
+    fun isNotesChat(peer: UUID): Boolean = NotesIdentity.isNotes(peer)
 
     /** Server order (`last_message_at` desc); Notes not included — the UI pins that row itself. */
     val conversations: StateFlow<List<ConversationItemDto>> = state.conversationsState
@@ -725,8 +726,6 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
     suspend fun sendText(text: String, peer: UUID, replyTo: MessageReplyReference? = null, linkPreview: LinkPreviewAttachment? = null) =
         send.sendText(text, peer, replyTo, linkPreview)
 
-    fun sendTodo(text: String) = send.sendTodo(text)
-    fun toggleTodo(messageId: UUID) = send.toggleTodo(messageId)
     fun deleteLocalNote(messageId: UUID) = send.deleteLocalNote(messageId)
 
     suspend fun sendImage(
@@ -915,7 +914,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
             return
         }
 
-        val chat = if (isNotes) NotesLocal.fromServer(decoded) else decoded
+        val chat = if (isNotes) NoteCodec.fromServer(decoded) else decoded
         val current = state.messages(threadPeer).orEmpty()
         if (current.none { it.id == chat.id }) {
             state.setThread(threadPeer, state.foldSharedTranscripts(threadPeer, current + chat))

@@ -146,7 +146,7 @@ data class ReplyQuoteContent(
                 // Telegram quotes a voice note by name, not by its transcript (`:101-109`).
                 ChatMessageKind.Voice -> ReplyQuoteContent(author, "Voice message", isStandIn = true, thumbnail = null, symbol = ShroudIcons.Waveform)
                 // Pasted tables and runs of blank lines read as one line of prose (`:110-117`).
-                ChatMessageKind.Text, ChatMessageKind.Todo ->
+                ChatMessageKind.Text ->
                     ReplyQuoteContent(author, MessageBubbleMetrics.normalizedForDisplay(caption), isStandIn = caption.isEmpty(), thumbnail = null, symbol = null)
             }
         }

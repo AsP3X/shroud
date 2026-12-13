@@ -200,8 +200,6 @@ data class HydratedMessages(val roster: RosterSnapshot, val threads: Map<UUID, L
 interface SendEngine {
     suspend fun sendText(text: String, storePeer: UUID, replyTo: MessageReplyReference?, linkPreview: LinkPreviewAttachment?)
 
-    fun sendTodo(text: String)
-    fun toggleTodo(messageId: UUID)
     fun deleteLocalNote(messageId: UUID)
 
     suspend fun sendImage(

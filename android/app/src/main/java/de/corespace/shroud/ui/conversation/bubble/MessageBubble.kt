@@ -44,7 +44,6 @@ enum class BubbleKind {
     Photo,
     Video,
     Voice,
-    Todo,
     File,
     ;
 
@@ -59,14 +58,13 @@ enum class BubbleKind {
             ChatMessageKind.Image -> Photo
             ChatMessageKind.Video -> Video
             ChatMessageKind.Voice -> Voice
-            ChatMessageKind.Todo -> Todo
             ChatMessageKind.File -> File
         }
     }
 }
 
 /**
- * One message bubble: text, links, reply quote, media, voice, to-do, file, reactions and the meta row
+ * One message bubble: text, links, reply quote, media, voice, file, reactions and the meta row
  * (conversation-thread §4–§14; iOS `ConversationView.messageRow`, `ConversationView.swift:1504-1677`,
  * and the bubble views it builds). The thread (W3-THREAD-LIST) wraps it in the row: long press, swipe
  * to reply, highlight, insertion transition; this draws what is inside.
@@ -135,7 +133,6 @@ private fun BubbleBody(row: MessageRowModel, context: BubbleContext, services: B
             BubbleKind.Photo -> PhotoMessageBubble(parts, context, services, modifier)
             BubbleKind.Video -> VideoMessageBubble(parts, context, services, modifier)
             BubbleKind.Voice -> VoiceMessageBubble(parts, context, services, modifier)
-            BubbleKind.Todo -> TodoMessageBubble(parts, context, modifier)
             // An audio file plays in the chat (docs/file-sharing.md §11.4).
             BubbleKind.File -> if (message.isAudioFile) AudioFileMessageBubble(parts, context, services, modifier) else FileMessageBubble(parts, context, modifier)
         }

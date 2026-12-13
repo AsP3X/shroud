@@ -523,8 +523,8 @@ class BubbleScreensRenderTest {
         listOf(
             typing(ChatPeerActivity.Typing),
             typing(ChatPeerActivity.Recording),
-            bubble(row(message("Buy oat milk", mine = true, time = at(8, 0), kind = ChatMessageKind.Todo, todoDone = false, peer = ME), isNotes = true)),
-            bubble(row(message("Book the train for Saturday morning, the early one", mine = true, time = at(8, 1), kind = ChatMessageKind.Todo, todoDone = true, peer = ME), isNotes = true)),
+            bubble(row(message("Buy oat milk", mine = true, time = at(8, 0), peer = ME), isNotes = true)),
+            bubble(row(message("Book the train for Saturday morning, the early one", mine = true, time = at(8, 1), peer = ME), isNotes = true)),
             bubble(row(message("Gate code 4471", mine = true, time = at(8, 2), peer = ME), isNotes = true)),
         )
     }

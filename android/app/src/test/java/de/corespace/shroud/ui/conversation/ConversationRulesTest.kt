@@ -78,7 +78,6 @@ class ConversationRulesTest {
             "see you at nine",
             MessageActions.copyableText(message(0, text = "Voice message", kind = ChatMessageKind.Voice).copy(transcript = "see you at nine")),
         )
-        assertEquals("buy milk", MessageActions.copyableText(message(0, text = "buy milk", kind = ChatMessageKind.Todo)))
     }
 
     @Test

@@ -54,10 +54,6 @@ internal class DeviceComposeServices(override val sendScope: CoroutineScope) : C
         texts += text
     }
 
-    override fun sendTodo(text: String) {
-        log += "todo"
-    }
-
     override suspend fun sendImage(
         source: MediaImageSource,
         peer: UUID,

@@ -51,11 +51,10 @@ class OutboundPendingTest {
     }
 
     @Test
-    fun standInCaptionsAreEmptyAndTodosAndInboundAreSkipped() {
+    fun standInCaptionsAreEmptyAndInboundAreSkipped() {
         val photo = mine("Photo", now, kind = ChatMessageKind.Image)
         val captioned = mine("At the lake", now.plusSeconds(1), kind = ChatMessageKind.Image)
         val video = mine("Video", now.plusSeconds(2), kind = ChatMessageKind.Video)
-        val todo = mine("milk", now.plusSeconds(3), kind = ChatMessageKind.Todo)
         val inbound = ChatMessage(UUID.randomUUID(), peer, peer, "theirs", now, isMine = false, pendingSync = true)
         assertEquals(
             listOf(
@@ -63,7 +62,7 @@ class OutboundPendingTest {
                 OutboundPendingItem.Image(captioned.id, peer, "At the lake"),
                 OutboundPendingItem.Video(video.id, peer, ""),
             ),
-            OutboundPending.items(mapOf(peer to listOf(photo, captioned, video, todo, inbound))),
+            OutboundPending.items(mapOf(peer to listOf(photo, captioned, video, inbound))),
         )
     }
 

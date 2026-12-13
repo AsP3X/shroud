@@ -45,7 +45,7 @@ object OutboundPending {
     /**
      * Every `pendingSync` message of ours outside Notes, oldest first so a thread flushes in send
      * order (`OutboundPending.swift:14-59`). Notes never queue (they stay local when a sync fails,
-     * messaging-core §11.4, D6); todos are never sent.
+     * messaging-core §11.4, D6).
      */
     fun items(threads: Map<UUID, List<ChatMessage>>, notesPeerId: UUID = NotesIdentity.STORE_KEY): List<OutboundPendingItem> {
         val collected = ArrayList<Pair<ChatMessage, OutboundPendingItem>>()
@@ -67,7 +67,6 @@ object OutboundPending {
                     )
                     ChatMessageKind.Voice -> OutboundPendingItem.Voice(message.id, peerId)
                     ChatMessageKind.File -> OutboundPendingItem.File(message.id, peerId, message.text)
-                    ChatMessageKind.Todo -> null
                 }
                 if (item != null) collected += message to item
             }

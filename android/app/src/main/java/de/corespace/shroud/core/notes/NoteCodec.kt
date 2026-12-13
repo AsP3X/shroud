@@ -35,8 +35,8 @@ object NoteCodec {
      *
      * Human: Re-keys it under the Notes sentinel, marks it mine and sent, and shows legacy to-do
      * text as plain text.
-     * Agent: Every payload field is kept; transient local state (`sendError`, `todoDone`,
-     * `pendingSync`, `reactions`) is not copied.
+     * Agent: Every payload field is kept; transient local state (`sendError`, `pendingSync`,
+     * `reactions`) is not copied.
      */
     fun fromServer(message: ChatMessage): ChatMessage = message.copy(
         peerUserId = NotesIdentity.STORE_KEY,
@@ -44,7 +44,6 @@ object NoteCodec {
         isMine = true,
         receipt = ReceiptStatus.Sent,
         sendError = null,
-        todoDone = null,
         pendingSync = false,
         reactions = emptyList(),
     )

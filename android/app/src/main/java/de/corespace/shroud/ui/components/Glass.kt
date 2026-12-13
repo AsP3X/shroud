@@ -39,7 +39,7 @@ import dev.chrisbanes.haze.rememberHazeState
  * draws a tinted fill over a backdrop blur (Haze, API 31+) with the same rim and shadow.
  */
 enum class GlassStyle {
-    /** iOS `.regular`: composer, chat header, jump-to-latest, Todo, Contacts' capsules — `$glass`, rim `#FFFFFFCC`, blur 18, shadow 0/4/12 `#0B0B1214`. */
+    /** iOS `.regular`: composer, chat header, jump-to-latest, Contacts' capsules — `$glass`, rim `#FFFFFFCC`, blur 18, shadow 0/4/12 `#0B0B1214`. */
     Regular,
 
     /** iOS `.regular.tint(accent)`: send, the active mic, locked send — accent 90 %, rim `#FFFFFF66`, shadow accent 25 % 0/4/12. */

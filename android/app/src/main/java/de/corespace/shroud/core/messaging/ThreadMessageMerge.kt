@@ -152,7 +152,7 @@ object ThreadMessageMerge {
         receipt = message.receipt,
         kind = when (message.kind) {
             ChatMessageKind.Image, ChatMessageKind.Video, ChatMessageKind.Voice, ChatMessageKind.File -> message.kind
-            ChatMessageKind.Text, ChatMessageKind.Todo -> ChatMessageKind.Text
+            ChatMessageKind.Text -> ChatMessageKind.Text
         },
     )
 

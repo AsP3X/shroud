@@ -108,7 +108,6 @@ internal object BubbleRenderFixtures {
         voiceWaveform: Bytes? = null,
         transcript: String? = null,
         sendError: String? = null,
-        todoDone: Boolean? = null,
         replyTo: MessageReplyReference? = null,
         linkPreview: LinkPreview? = null,
         reactions: List<MessageReaction> = emptyList(),
@@ -134,7 +133,6 @@ internal object BubbleRenderFixtures {
         voiceWaveform = voiceWaveform,
         transcript = transcript,
         sendError = sendError,
-        todoDone = todoDone,
         replyTo = replyTo,
         linkPreview = linkPreview,
         reactions = reactions,
@@ -211,9 +209,6 @@ internal class RecordingBubbleContext(override val myUserId: UUID? = BubbleRende
     }
     override fun onToggleReaction(emoji: String, message: ChatMessage) {
         log += "react:$emoji"
-    }
-    override fun onToggleTodo(message: ChatMessage) {
-        log += "todo"
     }
     override fun onTranscriptToggled(message: ChatMessage, expanded: Boolean) {
         log += "transcript:$expanded"

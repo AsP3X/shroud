@@ -47,8 +47,7 @@ object MessageTextPayload {
 
     /**
      * [wire] naming [to] as its recipient (`MessageTextPayload.bound`, iOS): an envelope gets `to`
-     * added (or replaced) with everything else kept as it is; anything else — raw text, a Notes todo
-     * marker — becomes the envelope with that text as `c`. What a receiver shows is unchanged: the
+     * added (or replaced) with everything else kept as it is; anything else — raw text, say — becomes the envelope with that text as `c`. What a receiver shows is unchanged: the
      * same [parse] body, quote and preview.
      */
     fun bound(plaintext: String, to: UUID): String {

@@ -2,6 +2,7 @@ package de.corespace.shroud.core.messaging
 
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
+import de.corespace.shroud.core.notes.NotesPresentation
 import de.corespace.shroud.core.model.previewText
 import de.corespace.shroud.core.net.PresenceDto
 import java.time.Instant
@@ -33,7 +34,6 @@ object ChatListFormatting {
                 ChatMessageKind.Image -> if (last.text.isEmpty() || last.text == PHOTO) PHOTO else last.text
                 ChatMessageKind.Video -> if (last.text.isEmpty() || last.text == VIDEO) VIDEO else last.text
                 ChatMessageKind.Voice -> last.transcript?.takeIf { it.isNotEmpty() } ?: VOICE_MESSAGE
-                ChatMessageKind.Todo -> (if (last.todoDone == true) "✓ " else "○ ") + last.text
                 ChatMessageKind.Text -> last.text
                 // The caption, else the file name (docs/file-sharing.md §7).
                 ChatMessageKind.File -> last.previewText
@@ -93,7 +93,7 @@ object ChatListFormatting {
     const val VOICE_MESSAGE = "Voice message"
 
     /** `ChatListFormatting.swift:27`. */
-    const val EMPTY_NOTES = "Personal notes, photos & todos"
+    const val EMPTY_NOTES = NotesPresentation.EMPTY_LINE
 
     /** `ChatListFormatting.swift:28`. */
     const val EMPTY_CHAT = "Encrypted conversation"

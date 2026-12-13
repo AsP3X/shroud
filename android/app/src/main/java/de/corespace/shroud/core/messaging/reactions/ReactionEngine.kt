@@ -131,7 +131,6 @@ class ReactionEngine(
     override fun canReact(message: ChatMessage): Boolean =
         !message.deleted &&
             !state.isNotes(message.peerUserId) &&
-            message.kind != ChatMessageKind.Todo &&
             !message.pendingSync &&
             message.receipt != ReceiptStatus.Sending &&
             message.receipt != ReceiptStatus.Failed &&

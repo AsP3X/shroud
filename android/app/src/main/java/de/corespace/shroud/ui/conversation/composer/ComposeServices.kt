@@ -57,7 +57,6 @@ internal interface ComposeServices {
     val threads: StateFlow<Map<UUID, List<ChatMessage>>>
 
     suspend fun sendText(text: String, peer: UUID, replyTo: MessageReplyReference?, linkPreview: LinkPreviewAttachment?)
-    fun sendTodo(text: String)
     suspend fun sendImage(source: MediaImageSource, peer: UUID, caption: String, quality: MediaComposeQuality, edits: MediaEdits, replyTo: MessageReplyReference?): String?
     suspend fun sendVideo(plan: VideoSendPlan, peer: UUID, replyTo: MessageReplyReference?): String?
     suspend fun sendVoice(
@@ -196,7 +195,6 @@ internal class ContainerComposeServices(private val container: AppContainer) : C
         messaging.sendText(text, peer, replyTo, linkPreview)
     }
 
-    override fun sendTodo(text: String) = messaging.sendTodo(text)
 
     override suspend fun sendImage(
         source: MediaImageSource,

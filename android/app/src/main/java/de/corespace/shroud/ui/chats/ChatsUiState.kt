@@ -181,7 +181,7 @@ data class ChatsUiState(
         private fun preview(snapshot: ChatsSnapshot, peer: UUID): String =
             snapshot.previews[peer] ?: if (peer == NotesIdentity.STORE_KEY) EMPTY_NOTES else EMPTY_CHAT
 
-        private const val EMPTY_NOTES = "Personal notes, photos & todos"
+        private const val EMPTY_NOTES = NotesPresentation.EMPTY_LINE
         private const val EMPTY_CHAT = "Encrypted conversation"
     }
 }
