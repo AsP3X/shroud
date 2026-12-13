@@ -1171,8 +1171,9 @@ final class MessagingController {
         let storePeer = peerUserID
         let taskKey = storePeer
         if isNotesChat(storePeer) {
-            // Retry server deletes still owed; their ids stay out of the pages meanwhile.
-            await notesSync.flushPendingDeletes()
+            // Retry server deletes still owed, beside the load rather than in front of it: their
+            // ids stay out of the pages meanwhile (`absorbHistoryPage`).
+            Task { [weak self] in await self?.notesSync.flushPendingDeletes() }
         }
 
         if let existing = threadLoadTasks[taskKey] {

@@ -32,14 +32,18 @@ final class NotesSyncTests: XCTestCase {
 
         func purgeLocalArtifacts(messageIDs: [UUID]) { purged += messageIDs }
 
-        /// The sealed store; nil models a locked store.
-        var storedPendingDeletes: Set<UUID>? = []
+        /// The sealed store; while `locked` (no history key) it reads nil and saves nothing.
+        var storedPendingDeletes: Set<UUID> = []
+        var locked = false
         var serverAccepts = true
         var deleteCalls: [UUID] = []
 
-        func loadPendingNoteDeletes() -> Set<UUID>? { storedPendingDeletes }
+        func loadPendingNoteDeletes() -> Set<UUID>? { locked ? nil : storedPendingDeletes }
 
-        func savePendingNoteDeletes(_ ids: Set<UUID>) { storedPendingDeletes = ids }
+        func savePendingNoteDeletes(_ ids: Set<UUID>) {
+            guard !locked else { return }
+            storedPendingDeletes = ids
+        }
 
         func deleteNoteOnServer(messageID: UUID) async -> Bool {
             deleteCalls.append(messageID)
@@ -265,17 +269,18 @@ final class NotesSyncTests: XCTestCase {
     func testPendingDeletesAreNotWrittenOverWhileTheStoreIsLocked() async {
         let host = FakeHost(me: me)
         let stored = UUID()
-        host.storedPendingDeletes = nil // locked
+        host.locked = true
         let sync = NotesSync(host: host, tracker: SelfConversationTracker())
         let optimistic = message(peer: notes)
         host.threads[notes] = [optimistic]
         sync.removeLocally(messageID: optimistic.id)
         let sent = message(id: UUID(), peer: me)
         XCTAssertFalse(sync.adoptSent(sent, optimisticID: optimistic.id, conversationID: nil))
-        XCTAssertNil(host.storedPendingDeletes, "nothing written before the store was read")
+        XCTAssertEqual(host.storedPendingDeletes, [], "nothing written before the store was read")
 
         // Unlocked: what was owed before and what was added meanwhile are both kept.
         host.storedPendingDeletes = [stored]
+        host.locked = false
         XCTAssertEqual(sync.pendingServerDeletes, [stored, sent.id])
         XCTAssertEqual(host.storedPendingDeletes, [stored, sent.id])
     }
@@ -299,6 +304,33 @@ final class NotesSyncTests: XCTestCase {
         sync.reset()
 
         XCTAssertEqual(sync.absorbHistoryPage([message(id: gone.id, peer: me)], conversationID: nil).map(\.id), [gone.id])
+    }
+
+    /// The store was read, then the app locked (the history key went) and the send of a note
+    /// deleted meanwhile landed: the pending delete is saved once the store opens again.
+    func testPendingDeleteAddedWhileLockedIsPersistedAfterUnlock() async {
+        let host = FakeHost(me: me)
+        host.serverAccepts = false
+        let sync = NotesSync(host: host, tracker: SelfConversationTracker())
+        let optimistic = message(peer: notes, receipt: .sending)
+        host.threads[notes] = [optimistic]
+        XCTAssertTrue(sync.absorbHistoryPage([], conversationID: nil).isEmpty) // store read
+        sync.removeLocally(messageID: optimistic.id)
+
+        sync.lock()
+        host.locked = true
+        host.threads = [:]
+        let sent = message(id: UUID(), peer: me)
+        XCTAssertFalse(sync.adoptSent(sent, optimisticID: optimistic.id, conversationID: nil))
+        await sync.flushPendingDeletes()
+        XCTAssertEqual(host.storedPendingDeletes, [], "no key: the save could not happen yet")
+
+        host.locked = false
+        await sync.flushPendingDeletes() // the unlock's first flush reads the store
+
+        XCTAssertEqual(host.storedPendingDeletes, [sent.id])
+        let relaunched = NotesSync(host: host, tracker: SelfConversationTracker())
+        XCTAssertTrue(relaunched.absorbHistoryPage([message(id: sent.id, peer: me)], conversationID: nil).isEmpty)
     }
 
     /// Deleted while sending, then the app locked (threads dropped) before the send landed.

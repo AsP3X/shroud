@@ -226,8 +226,12 @@ final class NotesSync {
 
     /// The app locked: the self conversation id is forgotten (memory-only per unlocked session),
     /// but deleted ids stay, so a send landing after the unlock still deletes its server copy.
+    ///
+    /// Agent: The history key goes with the lock, so saves are no-ops until the unlock; the store
+    /// is marked unread, and the next read merges what was added meanwhile and saves it.
     func lock() {
         tracker.forget()
+        pendingLoaded = false
     }
 
     /// Forgets the session: deleted ids, sends in flight, pending deletes in memory and the self
