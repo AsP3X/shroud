@@ -39,6 +39,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.time.Instant
 import java.util.UUID
 
 /**
@@ -728,15 +729,139 @@ class SendPipelineTest {
     }
 
     @Test
-    fun voiceInNotesStaysLocal() = runTest(main.dispatcher) {
+    fun voiceNoteInNotesIsSynced() = runTest(main.dispatcher) {
         val w = world()
         assertNull(w.pipeline().sendVoice(voice, 1_000, NotesIdentity.STORE_KEY, waveform, "memo", null, null, null))
+
+        // Sealed to our own identity and sent to the self conversation, like any media note.
+        val request = w.server.lastRequest()
+        val dto = w.server.dtoFor(request)
+        assertEquals(w.me, request.peerUserId)
+        val payload = MediaMessagePayload.parse(w.openAsSender(request))!!
+        assertEquals(MediaMessagePayload.KIND_VOICE, payload.t)
+        assertEquals("memo", payload.c)
+        assertEquals(1, w.transfers.uploads.size)
+
         val note = w.state.messages(NotesIdentity.STORE_KEY)!!.single()
+        assertEquals(dto.id, note.id)
+        assertEquals(NotesIdentity.STORE_KEY, note.peerUserId)
         assertEquals(ReceiptStatus.Sent, note.receipt)
         assertFalse(note.pendingSync)
-        assertEquals("memo", note.text)
+        assertEquals("memo", note.transcript)
+        assertEquals(request.mediaObjectId, note.mediaObjectId)
+        assertTrue(note.hasFullMedia)
+        assertArrayEquals(voice, w.media.files[dto.id])
+        assertNull(w.media.files[request.clientMessageId])
+        // Never a second chat under our own id.
+        assertNull(w.state.messages(w.me))
+    }
+
+    @Test
+    fun aNotesVoiceNoteOfflineQueuesAndFlushesToOurselves() = runTest(main.dispatcher) {
+        val w = world()
+        w.online = false
+        val pipeline = w.pipeline()
+        pipeline.sendVoice(voice, 2_000, NotesIdentity.STORE_KEY, waveform, null, null, null, null)
+        val queued = w.state.messages(NotesIdentity.STORE_KEY)!!.single()
+        assertTrue(queued.pendingSync)
+        assertEquals(ReceiptStatus.Failed, queued.receipt)
+        assertTrue(w.server.requests.isEmpty())
+
+        w.online = true
+        pipeline.flushOutbox()
+        val request = w.server.lastRequest()
+        assertEquals(queued.id, request.clientMessageId)
+        assertEquals(w.me, request.peerUserId)
+        val note = w.state.messages(NotesIdentity.STORE_KEY)!!.single()
+        assertEquals(w.server.dtoFor(request).id, note.id)
+        assertFalse(note.pendingSync)
+        assertNull(w.state.messages(w.me))
+    }
+
+    @Test
+    fun voiceNotesStoredBeforeNotesSyncedStayLocal() = runTest(main.dispatcher) {
+        // A voice note recorded in Notes by an older build: local only, never `pendingSync`.
+        val w = world()
+        val old = ChatMessage(UUID.randomUUID(), NotesIdentity.STORE_KEY, w.me, "Voice message", Instant.parse("2026-09-01T10:00:00Z"),
+            isMine = true, kind = ChatMessageKind.Voice, hasFullMedia = true, durationMs = 900)
+        w.media.files[old.id] = voice
+        // A text note whose sync failed stays local too (messaging-core D6).
+        val failedText = ChatMessage(UUID.randomUUID(), NotesIdentity.STORE_KEY, w.me, "x", Instant.parse("2026-09-01T10:00:01Z"),
+            isMine = true, pendingSync = true)
+        w.state.put(NotesIdentity.STORE_KEY, listOf(old, failedText))
+
+        w.pipeline().flushOutbox()
+
         assertTrue(w.server.requests.isEmpty())
         assertTrue(w.transfers.uploads.isEmpty())
+        // A transcript made for the old note later is not shared either: it was never on the server.
+        w.pipeline().shareTranscript("old memo", old.id, NotesIdentity.STORE_KEY)
+        assertTrue(w.server.requests.isEmpty())
+        assertEquals("old memo", w.state.messages(NotesIdentity.STORE_KEY)!!.first().transcript)
+    }
+
+    @Test
+    fun aSyncedNotesVoiceNoteSharesItsTranscriptWithOurOtherDevices() = runTest(main.dispatcher) {
+        val w = world()
+        w.pipeline().sendVoice(voice, 1_000, NotesIdentity.STORE_KEY, waveform, null, null, null, null)
+        val note = w.state.messages(NotesIdentity.STORE_KEY)!!.single()
+
+        w.pipeline().shareTranscript("made later", note.id, NotesIdentity.STORE_KEY)
+
+        val request = w.server.lastRequest()
+        assertEquals(ContentType.ANNOTATION, request.contentType)
+        assertEquals(w.me, request.peerUserId)
+        val shared = MessageAnnotation.parseTranscript(String(w.openAsSender(request)))!!
+        assertEquals(note.id, shared.messageId)
+        assertEquals("made later", shared.text)
+    }
+
+    @Test
+    fun aNoteDeletedWhileSendingStaysDeletedAndItsServerCopyIsDeleted() = runTest(main.dispatcher) {
+        // Review Focus 3.
+        val w = world()
+        val pipeline = w.pipeline()
+        val gate = CompletableDeferred<Unit>()
+        w.server.sendGate = gate
+        val send = backgroundScope.async { pipeline.sendText("oops", NotesIdentity.STORE_KEY, null, null) }
+        assertEquals(1, w.server.requests.size)
+        val optimistic = w.state.messages(NotesIdentity.STORE_KEY)!!.single()
+        assertTrue(w.host.notes.isSending(optimistic.id))
+
+        // Deleted while the request is out: gone at once, no server call yet.
+        w.host.notes.removeLocally(optimistic.id)
+        assertTrue(w.state.messages(NotesIdentity.STORE_KEY)!!.isEmpty())
+        assertTrue(w.notesHost.serverDeletes.isEmpty())
+
+        gate.complete(Unit)
+        send.await()
+
+        val serverId = w.server.dtoFor(w.server.lastRequest()).id
+        assertTrue("the note does not come back", w.state.messages(NotesIdentity.STORE_KEY)!!.isEmpty())
+        assertNull(w.state.messages(w.me))
+        assertEquals(listOf(serverId), w.notesHost.serverDeletes)
+        assertTrue(w.notesHost.pendingDeletes.isEmpty())
+        assertNull(w.store.plaintexts[serverId])
+    }
+
+    @Test
+    fun aFailedServerDeleteOfANoteStaysPending() = runTest(main.dispatcher) {
+        val w = world()
+        w.notesHost.serverAccepts = false
+        val pipeline = w.pipeline()
+        val gate = CompletableDeferred<Unit>()
+        w.server.sendGate = gate
+        val send = backgroundScope.async { pipeline.sendImage(MediaImageSource.FileBytes(photo), NotesIdentity.STORE_KEY, "", MediaComposeQuality.Original, MediaEdits.Identity, null) }
+        val optimistic = w.state.messages(NotesIdentity.STORE_KEY)!!.single()
+        w.host.notes.removeLocally(optimistic.id)
+        gate.complete(Unit)
+        send.await()
+
+        val serverId = w.server.dtoFor(w.server.lastRequest()).id
+        assertTrue(w.state.messages(NotesIdentity.STORE_KEY)!!.isEmpty())
+        assertEquals(setOf(serverId), w.notesHost.pendingDeletes)
+        assertTrue(w.host.notes.isDeleted(serverId))
+        assertNull(w.media.files[serverId])
     }
 
     @Test

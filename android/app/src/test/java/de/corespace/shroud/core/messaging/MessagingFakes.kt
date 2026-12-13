@@ -209,6 +209,16 @@ class FakeMessagingStore : MessagingStore {
         this.cursors = cursors
     }
 
+    /** `note-deletes.sealed`; null reads as a locked or unreadable store. */
+    var pendingNoteDeletes: Set<UUID>? = emptySet()
+
+    override fun pendingNoteDeletes(userId: UUID): Set<UUID>? = pendingNoteDeletes
+
+    override fun savePendingNoteDeletes(userId: UUID, ids: Set<UUID>) {
+        events += "savePendingNoteDeletes"
+        pendingNoteDeletes = ids
+    }
+
     override fun lockSensitiveMemory() {
         events += "lockSensitiveMemory"
         lockCount++

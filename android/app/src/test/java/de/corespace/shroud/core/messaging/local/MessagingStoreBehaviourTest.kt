@@ -260,19 +260,44 @@ class MessagingStoreBehaviourTest {
         repository.savePlaintext(annotation, fixture.userId, "{\"t\":\"transcript\"}".toByteArray())
         repository.noteAnnotation(voice.id, annotation)
         repository.saveReactionCursors(fixture.userId, mapOf(peer to 7))
+        val owedDelete = UUID.randomUUID()
+        repository.savePendingNoteDeletes(fixture.userId, setOf(owedDelete))
 
         val files = fixture.shroudDir.walkTopDown().filter { it.isFile }.toList()
         assertTrue(files.size >= 8)
         val hex = "[0-9a-f]{32}"
-        val shape = Regex("messages/$hex/(roster|reactions|annotations)\\.sealed|messages/$hex/threads/$hex\\.sealed|plaintext/$hex\\.sealed")
-        val ids = listOf(fixture.userId, peer, NotesIdentity.STORE_KEY, voice.id, note.id, annotation)
+        val shape = Regex("messages/$hex/(roster|reactions|annotations|note-deletes)\\.sealed|messages/$hex/threads/$hex\\.sealed|plaintext/$hex\\.sealed")
+        val ids = listOf(fixture.userId, peer, NotesIdentity.STORE_KEY, voice.id, note.id, annotation, owedDelete)
         for (file in files) {
             val relative = file.relativeTo(fixture.shroudDir).path
             assertTrue(relative, shape.matches(relative))
             for (id in ids) assertFalse(relative.contains(id.toString(), ignoreCase = true))
             assertArrayEquals(relative, "SHRD1".toByteArray(), file.readBytes().copyOf(5))
             assertFalse(relative, String(file.readBytes(), Charsets.ISO_8859_1).contains("alice"))
+            assertFalse(relative, String(file.readBytes(), Charsets.ISO_8859_1).contains(owedDelete.toString()))
         }
+    }
+
+    // ---- Pending note deletes (`NotesSync`) ----
+
+    @Test
+    fun pendingNoteDeletesRoundTripThroughTheSealedStore() {
+        val repository = fixture.repository()
+        fixture.lock()
+        assertNull("locked: unknown, not empty", repository.pendingNoteDeletes(fixture.userId))
+        repository.savePendingNoteDeletes(fixture.userId, setOf(UUID.randomUUID()))
+        assertFalse(fixture.shroudDir.exists())
+
+        fixture.unlock()
+        assertEquals(emptySet<UUID>(), repository.pendingNoteDeletes(fixture.userId))
+        val ids = setOf(UUID.randomUUID(), UUID.randomUUID())
+        repository.savePendingNoteDeletes(fixture.userId, ids)
+        assertEquals(ids, repository.pendingNoteDeletes(fixture.userId))
+        // The next launch reads them back.
+        assertEquals(ids, fixture.repository().pendingNoteDeletes(fixture.userId))
+
+        repository.clear(fixture.userId)
+        assertEquals("sign-out wipe clears them", emptySet<UUID>(), repository.pendingNoteDeletes(fixture.userId))
     }
 
     // ---- Annotation index (D5) ----

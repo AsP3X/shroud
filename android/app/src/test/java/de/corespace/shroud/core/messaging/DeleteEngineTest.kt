@@ -5,6 +5,8 @@ import de.corespace.shroud.core.model.ChatDeleteOutcome
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.notes.NotesIdentity
+import de.corespace.shroud.core.notes.NotesSync
+import de.corespace.shroud.core.notes.SelfConversationTracker
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ApiError
 import de.corespace.shroud.core.net.ContactItemDto
@@ -71,6 +73,7 @@ class DeleteEngineTest {
     private val session = MutableStateFlow<de.corespace.shroud.core.auth.Session?>(testSession(me))
     private lateinit var state: ThreadStore
     private lateinit var typing: TypingSignals
+    private lateinit var notes: NotesSync
 
     private fun TestScope.engine(): DeleteEngine {
         val scope = scopeFor(testScheduler)
@@ -86,6 +89,7 @@ class DeleteEngineTest {
         ).also { it.writable = true }
         state.registerSink(sink)
         state.setConversations(listOf(Dtos.conversation(peer, conversation)))
+        notes = NotesSync(MessagingNotesHost(state, store, backend) { online }, SelfConversationTracker())
         val clock = FakeAppClock()
         val keys = FakeKeys()
         val readState = ReadStateEngine(state, backend, { FakeNotifier() }, { true }, scope, clock)
@@ -101,12 +105,13 @@ class DeleteEngineTest {
             onRequestFailed = {},
             scope = scope,
             clock = clock,
+            notes = notes,
         )
         typing = TypingSignals(scope, object : TypingSignals.Sender {
             override fun sendTyping(peer: UUID, isTyping: Boolean) = socket.sendTyping(peer, isTyping)
             override fun sendRecording(peer: UUID, isRecording: Boolean) = socket.sendRecording(peer, isRecording)
         }, { true }, clock::elapsedMillis)
-        return DeleteEngine(state, backend, pager, typing, { online }, { force -> refreshes += force }, scope)
+        return DeleteEngine(state, backend, pager, typing, { online }, { force -> refreshes += force }, scope, notes)
     }
 
     private fun mine(n: Long, text: String = "m$n", receipt: ReceiptStatus = ReceiptStatus.Delivered, pending: Boolean = false, peerId: UUID = peer) =
@@ -234,6 +239,38 @@ class DeleteEngineTest {
         assertEquals(emptyList<ChatMessage>(), state.messages(NotesIdentity.STORE_KEY))
         // One server call: the first; offline only the local copy goes (iOS behaviour).
         assertEquals(1, backend.deletedMessages.size)
+    }
+
+    @Test
+    fun aNoteStillSendingGoesAtOnceWithoutAServerCall() = engineTest { // Review Focus 3
+        val deletes = engine()
+        // Notes bubbles read as sent at once; only `NotesSync` knows the send is in flight.
+        val sending = mine(1, peerId = NotesIdentity.STORE_KEY).copy(receipt = ReceiptStatus.Sent)
+        state.setThread(NotesIdentity.STORE_KEY, listOf(sending))
+        notes.beginSend(sending.id)
+
+        assertNull(deletes.deleteMessage(sending, MessageDeleteScope.Me))
+        advanceUntilIdle()
+
+        assertTrue("its send deletes the server copy when it lands", backend.deletedMessages.isEmpty())
+        assertEquals(emptyList<ChatMessage>(), state.messages(NotesIdentity.STORE_KEY))
+        assertTrue(sending.id in store.removedIds)
+        assertTrue(notes.isDeleted(sending.id))
+    }
+
+    @Test
+    fun deletingAllNotesKeepsNotesStillSendingDeleted() = engineTest {
+        val deletes = engine()
+        val sending = mine(1, peerId = NotesIdentity.STORE_KEY)
+        state.setThread(NotesIdentity.STORE_KEY, listOf(sending))
+        state.setThread(me, listOf(sending.copy(peerUserId = me)))
+        notes.beginSend(sending.id)
+
+        assertEquals(ChatDeleteOutcome.ClearedForMe, deletes.deleteConversation(NotesIdentity.STORE_KEY, ConversationDeleteScope.Me))
+
+        assertEquals(emptyList<ChatMessage>(), state.messages(NotesIdentity.STORE_KEY))
+        assertNull(state.messages(me))
+        assertTrue(notes.isDeleted(sending.id))
     }
 
     // --- Whole chat (messaging-core §14.3) ---------------------------------------------------------

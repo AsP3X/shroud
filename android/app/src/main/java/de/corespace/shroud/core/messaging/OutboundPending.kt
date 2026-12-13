@@ -43,16 +43,20 @@ sealed interface OutboundPendingItem {
 /** Pure extraction of the offline outbound work from the threads (`OutboundPending.swift:12-60`). */
 object OutboundPending {
     /**
-     * Every `pendingSync` message of ours outside Notes, oldest first so a thread flushes in send
-     * order (`OutboundPending.swift:14-59`). Notes never queue (they stay local when a sync fails,
-     * messaging-core §11.4, D6).
+     * Every `pendingSync` message of ours, oldest first so a thread flushes in send order
+     * (`OutboundPending.swift:14-59`).
+     *
+     * In Notes only voice notes queue: they sync like any chat's since Notes synced voice. Other
+     * Notes rows a failed sync flagged stay on this device (messaging-core §11.4, D6), and voice
+     * notes stored before that change never had `pendingSync` set, so they are not uploaded.
      */
     fun items(threads: Map<UUID, List<ChatMessage>>, notesPeerId: UUID = NotesIdentity.STORE_KEY): List<OutboundPendingItem> {
         val collected = ArrayList<Pair<ChatMessage, OutboundPendingItem>>()
         for ((peerId, messages) in threads) {
-            if (peerId == notesPeerId) continue
+            val isNotes = peerId == notesPeerId
             for (message in messages) {
                 if (!message.pendingSync || !message.isMine) continue
+                if (isNotes && message.kind != ChatMessageKind.Voice) continue
                 val item = when (message.kind) {
                     ChatMessageKind.Text -> OutboundPendingItem.Text(message.id, peerId, message.text)
                     ChatMessageKind.Image -> OutboundPendingItem.Image(

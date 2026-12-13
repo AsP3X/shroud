@@ -50,6 +50,24 @@ class OutboundPendingTest {
         assertTrue(OutboundPending.items(mapOf(NotesIdentity.STORE_KEY to listOf(note))).isEmpty())
     }
 
+    /**
+     * Only new Notes voice notes queue (they sync like any chat's); voice notes stored before Notes
+     * synced voice were never `pendingSync`, and other Notes rows a failed sync flagged stay local.
+     */
+    @Test
+    fun onlyNewNotesVoiceNotesQueue() {
+        val notes = NotesIdentity.STORE_KEY
+        val oldVoice = ChatMessage(UUID.randomUUID(), notes, me, "Voice message", now, isMine = true, kind = ChatMessageKind.Voice)
+        val failedText = ChatMessage(UUID.randomUUID(), notes, me, "failed text", now.plusSeconds(1), isMine = true, pendingSync = true)
+        val failedPhoto = ChatMessage(UUID.randomUUID(), notes, me, "Photo", now.plusSeconds(2), isMine = true, kind = ChatMessageKind.Image, pendingSync = true)
+        val newVoice = ChatMessage(UUID.randomUUID(), notes, me, "Voice message", now.plusSeconds(3), isMine = true,
+            receipt = ReceiptStatus.Failed, kind = ChatMessageKind.Voice, pendingSync = true)
+
+        val items = OutboundPending.items(mapOf(notes to listOf(oldVoice, failedText, failedPhoto, newVoice)))
+
+        assertEquals(listOf(OutboundPendingItem.Voice(newVoice.id, notes)), items)
+    }
+
     @Test
     fun standInCaptionsAreEmptyAndInboundAreSkipped() {
         val photo = mine("Photo", now, kind = ChatMessageKind.Image)

@@ -23,6 +23,8 @@ import de.corespace.shroud.core.model.MediaTransfer
 import de.corespace.shroud.core.model.MuteDuration
 import de.corespace.shroud.core.notes.NoteCodec
 import de.corespace.shroud.core.notes.NotesIdentity
+import de.corespace.shroud.core.notes.NotesSync
+import de.corespace.shroud.core.notes.SelfConversationTracker
 import de.corespace.shroud.core.model.PeerIdentityChangedException
 import de.corespace.shroud.core.model.ReactionFailure
 import de.corespace.shroud.core.model.ReceiptStatus
@@ -164,6 +166,11 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
         onlineNow = deps.isOnline,
         realtimeConnectedNow = { socket.isConnected.value },
     )
+    /**
+     * Notes sync state: history pages, sent notes, deletes and the server deletes still owed
+     * (`NotesSync`). Deleted ids are session memory: kept across a lock, forgotten at sign-out.
+     */
+    internal val notes = NotesSync(MessagingNotesHost(state, deps.store, deps.backend, deps.isOnline), SelfConversationTracker())
     private val send: SendEngine = deps.sendEngine(state)
     private val reactions: ReactionsEngine = deps.reactionsEngine(state)
     private val media: MediaLoader = deps.mediaLoader(state)
@@ -190,8 +197,9 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
         onRequestFailed = ::onRequestFailed,
         scope = scope,
         clock = deps.clock,
+        notes = notes,
     )
-    private val deletes = DeleteEngine(state, deps.backend, pager, typing, deps.isOnline, ::refreshConversations, scope)
+    private val deletes = DeleteEngine(state, deps.backend, pager, typing, deps.isOnline, ::refreshConversations, scope, notes)
     private val polling = PollingLoop(scope, PollHost())
 
     /** The chats use the socket; a call may keep it open after that, and then only `call.*` matters (`MessagingController.swift:106-108`). */
@@ -340,6 +348,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
     /** The unlock it was prepared for did not go through (`discardPreparedCachedState`, `:458-462`). */
     fun discardPreparedCachedState() {
         if (!hydratedAheadOfStart) return
+        notes.lock()
         scope.launch { state.onDiskAwait { deps.store.lockSensitiveMemory() } }
         lockMemoryNow()
         clearInMemoryState()
@@ -371,6 +380,8 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
             privacy.refresh()
             reactions.refreshServerConfig()
             send.flushOutbox()
+            // Server copies of notes deleted while they were sending, still owed a delete.
+            notes.flushPendingDeletes()
             deps.refreshCallSecrets()
         }
     }
@@ -384,8 +395,12 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
     suspend fun stop(wipeDisk: Boolean) {
         if (!wipeDisk) {
             state.persistSnapshot()
+            // Chats locked: the self conversation is forgotten, deleted notes stay deleted.
+            notes.lock()
         } else {
             reactions.reset()
+            // Notes deleted this session and the self conversation must not cross accounts.
+            notes.reset()
             // Android addition (invisible): a download finishing after the sign-out must not write
             // media for an account that is gone, as `haltForDeviceWipe` already ensures.
             media.cancelAll()
@@ -407,6 +422,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
      */
     fun haltForDeviceWipe() {
         reactions.reset()
+        notes.reset()
         media.cancelAll()
         stopActivity(contactsWipe = false)
         clearInMemoryState()
@@ -490,6 +506,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
             reactions.refreshServerConfig()
             state.activePeerId?.takeUnless(::isNotesChat)?.let { pager.loadThread(it, reconcile = true) }
             send.flushOutbox()
+            notes.flushPendingDeletes()
         }
     }
 
@@ -523,6 +540,9 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
      * before the store forgets its key. The lists stay for a less jarring re-unlock.
      */
     suspend fun lockSensitiveMemory() {
+        // Before the store forgets its key: pending note deletes added from here on wait for the
+        // next read of the store instead of being saved into a locked one.
+        notes.lock()
         reactions.flushPendingSaves()
         // From here nothing new reaches the writer, and work in flight publishes nothing: what
         // memory holds is about to go, and an event landing during the flush must not be saved
@@ -576,6 +596,7 @@ class MessagingController(private val deps: MessagingDependencies) : MessagingFo
             refreshConversations(force = true)
             state.activePeerId?.takeUnless(::isNotesChat)?.let { pager.loadThread(it, reconcile = true) }
             send.flushOutbox()
+            notes.flushPendingDeletes()
         }
     }
 

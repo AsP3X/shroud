@@ -5,9 +5,12 @@ import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.MessageReaction
 import de.corespace.shroud.core.notes.NotesIdentity
+import de.corespace.shroud.core.notes.NotesSync
+import de.corespace.shroud.core.notes.SelfConversationTracker
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ContactItemDto
 import de.corespace.shroud.core.net.ListMessagesResponse
+import de.corespace.shroud.core.net.MessageDeleteScope
 import de.corespace.shroud.core.net.MessageDto
 import de.corespace.shroud.core.net.ContentType
 import de.corespace.shroud.core.net.ReactionDto
@@ -88,6 +91,8 @@ class HistoryPagerTest {
     /** Scripted pages, served in order; then an empty first page. */
     private val responses = ArrayDeque<ListMessagesResponse>()
     private lateinit var state: ThreadStore
+    private lateinit var notes: NotesSync
+    private val tracker = SelfConversationTracker()
 
     private fun TestScope.pager(): HistoryPager {
         val scope = scopeFor(testScheduler)
@@ -102,6 +107,7 @@ class HistoryPagerTest {
             realtimeConnectedNow = { true },
         ).also { it.writable = true }
         state.setConversations(listOf(Dtos.conversation(peer, conversation)))
+        notes = NotesSync(MessagingNotesHost(state, store, backend) { true }, tracker)
         backend.pages = { responses.removeFirstOrNull() ?: ListMessagesResponse(messages = emptyList(), hasMore = false) }
         val decoder = MessageDecoder(store, keys, opener, PeerLocks(), { false }, dispatcher, dispatcher)
         val readState = ReadStateEngine(state, backend, { notifier }, { true }, scope, clock)
@@ -121,6 +127,7 @@ class HistoryPagerTest {
             onRequestFailed = { failedRequests++ },
             scope = scope,
             clock = clock,
+            notes = notes,
         )
     }
 
@@ -387,6 +394,26 @@ class HistoryPagerTest {
         assertTrue(backend.chatReads.isEmpty())
         assertTrue(presence.isEmpty())
         assertNull(state.messages(me))
+    }
+
+    @Test
+    fun aNotesLoadLeavesOutOwedDeletesAndRetriesThemBesideIt() = engineTest {
+        // A note deleted while it was sending: its server copy is still owed a delete (Review Focus 3).
+        val owed = ours(0, text = "deleted here").copy(conversationId = selfConversation)
+        val kept = ours(1, text = "kept").copy(conversationId = selfConversation)
+        store.pendingNoteDeletes = setOf(owed.id)
+        val pager = pager()
+        responses += page(owed, kept).copy(conversationId = selfConversation)
+
+        pager.loadThread(NotesIdentity.STORE_KEY, activate = false)
+        advanceUntilIdle()
+
+        assertEquals(listOf(kept.id), state.messages(NotesIdentity.STORE_KEY)?.map { it.id })
+        // Its plaintext, cached again by decoding the page, goes too.
+        assertTrue(owed.id in store.removedIds)
+        assertEquals(listOf(owed.id to MessageDeleteScope.Me), backend.deletedMessages)
+        assertEquals(emptySet<UUID>(), store.pendingNoteDeletes)
+        assertEquals(selfConversation, tracker.known)
     }
 
     @Test

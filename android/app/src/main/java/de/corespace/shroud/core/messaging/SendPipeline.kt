@@ -36,6 +36,9 @@ import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.MediaTransfer
 import de.corespace.shroud.core.notes.NotesIdentity
+import de.corespace.shroud.core.notes.NotesSync
+import de.corespace.shroud.core.notes.NotesThreadHost
+import de.corespace.shroud.core.notes.SelfConversationTracker
 import de.corespace.shroud.core.model.PeerIdentityChangedException
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ApiError
@@ -134,10 +137,18 @@ interface SendHost {
     fun foldSharedTranscripts(storePeer: UUID, thread: List<ChatMessage>): List<ChatMessage>
 
     /**
+     * The controller's [NotesSync]: a Notes send marks itself in flight, hands its server copy to
+     * [NotesSync.adoptSent], and has that copy deleted when the note was deleted meanwhile.
+     */
+    val notes: NotesSync
+
+    /**
      * Stand-in until W2-INT wires `MessagingController`: no chat list, no active chat, refreshes do
-     * nothing, transcripts are not folded. Sends, retries, downloads and reactions still work.
+     * nothing, transcripts are not folded, Notes keep nothing beyond this object. Sends, retries,
+     * downloads and reactions still work.
      */
     object Detached : SendHost {
+        override val notes: NotesSync by lazy { NotesSync(DetachedNotesHost, SelfConversationTracker()) }
         override val conversations: List<ConversationItemDto> get() = emptyList()
         override val activePeerId: UUID? get() = null
         override suspend fun refreshConversations(force: Boolean) = Unit
@@ -148,6 +159,19 @@ interface SendHost {
         override fun editConversations(transform: (List<ConversationItemDto>) -> List<ConversationItemDto>) = Unit
         override fun foldSharedTranscripts(storePeer: UUID, thread: List<ChatMessage>): List<ChatMessage> = thread
     }
+}
+
+/** [SendHost.Detached]'s Notes host: no threads, no store, no server. */
+private object DetachedNotesHost : NotesThreadHost {
+    override val currentUserId: UUID? get() = null
+    override fun messages(key: UUID): List<ChatMessage> = emptyList()
+    override fun setMessages(key: UUID, messages: List<ChatMessage>) = Unit
+    override fun persistThread(key: UUID) = Unit
+    override fun purgeLocalArtifacts(ids: List<UUID>) = Unit
+    override fun handOff(from: UUID, to: UUID) = Unit
+    override fun loadPendingNoteDeletes(): Set<UUID>? = null
+    override fun savePendingNoteDeletes(ids: Set<UUID>) = Unit
+    override suspend fun deleteNoteOnServer(messageId: UUID): Boolean = false
 }
 
 /**
@@ -413,7 +437,7 @@ class SendPipeline(
         val size = if (attachment.largeImageWidth == null || attachment.largeImageHeight == null) withContext(deps.compute) { images.pixelSize(image) } else null
         val width = attachment.largeImageWidth ?: size?.first ?: 0
         val height = attachment.largeImageHeight ?: size?.second ?: 0
-        val apiPeer = state.apiPeer(storePeer)
+        val apiPeer = NotesIdentity.serverPeer(storePeer, signed.me)
         val blob = deps.transfers().upload(PlainSource.InMemory(image), signed.token)
 
         // The blob is the big picture; the payload keeps only a tiny blurred placeholder (MC:1727-1729).
@@ -490,7 +514,7 @@ class SendPipeline(
         linkPreview: LinkPreview?,
         generation: Long,
     ): ChatMessage {
-        val posted = postText(messageId, text, state.apiPeer(storePeer), signed, replyTo, linkPreview)
+        val posted = postText(messageId, text, NotesIdentity.serverPeer(storePeer, signed.me), signed, replyTo, linkPreview)
         val dto = posted.dto
         val sent = ChatMessage(
             id = dto.id,
@@ -571,20 +595,17 @@ class SendPipeline(
         if (state.lockGeneration != generation) return
         state.persistThread(NotesIdentity.STORE_KEY)
 
-        // Multi-device: sealed to ourselves when online (MC:4756-4761).
+        // Multi-device: sealed to our own identity and sent to the self conversation when online.
         if (!deps.isOnline()) return
         val signed = signedIn() ?: return
         try {
-            // The wire already holds the quote and preview: sealed as it is (MC:4764-4771).
-            val posted = postText(message.id, wireText, signed.me, signed, null, null)
-            if (state.lockGeneration != generation) return
-            // Re-key to the server's id inside Notes: the plaintext is stored under it, and delete and
-            // the next reload match on it (MC:4772-4798).
-            if (state.messages(NotesIdentity.STORE_KEY)?.any { it.id == message.id } == true) {
+            trackingNoteSend(NotesIdentity.STORE_KEY, message.id) {
+                // The wire already holds the quote and preview: sealed as it is (MC:4764-4771).
+                val posted = postText(message.id, wireText, NotesIdentity.serverPeer(NotesIdentity.STORE_KEY, signed.me), signed, null, null)
                 val dto = posted.dto
-                state.rekey(
-                    NotesIdentity.STORE_KEY,
-                    message.id,
+                // Re-keyed to the server's id inside Notes (`NotesSync.adoptSent`): the plaintext is
+                // stored under it, and delete and the next reload match on it.
+                adoptNote(
                     ChatMessage(
                         id = dto.id,
                         peerUserId = NotesIdentity.STORE_KEY,
@@ -597,8 +618,9 @@ class SendPipeline(
                         replyTo = message.replyTo,
                         linkPreview = message.linkPreview,
                     ),
+                    message.id,
+                    dto.conversationId,
                 )
-                state.persistThread(NotesIdentity.STORE_KEY)
             }
         } catch (e: CancellationException) {
             throw e
@@ -610,18 +632,37 @@ class SendPipeline(
 
     /**
      * Deletes a local note and every artifact of it — media, plaintext, transfer — even when the row
-     * is already gone (`deleteLocalNote`, MC:1834-1850).
+     * is already gone (`deleteLocalNote`, MC:1834-1850), through [NotesSync.removeLocally]: a note
+     * still sending stays deleted when its send lands.
      */
-    override fun deleteLocalNote(messageId: UUID) {
-        val list = state.messages(NotesIdentity.STORE_KEY)
-        if (list == null) {
-            state.purge(listOf(messageId))
-            return
+    override fun deleteLocalNote(messageId: UUID) = host().notes.removeLocally(messageId)
+
+    /**
+     * Runs a Notes send marked in flight ([NotesSync.beginSend]), so deleting the note meanwhile skips
+     * the server and its send deletes the server copy instead; a peer chat's send runs as it is.
+     */
+    private suspend fun <T> trackingNoteSend(storePeer: UUID, optimisticId: UUID, block: suspend () -> T): T {
+        if (!state.isNotes(storePeer)) return block()
+        val notes = host().notes
+        notes.beginSend(optimisticId)
+        try {
+            return block()
+        } finally {
+            notes.endSend(optimisticId)
         }
-        val removed = list.any { it.id == messageId }
-        state.purge(listOf(messageId))
-        if (removed) state.edit(NotesIdentity.STORE_KEY) { thread -> thread.filterNot { it.id == messageId } }
-        state.persistThread(NotesIdentity.STORE_KEY)
+    }
+
+    /**
+     * Hands a sent note to [NotesSync.adoptSent]. One deleted while it was sending has its server copy
+     * deleted (Notes have no one else, so `scope=me`): `adoptSent` saved its id as a pending delete
+     * first, so a failed delete stays owed and is retried on reconnect and beside the next Notes load.
+     * Returns whether the note was kept.
+     */
+    private suspend fun adoptNote(sent: ChatMessage, optimisticId: UUID, conversationId: UUID?): Boolean {
+        val notes = host().notes
+        if (notes.adoptSent(sent, optimisticId, conversationId)) return true
+        notes.flushPendingDeletes()
+        return false
     }
 
     // ---- photos ----
@@ -749,27 +790,11 @@ class SendPipeline(
         if (!deps.isOnline()) return
         val signed = signedIn() ?: return
         try {
-            val sent = finishImageSend(optimisticId, storePeer, signed, image, caption, replyTo, rekey = false)
-            if (state.lockGeneration != generation) return
-            rekeyIntoNotes(
-                optimisticId,
-                ChatMessage(
-                    id = sent.id,
-                    peerUserId = storePeer,
-                    senderUserId = signed.me,
-                    text = sent.text,
-                    createdAt = sent.createdAt,
-                    createdAtWire = sent.createdAtWire,
-                    isMine = true,
-                    receipt = ReceiptStatus.Sent,
-                    kind = ChatMessageKind.Image,
-                    mediaObjectId = sent.mediaObjectId,
-                    imageWidth = sent.imageWidth,
-                    imageHeight = sent.imageHeight,
-                    hasFullMedia = true,
-                    replyTo = replyTo,
-                ),
-            )
+            trackingNoteSend(storePeer, optimisticId) {
+                // Re-keyed into Notes by `NotesSync.adoptSent` (`finishImageSend` only swaps in place).
+                val sent = finishImageSend(optimisticId, storePeer, signed, image, caption, replyTo, rekey = false)
+                adoptNote(sent, optimisticId, null)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -818,7 +843,7 @@ class SendPipeline(
         rekey: Boolean,
     ): ChatMessage {
         val generation = state.lockGeneration
-        val apiPeer = state.apiPeer(storePeer)
+        val apiPeer = NotesIdentity.serverPeer(storePeer, signed.me)
         val blob = deps.transfers().upload(PlainSource.InMemory(image.bytes), signed.token)
         val trimmedCaption = WireText.trimWhitespacesAndNewlines(caption)
         val displayText = trimmedCaption.ifEmpty { PHOTO }
@@ -957,7 +982,7 @@ class SendPipeline(
         }
 
         if (notes) {
-            sendNotesVideo(optimisticId, storePeer, trimmedCaption, video, replyTo, generation)
+            sendNotesVideo(optimisticId, storePeer, trimmedCaption, video, replyTo)
             return null
         }
 
@@ -998,7 +1023,6 @@ class SendPipeline(
         caption: String,
         video: VideoInfo,
         replyTo: MessageReplyReference?,
-        generation: Long,
     ) {
         state.update(optimisticId) { it.copy(receipt = ReceiptStatus.Sent, pendingSync = false) }
         state.persistThread(storePeer)
@@ -1006,30 +1030,10 @@ class SendPipeline(
         val signed = signedIn()
         if (deps.isOnline() && signed != null) {
             try {
-                val sent = finishVideoSend(optimisticId, storePeer, signed, video, caption, replyTo, trackingTransfer = false, rekey = false)
-                sentId = sent.id
-                if (state.lockGeneration == generation) {
-                    rekeyIntoNotes(
-                        optimisticId,
-                        ChatMessage(
-                            id = sent.id,
-                            peerUserId = storePeer,
-                            senderUserId = signed.me,
-                            text = sent.text,
-                            createdAt = sent.createdAt,
-                            createdAtWire = sent.createdAtWire,
-                            isMine = true,
-                            receipt = ReceiptStatus.Sent,
-                            kind = ChatMessageKind.Video,
-                            mediaObjectId = sent.mediaObjectId,
-                            imageWidth = sent.imageWidth,
-                            imageHeight = sent.imageHeight,
-                            hasFullMedia = true,
-                            posterJpeg = sent.posterJpeg ?: video.poster,
-                            durationMs = sent.durationMs ?: video.durationMs,
-                            replyTo = replyTo,
-                        ),
-                    )
+                trackingNoteSend(storePeer, optimisticId) {
+                    val sent = finishVideoSend(optimisticId, storePeer, signed, video, caption, replyTo, trackingTransfer = false, rekey = false)
+                    sentId = sent.id
+                    adoptNote(sent, optimisticId, null)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1121,7 +1125,7 @@ class SendPipeline(
         rekey: Boolean,
     ): ChatMessage {
         val generation = state.lockGeneration
-        val apiPeer = state.apiPeer(storePeer)
+        val apiPeer = NotesIdentity.serverPeer(storePeer, signed.me)
         if (trackingTransfer) state.transfers.advance(optimisticId, MediaTransfer.Phase.Transferring, video.sizeBytes + SEALED_OVERHEAD_BYTES)
         val blob = deps.transfers().upload(
             PlainSource.LocalMedia(optimisticId),
@@ -1266,7 +1270,7 @@ class SendPipeline(
         val info = FileInfo(name, type, size, pdf, audio)
 
         if (notes) {
-            sendNotesFile(optimisticId, storePeer, trimmedCaption, info, replyTo, generation)
+            sendNotesFile(optimisticId, storePeer, trimmedCaption, info, replyTo)
             return null
         }
 
@@ -1307,7 +1311,6 @@ class SendPipeline(
         caption: String,
         info: FileInfo,
         replyTo: MessageReplyReference?,
-        generation: Long,
     ) {
         state.update(optimisticId) { it.copy(receipt = ReceiptStatus.Sent, pendingSync = false) }
         state.persistThread(storePeer)
@@ -1315,9 +1318,11 @@ class SendPipeline(
         val signed = signedIn()
         if (deps.isOnline() && signed != null) {
             try {
-                val sent = finishFileSend(optimisticId, storePeer, signed, info, caption, replyTo, trackingTransfer = false, rekey = false)
-                sentId = sent.id
-                if (state.lockGeneration == generation) rekeyIntoNotes(optimisticId, sent.copy(peerUserId = storePeer, receipt = ReceiptStatus.Sent))
+                trackingNoteSend(storePeer, optimisticId) {
+                    val sent = finishFileSend(optimisticId, storePeer, signed, info, caption, replyTo, trackingTransfer = false, rekey = false)
+                    sentId = sent.id
+                    adoptNote(sent, optimisticId, null)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1364,7 +1369,7 @@ class SendPipeline(
         rekey: Boolean,
     ): ChatMessage {
         val generation = state.lockGeneration
-        val apiPeer = state.apiPeer(storePeer)
+        val apiPeer = NotesIdentity.serverPeer(storePeer, signed.me)
         if (trackingTransfer) state.transfers.advance(optimisticId, MediaTransfer.Phase.Transferring, file.sizeBytes)
         val blob = deps.transfers().uploadFile(
             PlainSource.LocalMedia(optimisticId),
@@ -1581,7 +1586,8 @@ class SendPipeline(
     /**
      * A recorded voice note (`sendVoice`, MC:3381-3555; media-voice-links §3.3). A transcript known up
      * front is sealed in the payload; otherwise [transcriptProvider] runs **beside** the send and its
-     * result follows as an annotation ([AnnotationSender]). Voice notes in Notes stay on this device.
+     * result follows as an annotation ([AnnotationSender]). In Notes a voice note syncs like any other
+     * media: sealed to our own identity and sent to the self conversation; offline it waits for the outbox.
      */
     override suspend fun sendVoice(
         audio: ByteArray,
@@ -1606,7 +1612,6 @@ class SendPipeline(
     ): String? {
         val optimisticId = UUID.randomUUID()
         val me = state.myUserId ?: NotesIdentity.STORE_KEY
-        val notes = state.isNotes(storePeer)
         val generation = state.lockGeneration
         val wave = waveform?.let(Bytes::of)
         val cached = saveMedia(optimisticId, audio)
@@ -1628,7 +1633,8 @@ class SendPipeline(
                 // Human: The note's place in its take lives on the bubble from the start, so a note that
                 // waits for the network or fails goes out again with the same take fields.
                 voiceTake = take,
-                pendingSync = !notes,
+                // Notes too: a voice note recorded in Notes syncs like any other media.
+                pendingSync = true,
                 replyTo = replyTo,
             )
         }
@@ -1641,14 +1647,6 @@ class SendPipeline(
             annotations.beginOwnTranscript(optimisticId, storePeer, transcriptProvider)
         }
         if (trimmedTranscript != null) state.update(optimisticId) { it.copy(transcript = trimmedTranscript) }
-
-        if (notes) {
-            state.update(optimisticId) {
-                voiceBubble(it, displayText, ReceiptStatus.Sent, it.transcript ?: trimmedTranscript, sendError = null, pendingSync = false)
-            }
-            state.persistSnapshot()
-            return null
-        }
 
         val signed = signedIn() ?: return NOT_SIGNED_IN
         state.persistSnapshot()
@@ -1736,9 +1734,29 @@ class SendPipeline(
         displayText: String,
         replyTo: MessageReplyReference?,
         take: VoiceTake?,
+    ): ChatMessage = trackingNoteSend(storePeer, optimisticId) {
+        sendVoiceNow(optimisticId, storePeer, signed, audio, durationMs, waveform, transcript, displayText, replyTo, take)
+    }
+
+    /**
+     * The body of [finishVoiceSend]. In Notes the bubble stays under the Notes key and is re-keyed by
+     * [NotesSync.adoptSent]; one deleted while it was sending has its server copy deleted and shares
+     * no transcript.
+     */
+    private suspend fun sendVoiceNow(
+        optimisticId: UUID,
+        storePeer: UUID,
+        signed: Signed,
+        audio: PlainSource,
+        durationMs: Int,
+        waveform: Bytes?,
+        transcript: String?,
+        displayText: String,
+        replyTo: MessageReplyReference?,
+        take: VoiceTake?,
     ): ChatMessage {
         val generation = state.lockGeneration
-        val apiPeer = state.apiPeer(storePeer)
+        val apiPeer = NotesIdentity.serverPeer(storePeer, signed.me)
         val blob = deps.transfers().upload(audio, signed.token)
 
         var caption = transcript?.takeIf { it.isNotEmpty() }
@@ -1798,7 +1816,16 @@ class SendPipeline(
             transcript = transcript,
             replyTo = replyTo,
         )
-        if (state.lockGeneration == generation) {
+        if (state.isNotes(storePeer)) {
+            // Notes: `NotesSync` re-keys the bubble, keeping a transcript made while it was uploading.
+            if (!adoptNote(sent, optimisticId, dto.conversationId)) {
+                // Deleted while sending: nothing to annotate or show.
+                annotations.forgetVoice(optimisticId)
+                host().refreshConversations(force = true)
+                return sent
+            }
+            if (state.lockGeneration == generation) state.edit(storePeer) { host().foldSharedTranscripts(storePeer, it) }
+        } else if (state.lockGeneration == generation) {
             val current = state.messages(storePeer)?.firstOrNull { it.id == optimisticId }
             if (current != null) {
                 // Same note, new id: the bubble carries on (sinks hear `onMessageRekeyed`), keeping a
@@ -1915,16 +1942,18 @@ class SendPipeline(
     private class Outbound(val messageId: UUID, val storePeer: UUID, val caption: String, val createdAt: Instant)
 
     /**
-     * `OutboundPending.items` (`OutboundPending.swift:14-59`): every `pendingSync` message of ours outside
-     * Notes, oldest first; captions without the stand-in label. W2-MSG-CORE owns the
+     * `OutboundPending.items` (`OutboundPending.swift:14-59`): every `pendingSync` message of ours,
+     * oldest first; captions without the stand-in label. In Notes only voice notes (they sync like
+     * any chat's; older local-only ones never had `pendingSync`). W2-MSG-CORE owns the
      * shared `OutboundPending`; this is the same rule for the flush (integration note: use theirs once merged).
      */
     private fun outboundItems(threads: Map<UUID, List<ChatMessage>>): List<Outbound> {
         val collected = ArrayList<Outbound>()
         for ((peer, messages) in threads) {
-            if (peer == NotesIdentity.STORE_KEY) continue
+            val notes = state.isNotes(peer)
             for (message in messages) {
                 if (!message.pendingSync || !message.isMine) continue
+                if (notes && message.kind != ChatMessageKind.Voice) continue
                 val caption = when (message.kind) {
                     ChatMessageKind.Image -> if (message.text == PHOTO || message.text.isEmpty()) "" else message.text
                     ChatMessageKind.Video -> if (message.text == VIDEO || message.text.isEmpty()) "" else message.text
@@ -2088,20 +2117,6 @@ class SendPipeline(
         }
         if (appendIfMissing) state.edit(storePeer) { list -> if (list.any { it.id == sent.id }) list else list + sent }
         state.purge(listOf(optimisticId))
-    }
-
-    /**
-     * Re-keys a synced Notes photo or video into the Notes thread, oldest first (MC:2473-2499,
-     * 2672-2698): the server copy replaces the local note, a leftover of either id goes.
-     */
-    private fun rekeyIntoNotes(optimisticId: UUID, copy: ChatMessage) {
-        val notes = state.messages(NotesIdentity.STORE_KEY) ?: return
-        if (notes.any { it.id == optimisticId }) state.rekey(NotesIdentity.STORE_KEY, optimisticId, copy) else state.purge(listOf(optimisticId))
-        state.edit(NotesIdentity.STORE_KEY) { list ->
-            val others = list.filter { it.id != copy.id && it.id != optimisticId }
-            (others + copy).sortedBy { it.createdAt }
-        }
-        state.persistThread(NotesIdentity.STORE_KEY)
     }
 
     private class SealedPayload(val payload: ByteArray, val envelope: ByteArray, val usedPreview: ByteArray?)

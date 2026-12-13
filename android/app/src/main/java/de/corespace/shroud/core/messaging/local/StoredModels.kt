@@ -357,6 +357,13 @@ data class ThreadFile(
 data class ReactionCursorsFile(val version: Int = 1, val byPeer: Map<String, Long> = emptyMap())
 
 /**
+ * `note-deletes.sealed` (`LocalMessageStore.PendingNoteDeletes`): lower-case server ids of notes
+ * deleted on this device whose server copy still has to be deleted (`NotesSync`).
+ */
+@Serializable
+data class PendingNoteDeletesFile(val version: Int = 1, val ids: List<String> = emptyList())
+
+/**
  * `annotations.sealed` — Android addition (messaging-core D5, §14.6): voice message id → the ids of
  * the transcript annotations that point at it, so purging a voice note also purges its shared
  * transcripts. Lower-case ids.

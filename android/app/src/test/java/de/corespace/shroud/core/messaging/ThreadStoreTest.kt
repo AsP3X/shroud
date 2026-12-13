@@ -5,6 +5,8 @@ import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.MediaTransfer
 import de.corespace.shroud.core.model.MessageReaction
 import de.corespace.shroud.core.notes.NotesIdentity
+import de.corespace.shroud.core.notes.NotesSync
+import de.corespace.shroud.core.notes.SelfConversationTracker
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ContactItemDto
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -113,16 +115,29 @@ class ThreadStoreTest {
     }
 
     @Test
-    fun aNotesRekeyDropsTheCopyUnderOurOwnId() = runTest { // MessagingController.swift:4801-4815
+    fun aNotesAdoptDropsTheCopyUnderOurOwnIdAndHandsOff() = runTest { // MessagingController.swift:4801-4815
+        // The stray clean-up moved from `rekey` into `NotesSync`; its host is this store.
         val state = threadStore()
+        val notes = NotesSync(MessagingNotesHost(state, disk, FakeBackend()) { true }, SelfConversationTracker())
+        val rekeyed = ArrayList<Pair<UUID, UUID>>()
+        state.registerSink(object : MessageArtifactSinks {
+            override fun onMessageRekeyed(from: UUID, to: UUID) {
+                rekeyed += from to to
+            }
+        })
         val note = ChatMessage(UUID.randomUUID(), NotesIdentity.STORE_KEY, me, "milk", base, isMine = true)
         val sent = note.copy(id = UUID.randomUUID(), createdAtWire = "2026-09-24T12:00:00.5Z")
         state.setThread(NotesIdentity.STORE_KEY, listOf(note))
         // The shared send helper appended the server copy under our own id.
         state.setThread(me, listOf(sent.copy(peerUserId = me)))
-        state.rekey(NotesIdentity.STORE_KEY, note.id, sent)
+
+        assertTrue(notes.adoptSent(sent, note.id, null))
+        advanceUntilIdle()
+
         assertEquals(listOf(sent), state.messages(NotesIdentity.STORE_KEY))
         assertNull(state.messages(me))
+        assertEquals(listOf(note.id to sent.id), rekeyed)
+        assertTrue(note.id in disk.removedIds)
     }
 
     @Test

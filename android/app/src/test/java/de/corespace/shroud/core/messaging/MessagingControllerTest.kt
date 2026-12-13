@@ -5,6 +5,7 @@ import de.corespace.shroud.core.crypto.PeerLocks
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.ChatPeerActivity
+import de.corespace.shroud.core.net.MessageDeleteScope
 import de.corespace.shroud.core.notes.NotesIdentity
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ContentType
@@ -365,6 +366,40 @@ class MessagingControllerTest {
         assertTrue("stop:true" in contacts.log)
         assertEquals(writes, store.persisted.size)
         assertTrue(controller.threads.value.isEmpty())
+    }
+
+    /** Server copies of notes deleted while they were sending are retried at start (Review Focus 3). */
+    @Test
+    fun startRetriesTheNoteDeletesStillOwed() = engineTest {
+        val owed = UUID.randomUUID()
+        store.pendingNoteDeletes = setOf(owed)
+        val controller = controller()
+        controller.start()
+        runCurrent()
+
+        assertEquals(listOf(owed to MessageDeleteScope.Me), backend.deletedMessages)
+        assertEquals(emptySet<UUID>(), store.pendingNoteDeletes)
+        controller.stop(wipeDisk = false)
+    }
+
+    /** A lock keeps deleted notes deleted; signing out forgets them with the account. */
+    @Test
+    fun aLockKeepsDeletedNotesASignOutForgetsThem() = engineTest {
+        val controller = controller()
+        controller.start()
+        runCurrent()
+        val gone = UUID.randomUUID()
+        controller.notes.removeLocally(gone)
+        controller.notes.tracker.remember(conversation)
+
+        controller.lockSensitiveMemory()
+        runCurrent()
+        assertTrue(controller.notes.isDeleted(gone))
+        assertNull(controller.notes.tracker.known)
+
+        controller.stop(wipeDisk = true)
+        runCurrent()
+        assertFalse(controller.notes.isDeleted(gone))
     }
 
     @Test

@@ -6,6 +6,7 @@ import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ContentType
 import de.corespace.shroud.core.net.SendMessageRequest
 import de.corespace.shroud.core.net.wire.MessageAnnotation
+import de.corespace.shroud.core.notes.NotesIdentity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -20,9 +21,10 @@ import java.util.UUID
  * `{"t":"transcript","r":<voice id>,"c":<text>}`, so nobody transcribes the same note twice.
  *
  * Best effort by design: a failed share only means the other side transcribes for themselves.
- * Nothing is shared for Notes or for a note the server has not keyed yet (its id would mean nothing
- * to the other side); a transcript that lands while its note is still sending waits for the re-key
- * ([noteVoiceSent]).
+ * In Notes it goes to the self conversation, for our other devices. Nothing is shared for a note
+ * the server has not keyed yet (its id would mean nothing to the other side), nor for a Notes voice
+ * note that only ever lived on this device; a transcript that lands while its note is still sending
+ * waits for the re-key ([noteVoiceSent]).
  *
  * Android addition (messaging-core D5): every annotation we send is noted in the store's annotation
  * index under its voice note, so deleting the note purges the transcript's plaintext too.
@@ -116,21 +118,28 @@ class AnnotationSender internal constructor(
         if (!sentWithTranscript) scope.launch { send(late, sentId, storePeer) }
     }
 
+    /** A note deleted while it was sending: a transcript waiting for its re-key is dropped. */
+    internal fun forgetVoice(optimisticId: UUID) {
+        awaitingSend.remove(optimisticId)
+    }
+
     /**
      * Seals [text] as the transcript annotation of [voiceId] and posts it (`sendTranscriptAnnotation`,
      * MC:3622-3660): a fresh `client_message_id` (an annotation is never retried), the plaintext cached
-     * under the server id (our own v3 body cannot be opened again). Errors are swallowed.
+     * under the server id (our own v3 body cannot be opened again). Errors are swallowed. In Notes
+     * it is sealed to and sent to our own id; a Notes voice note without a server media id was
+     * recorded before Notes synced voice and stays local, so nothing is sent for it.
      */
     internal suspend fun send(text: String, voiceId: UUID, storePeer: UUID) {
-        if (state.isNotes(storePeer)) return
         val note = state.messages(storePeer)?.firstOrNull { it.id == voiceId } ?: return
+        if (state.isNotes(storePeer) && note.mediaObjectId == null) return
         if (note.deleted || note.pendingSync || note.receipt == ReceiptStatus.Sending || note.receipt == ReceiptStatus.Failed) return
         if (!deps.isOnline()) return
         val token = state.session?.token ?: return
         val me = state.myUserId ?: return
         if (!deps.keyring.isUnlocked) return
         try {
-            val apiPeer = state.apiPeer(storePeer)
+            val apiPeer = NotesIdentity.serverPeer(storePeer, me)
             // Names its recipient inside (security audit M7).
             val plaintext = MessageAnnotation.transcript(text, voiceId, to = apiPeer).encoded()
             val peerPublic = deps.peerIdentities().publicKeyForSending(apiPeer)

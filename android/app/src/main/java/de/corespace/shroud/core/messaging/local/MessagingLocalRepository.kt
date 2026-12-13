@@ -321,6 +321,31 @@ class MessagingLocalRepository(
         }
     }
 
+    // ---- Pending note deletes (`NotesSync`) ----
+
+    /**
+     * Notes whose server copy still has to be deleted. Null while locked or when the file does not
+     * open; empty when there is none. A tiny file: read on the caller, without waiting for the
+     * writer (`NotesSync` merges what it holds with what it reads, so a save still queued is not lost).
+     */
+    override fun pendingNoteDeletes(userId: UUID): Set<UUID>? {
+        val stored = io.withLock {
+            syncEpoch()
+            messageStore.loadPendingNoteDeletes(userId)
+        } ?: return null
+        return stored.ids.mapNotNullTo(LinkedHashSet()) { Ids.parse(it) }
+    }
+
+    override fun savePendingNoteDeletes(userId: UUID, ids: Set<UUID>) {
+        if (storageSeal.isSealed) return
+        io.withLock {
+            syncEpoch()
+            val file = PendingNoteDeletesFile(ids = ids.map(Ids::wire).sorted())
+            val sealed = messageStore.sealPendingNoteDeletes(file, userId) ?: return
+            writer.enqueue(sealed.location.aad) { messageStore.write(sealed) }
+        }
+    }
+
     // ---- Lock and clear (`:48-53`, `:386-404`) ----
 
     /**

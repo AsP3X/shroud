@@ -28,7 +28,7 @@ import java.util.UUID
 // change request (plan §2.0 rule 4).
 //
 // Rules every engine keeps (messaging-core §11.1, §23): a sent message is re-keyed to the server id
-// through ThreadState.rekey on every send path (Notes included); retries reuse
+// through ThreadState.rekey on every send path (Notes through NotesSync.adoptSent); retries reuse
 // client_message_id = optimisticId; message.read events whose user_id is our own are ignored;
 // tombstones purge plaintext + media + annotations once; nothing publishes into state after its
 // lockGeneration changed.
@@ -77,9 +77,9 @@ interface ThreadState {
      * with [sent], drop the optimistic id's caches, move its transfer and tell the sinks.
      *
      * Call it after the plaintext and media were saved under `sent.id`: the optimistic id's caches
-     * are removed here. The bubble keeps its place (appended when it is gone); for Notes any copy
-     * of either id under our own user id is dropped too (`MessagingController.swift:4801-4815`), and
-     * transcripts shared while it was sending are folded in. Persists the snapshot.
+     * are removed here. The bubble keeps its place (appended when it is gone), and transcripts
+     * shared while it was sending are folded in. Persists the snapshot. Notes do not come here:
+     * `NotesSync.adoptSent` adopts their sent copy (and drops strays under our own id).
      */
     fun rekey(storePeer: UUID, optimisticId: UUID, sent: ChatMessage)
 
@@ -160,6 +160,16 @@ interface MessagingStore {
 
     fun reactionCursors(userId: UUID): Map<UUID, Long>?
     fun saveReactionCursors(userId: UUID, cursors: Map<UUID, Long>)
+
+    /**
+     * Server ids of notes deleted on this device whose server copy is not deleted yet (`NotesSync`).
+     * Null while locked or when the file exists but does not open — never an empty set a later save
+     * would write over the owed deletes with; empty when there is none yet.
+     */
+    fun pendingNoteDeletes(userId: UUID): Set<UUID>?
+
+    /** Saves those ids, sealed like everything else here (ids only, never note content); dropped while locked. */
+    fun savePendingNoteDeletes(userId: UUID, ids: Set<UUID>)
 
     /** Flushes, then drops in-memory plaintext and key-derived names. */
     fun lockSensitiveMemory()

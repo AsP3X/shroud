@@ -31,6 +31,9 @@ import de.corespace.shroud.core.model.ChatMessageKind
 import de.corespace.shroud.core.model.Ids
 import de.corespace.shroud.core.model.MediaTransfer
 import de.corespace.shroud.core.notes.NotesIdentity
+import de.corespace.shroud.core.notes.NotesSync
+import de.corespace.shroud.core.notes.NotesThreadHost
+import de.corespace.shroud.core.notes.SelfConversationTracker
 import de.corespace.shroud.core.model.PeerIdentityChange
 import de.corespace.shroud.core.model.PeerIdentityChangedException
 import de.corespace.shroud.core.model.PeerIdentityEvent
@@ -155,6 +158,49 @@ class SendFakeThreadState(
 
     fun put(storePeer: UUID, messages: List<ChatMessage>) {
         flow.value = flow.value + (storePeer to messages)
+    }
+
+    /** Drops the thread under [storePeer] (`ThreadStore.setThread(peer, null)`). */
+    fun remove(storePeer: UUID) {
+        flow.value = flow.value - storePeer
+    }
+}
+
+/**
+ * [NotesThreadHost] over [SendFakeThreadState], as `MessagingNotesHost` is over `ThreadStore`: a
+ * hand-off drops the optimistic id's caches, moves its transfer and is recorded as a re-key; the
+ * sealed pending-delete list and the server deletes live in memory.
+ */
+class SendFakeNotesHost(private val state: SendFakeThreadState, private val store: SendFakeMessagingStore) : NotesThreadHost {
+    var pendingDeletes: Set<UUID> = emptySet()
+    val serverDeletes = mutableListOf<UUID>()
+    var serverAccepts = true
+
+    override val currentUserId: UUID? get() = state.myUserId
+    override fun messages(key: UUID): List<ChatMessage> = state.messages(key).orEmpty()
+
+    override fun setMessages(key: UUID, messages: List<ChatMessage>) {
+        if (messages.isEmpty() && !NotesIdentity.isNotes(key)) state.remove(key) else state.put(key, messages)
+    }
+
+    override fun persistThread(key: UUID) = state.persistThread(key)
+    override fun purgeLocalArtifacts(ids: List<UUID>) = state.purge(ids)
+
+    override fun handOff(from: UUID, to: UUID) {
+        store.removeCaches(listOf(from))
+        state.transfers.rekey(from, to)
+        state.rekeys += from to to
+    }
+
+    override fun loadPendingNoteDeletes(): Set<UUID> = pendingDeletes
+
+    override fun savePendingNoteDeletes(ids: Set<UUID>) {
+        pendingDeletes = ids
+    }
+
+    override suspend fun deleteNoteOnServer(messageId: UUID): Boolean {
+        serverDeletes += messageId
+        return serverAccepts
     }
 }
 
@@ -299,6 +345,9 @@ class SendFakeMessagingStore(private val media: SendFakeMediaStore) : MessagingS
         this.cursors = cursors
         savedCursors += cursors
     }
+
+    override fun pendingNoteDeletes(userId: UUID): Set<UUID>? = emptySet()
+    override fun savePendingNoteDeletes(userId: UUID, ids: Set<UUID>) = Unit
 
     override fun lockSensitiveMemory() = Unit
     override fun clear(userId: UUID?) = Unit
@@ -659,8 +708,9 @@ class SendFakeKeyring(private val identity: TestIdentity) : SendKeyring {
         if (locked) null else block(identity.private, identity.public)
 }
 
-/** [SendHost] in memory. */
+/** [SendHost] in memory; [notes] is set by [SendWorld] over its state. */
 class SendFakeHost : SendHost {
+    override lateinit var notes: NotesSync
     override var conversations: List<ConversationItemDto> = emptyList()
     override var activePeerId: UUID? = null
     var refreshes = 0
@@ -741,7 +791,8 @@ class SendWorld(
     val media = SendFakeMediaStore()
     val store = SendFakeMessagingStore(media)
     val state = SendFakeThreadState(me, "tok", store)
-    val host = SendFakeHost()
+    val notesHost = SendFakeNotesHost(state, store)
+    val host = SendFakeHost().also { it.notes = NotesSync(notesHost, SelfConversationTracker()) }
     val server = SendFakeServer(me)
     val transfers = SendFakeMediaTransfers(media)
     val images = SendFakeImages()

@@ -3,7 +3,8 @@ package de.corespace.shroud.core.messaging
 import de.corespace.shroud.core.messaging.reactions.ReactionMerge
 import de.corespace.shroud.core.model.AppClock
 import de.corespace.shroud.core.model.ChatMessage
-import de.corespace.shroud.core.notes.NoteCodec
+import de.corespace.shroud.core.notes.NotesIdentity
+import de.corespace.shroud.core.notes.NotesSync
 import de.corespace.shroud.core.net.ContentType
 import de.corespace.shroud.core.net.MessageDto
 import de.corespace.shroud.core.net.ReactionDto
@@ -53,6 +54,8 @@ data class HistoryCursor(val createdAt: Instant, val createdAtWire: String, val 
  *   presence lives in the contacts controller, plan C6).
  * @param onRequestFailed a shown thread did not load; the chat list then finds out whether the
  *   server is gone ([OfflineStatus]).
+ * @param notes Notes pages go through [NotesSync.absorbHistoryPage] (re-keyed, deleted notes left
+ *   out), and a Notes load retries the server deletes still owed beside it.
  */
 class HistoryPager(
     private val state: ThreadStore,
@@ -67,6 +70,7 @@ class HistoryPager(
     private val scope: CoroutineScope,
     private val clock: AppClock,
     private val zone: () -> ZoneId = { ZoneId.systemDefault() },
+    private val notes: NotesSync,
 ) {
     private val threadLoads = HashMap<UUID, Job>()
     private val threadLoadReconciles = HashMap<UUID, Boolean>()
@@ -103,8 +107,13 @@ class HistoryPager(
                 readState.didReadChat(peer)
             }
         }
-        // Notes: the thread key is the sentinel, the API peer the signed-in user (Saved Messages).
-        val apiPeer = if (isNotes) me else peer
+        // Notes: the thread key is the sentinel, the API peer the signed-in user (the self conversation).
+        val apiPeer = NotesIdentity.serverPeer(peer, me)
+        if (isNotes) {
+            // Retry server deletes still owed, beside the load rather than in front of it: their
+            // ids stay out of the pages meanwhile (`NotesSync.absorbHistoryPage`).
+            scope.launch { notes.flushPendingDeletes() }
+        }
 
         // A load whose caller was cancelled still clears its own entry (below); one that already
         // ended is no load to share.
@@ -152,6 +161,9 @@ class HistoryPager(
 
         /** The server's reaction `seq` as it read the page; null from a server without reactions. */
         var reactionSnapshot: Long? = null
+
+        /** The server conversation the page came from (Notes remembers its self conversation). */
+        var conversationId: UUID? = null
     }
 
     /** Now − 90 calendar days (`retentionCutoff`, `MessagingController.swift:1157-1163`). */
@@ -173,14 +185,14 @@ class HistoryPager(
             // Only our messages and the peer's are opened, and only shown when their sealed recipient is
             // this chat's (security audit M7). One refused for either was not delivered here: no ack.
             val checked = decoder.decodeChecked(dto, decodeContext(me), forcePeer = storePeer, chatPeer = apiPeer)
-            var message = checked.message
+            val message = checked.message
             val inbound = !isNotes && dto.senderUserId != me && !checked.refused
             if (dto.contentType == ContentType.ANNOTATION) {
                 noteAnnotation(dto, message, storePeer)
                 if (inbound) page.inboundIds += dto.id
                 continue
             }
-            if (isNotes) message = NoteCodec.fromServer(message)
+            // Notes are re-keyed when the page is published (`NotesSync.absorbHistoryPage`).
             // Over retention: drop now rather than publish and strip.
             if (!isNotes && message.createdAt < cutoff && !message.pendingSync) continue
             page.messages += message
@@ -195,6 +207,7 @@ class HistoryPager(
             }
         }
         page.reactionSnapshot = response.reactionSeq
+        page.conversationId = response.conversationId
 
         val oldest = response.messages.lastOrNull()
         val mayHaveMore = response.hasMore == true || response.messages.size >= limit
@@ -226,10 +239,13 @@ class HistoryPager(
      * ([ReactionsEngine.applyPage]). Tombstones this device may still hold content for are purged.
      */
     private fun publishHistoryPage(page: HistoryPage, storePeer: UUID) {
+        // Notes: re-keyed now, after the page's network wait, so a note deleted while the page was
+        // in flight is left out rather than brought back.
+        val decoded = if (state.isNotes(storePeer)) notes.absorbHistoryPage(page.messages, page.conversationId) else page.messages
         val current = state.messages(storePeer).orEmpty()
         var merged = state.foldSharedTranscripts(
             storePeer,
-            ThreadMessageMerge.mergeThread(page.messages, current, current.filter { it.pendingSync }),
+            ThreadMessageMerge.mergeThread(decoded, current, current.filter { it.pendingSync }),
         )
         val snapshot = page.reactionSnapshot
         if (snapshot != null) {
@@ -246,7 +262,7 @@ class HistoryPager(
         if (snapshot != null || page.reactionRecords.isNotEmpty()) {
             reactions().applyPage(storePeer, page.reactionRecords, snapshot)
         }
-        val deleted = ThreadMessageMerge.tombstonesToPurge(page.messages, current)
+        val deleted = ThreadMessageMerge.tombstonesToPurge(decoded, current)
         if (deleted.isNotEmpty()) {
             state.purge(deleted)
             state.persistThread(storePeer)
@@ -361,7 +377,7 @@ class HistoryPager(
         val thread = state.messages(storePeer) ?: return
         val oldest = thread.firstOrNull { !it.pendingSync } ?: return
         val isNotes = state.isNotes(storePeer)
-        val apiPeer = if (isNotes) me else storePeer
+        val apiPeer = NotesIdentity.serverPeer(storePeer, me)
         val known = thread.mapTo(HashSet()) { it.id }
         val generation = state.lockGeneration
         try {

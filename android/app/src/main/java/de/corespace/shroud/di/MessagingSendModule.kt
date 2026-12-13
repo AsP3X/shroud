@@ -26,6 +26,7 @@ import de.corespace.shroud.core.messaging.ThreadState
 import de.corespace.shroud.core.messaging.reactions.ReactionEngine
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.net.ConversationItemDto
+import de.corespace.shroud.core.notes.NotesSync
 import de.corespace.shroud.core.notifications.MessageNotifier
 import de.corespace.shroud.core.storage.PrefsFiles
 import java.util.UUID
@@ -128,4 +129,5 @@ internal class ControllerSendHost(private val controller: MessagingController) :
         controller.editConversations(transform)
     override fun foldSharedTranscripts(storePeer: UUID, thread: List<ChatMessage>): List<ChatMessage> =
         controller.foldSharedTranscripts(storePeer, thread)
+    override val notes: NotesSync get() = controller.notes
 }

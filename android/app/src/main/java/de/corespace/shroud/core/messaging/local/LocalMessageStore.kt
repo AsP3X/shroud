@@ -24,6 +24,7 @@ import java.util.UUID
  * shroud/messages/<name user:id>/roster.sealed        Roster
  * shroud/messages/<name user:id>/reactions.sealed     ReactionCursorsFile
  * shroud/messages/<name user:id>/annotations.sealed   AnnotationIndexFile (Android, D5)
+ * shroud/messages/<name user:id>/note-deletes.sealed  PendingNoteDeletesFile
  * shroud/messages/<name user:id>/threads/<name thread:peer>.sealed   ThreadFile (peer id inside)
  * ```
  *
@@ -85,6 +86,8 @@ class LocalMessageStore(
 
     fun annotationsLocation(userId: UUID): Location? = userPath(userId)?.let { location("$it/$ANNOTATIONS") }
 
+    fun pendingNoteDeletesLocation(userId: UUID): Location? = userPath(userId)?.let { location("$it/$NOTE_DELETES") }
+
     fun threadLocation(peerId: UUID, userId: UUID): Location? {
         val user = userPath(userId) ?: return null
         val name = keys.name(LocalNames.Kind.THREAD, peerId) ?: return null
@@ -140,6 +143,16 @@ class LocalMessageStore(
     }
 
     /**
+     * Notes whose server copy is still owed a delete (`loadPendingNoteDeletes`): an empty file object
+     * when there is none yet; null while locked or when the file exists but does not open.
+     */
+    fun loadPendingNoteDeletes(userId: UUID): PendingNoteDeletesFile? {
+        val at = pendingNoteDeletesLocation(userId) ?: return null
+        if (!at.file.exists()) return PendingNoteDeletesFile()
+        return decode(at, PendingNoteDeletesFile.serializer())
+    }
+
+    /**
      * The annotation index (D5): null while locked; empty when missing or unreadable — it only
      * widens purges, so starting over loses nothing that is still shown.
      */
@@ -163,6 +176,9 @@ class LocalMessageStore(
 
     fun sealReactionCursors(cursors: ReactionCursorsFile, userId: UUID): SealedWrite? =
         reactionCursorsLocation(userId)?.let { encode(it, ReactionCursorsFile.serializer(), cursors) }
+
+    fun sealPendingNoteDeletes(pending: PendingNoteDeletesFile, userId: UUID): SealedWrite? =
+        pendingNoteDeletesLocation(userId)?.let { encode(it, PendingNoteDeletesFile.serializer(), pending) }
 
     fun sealAnnotations(index: AnnotationIndexFile, userId: UUID): SealedWrite? =
         annotationsLocation(userId)?.let { encode(it, AnnotationIndexFile.serializer(), index) }
@@ -312,6 +328,7 @@ class LocalMessageStore(
         const val ROSTER = "roster.sealed"
         const val REACTIONS = "reactions.sealed"
         const val ANNOTATIONS = "annotations.sealed"
+        const val NOTE_DELETES = "note-deletes.sealed"
         const val SEALED = ".sealed"
     }
 }

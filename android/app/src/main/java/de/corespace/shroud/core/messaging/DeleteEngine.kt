@@ -3,6 +3,7 @@ package de.corespace.shroud.core.messaging
 import de.corespace.shroud.core.model.ChatDeleteOutcome
 import de.corespace.shroud.core.model.ChatMessage
 import de.corespace.shroud.core.notes.NotesIdentity
+import de.corespace.shroud.core.notes.NotesSync
 import de.corespace.shroud.core.model.ReceiptStatus
 import de.corespace.shroud.core.net.ApiError
 import de.corespace.shroud.core.net.ConversationDeleteScope
@@ -22,6 +23,9 @@ import java.util.UUID
  * Known gap shared with iOS (messaging-core §14.6, memory: *Tombstones reach the newest page only*):
  * a device that missed `message.deleted` / `conversation.deleted` and never reconciles keeps old
  * content; nothing here claims otherwise.
+ *
+ * Notes delete through [notes] ([NotesSync.removeLocally], [NotesSync.clearLocally]), so a note
+ * deleted while it is still sending stays deleted when its send lands.
  */
 class DeleteEngine(
     private val state: ThreadStore,
@@ -31,6 +35,7 @@ class DeleteEngine(
     private val isOnline: () -> Boolean,
     private val refreshConversations: suspend (force: Boolean) -> Unit,
     private val scope: CoroutineScope,
+    private val notes: NotesSync,
 ) {
     /**
      * Deletes a message here and on the server; returns the user-facing error, or null
@@ -67,13 +72,23 @@ class DeleteEngine(
     }
 
     /**
-     * A note: hard-deleted on the server (media included) when online; a 404 is a note that never
-     * reached it (`deleteNote`, `MessagingController.swift:1900-1940`). Offline, only the local copy
-     * goes — the server's stays (iOS behaviour).
+     * A note (`deleteNote`, `MessagingController.swift`).
+     *
+     * Human: Notes are the self conversation; the server permanently removes the row and its media.
+     * A note still sending has no server copy yet: it disappears at once, and its send deletes the
+     * server copy when it lands ([NotesSync.adoptSent]). A sent note goes from the server first, so
+     * a failed delete leaves it readable here. A 404 is a note that never reached the server.
+     * Offline, only the local copy goes — the server's stays (iOS behaviour).
+     * Agent: HTTP DELETE /messages/{id}?scope=me (skipped while sending or offline); then CALLS
+     * notes.removeLocally, which drops strays under our own id and purges every artifact.
      */
     private suspend fun deleteNote(message: ChatMessage): String? {
         val token = state.session?.token
-        if (token != null && isOnline()) {
+        val sending = message.pendingSync ||
+            message.receipt == ReceiptStatus.Sending ||
+            message.receipt == ReceiptStatus.Failed ||
+            notes.isSending(message.id)
+        if (!sending && token != null && isOnline()) {
             try {
                 backend.deleteMessage(token, message.id, MessageDeleteScope.Me)
             } catch (e: CancellationException) {
@@ -87,17 +102,7 @@ class DeleteEngine(
             }
         }
         // The Notes thread, and a copy a half-finished send parked under our own id.
-        val me = state.myUserId?.takeIf { it != NotesIdentity.STORE_KEY }
-        for (peer in listOfNotNull(NotesIdentity.STORE_KEY, me)) {
-            val list = state.messages(peer) ?: continue
-            if (list.none { it.id == message.id }) continue
-            val kept = list.filterNot { it.id == message.id }
-            // No empty ghost thread under our own id.
-            state.setThread(peer, if (peer == NotesIdentity.STORE_KEY) kept else kept.ifEmpty { null })
-        }
-        state.purge(listOf(message.id))
-        state.persistThread(NotesIdentity.STORE_KEY)
-        if (me != null && state.messages(me) != null) state.persistThread(me)
+        notes.removeLocally(message.id)
         refreshConversations(true)
         return null
     }
@@ -143,7 +148,7 @@ class DeleteEngine(
         val me = state.myUserId
         if (token == null || me == null) return ChatDeleteOutcome.Failed("Sign in to delete chats.")
         // Notes are the self conversation on the wire.
-        val apiPeer = if (isNotes) me else peer
+        val apiPeer = NotesIdentity.serverPeer(peer, me)
 
         val response: DeleteConversationResponse
         try {
@@ -175,18 +180,13 @@ class DeleteEngine(
      */
     fun clearChatLocally(peer: UUID) {
         pager.cancelLoad(peer)
-        val ids = state.messages(peer).orEmpty().map { it.id }
-        state.setThread(peer, emptyList())
-        if (ids.isNotEmpty()) state.purge(ids)
         if (state.isNotes(peer)) {
-            // Notes may also have been mirrored under our own id during a send.
-            val me = state.myUserId
-            if (me != null && me != peer) {
-                val stray = state.messages(me).orEmpty().map { it.id }
-                state.setThread(me, null)
-                if (stray.isNotEmpty()) state.purge(stray)
-                state.persistThread(me)
-            }
+            // Strays under our own id included; notes still sending stay deleted when they land.
+            notes.clearLocally()
+        } else {
+            val ids = state.messages(peer).orEmpty().map { it.id }
+            state.setThread(peer, emptyList())
+            if (ids.isNotEmpty()) state.purge(ids)
         }
         state.editUnread { if (peer in it) it - peer else it }
         if (!state.isNotes(peer)) {

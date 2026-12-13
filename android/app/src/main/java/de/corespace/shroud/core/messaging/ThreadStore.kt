@@ -148,31 +148,31 @@ class ThreadStore(
             else -> (list + sent).sortedBy { it.createdAt }
         }
         setThread(storePeer, foldSharedTranscripts(storePeer, next))
-        if (isNotes(storePeer)) {
-            // The shared send helpers may have parked a copy under our own id (`:4812-4815`).
-            myUserId?.takeIf { it != NotesIdentity.STORE_KEY }?.let { me ->
-                threadsFlow.value[me]?.let { stray ->
-                    val kept = stray.filterNot { it.id == optimisticId || it.id == sent.id }
-                    if (kept.size != stray.size) setThread(me, kept.ifEmpty { null })
-                }
-            }
-        }
-        if (optimisticId != sent.id) {
-            onDisk { store.removeCaches(listOf(optimisticId)) }
-            transfers.rekey(optimisticId, sent.id)
-            for (sink in sinks) sink.onMessageRekeyed(optimisticId, sent.id)
-        }
+        // Notes adopt their sent copy through `NotesSync.adoptSent`, which also drops strays under our own id.
+        if (optimisticId != sent.id) handOff(optimisticId, sent.id)
         persistSnapshot()
+    }
+
+    /**
+     * An optimistic message became the server's [to]: the caches under [from] go, its transfer ring
+     * moves and the sinks hear it (the side effects of [rekey], also `NotesSync`'s hand-off).
+     */
+    fun handOff(from: UUID, to: UUID) {
+        if (from == to) return
+        onDisk { store.removeCaches(listOf(from)) }
+        transfers.rekey(from, to)
+        for (sink in sinks) sink.onMessageRekeyed(from, to)
     }
 
     override fun peerFor(messageId: UUID): UUID? =
         threadsFlow.value.entries.firstOrNull { (_, thread) -> thread.any { it.id == messageId } }?.key
 
-    override fun storePeer(apiPeer: UUID): UUID = if (apiPeer == myUserId) NotesIdentity.STORE_KEY else apiPeer
+    override fun storePeer(apiPeer: UUID): UUID = myUserId?.let { NotesIdentity.storeKey(apiPeer, it) } ?: apiPeer
 
-    override fun apiPeer(storePeer: UUID): UUID = if (storePeer == NotesIdentity.STORE_KEY) myUserId ?: NotesIdentity.STORE_KEY else storePeer
+    /** Signed out, Notes has no server peer: the key comes back unchanged and nothing can be sent with it. */
+    override fun apiPeer(storePeer: UUID): UUID = myUserId?.let { NotesIdentity.serverPeer(storePeer, it) } ?: storePeer
 
-    override fun isNotes(storePeer: UUID): Boolean = storePeer == NotesIdentity.STORE_KEY
+    override fun isNotes(storePeer: UUID): Boolean = NotesIdentity.isNotes(storePeer)
 
     /**
      * Writes one thread and the roster (`persistThread`, `MessagingController.swift:4708-4722`); the
