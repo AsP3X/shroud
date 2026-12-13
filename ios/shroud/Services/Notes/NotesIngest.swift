@@ -12,6 +12,17 @@ enum NotesRoute: Equatable {
     case notNotes
 }
 
+/// What decoding a Notes candidate (chat peer = me) found.
+enum NotesCandidateDecode: Equatable {
+    /// Opened (or read from a cache or held row) and naming me or nobody (legacy).
+    case opened(MessagingController.ChatMessage)
+    /// Names someone else: not a note. The decoder cached nothing.
+    case refused
+    /// No ciphertext, or the envelope did not open and nothing was cached or held: a stand-in
+    /// bubble whose recipient is unknown.
+    case unopened(MessagingController.ChatMessage)
+}
+
 /// Routes live `message.new`, `message.deleted` and `conversation.deleted` events into Notes.
 ///
 /// Human: Notes are the server's self conversation, which the chat list never lists. A live
@@ -34,15 +45,21 @@ final class NotesIngest {
 
     /// A `message.new`: `.note`, `.removed` (deleted here, never decoded) or `.notNotes`.
     ///
-    /// `decode` decodes with chat peer = me and reports a refused recipient. It is called only
-    /// for a candidate that was not deleted here.
+    /// `decode` decodes with chat peer = me and reports what it found. It is called only for a
+    /// candidate that was not deleted here.
+    ///
+    /// Human: A candidate is a note only when its self box opened and the body names me (or
+    /// nobody, legacy), as on the web (`sealedForNotes`). One that does not open is a note only
+    /// in the already-remembered self conversation, shown as a failed bubble; anywhere else it
+    /// may be my message to a brand-new peer, so it is not a note and teaches the tracker
+    /// nothing.
     /// Agent: Annotations (shared transcripts) come back as `.note` too; the caller folds them
     /// into the Notes thread instead of adding a bubble.
     func routeNew(
         _ dto: MessageDTO,
         me: UUID,
         listed: Set<UUID>,
-        decode: (MessageDTO) async -> (MessagingController.ChatMessage, refused: Bool)
+        decode: (MessageDTO) async -> NotesCandidateDecode
     ) async -> NotesRoute {
         guard tracker.maybeSelfConversation(
             conversationID: dto.conversationId,
@@ -54,8 +71,18 @@ final class NotesIngest {
         if deletedHere(dto) { return .removed(dto.id) }
         // Notes cannot be unsent for everyone; a tombstone is not a note (as on the web).
         guard !dto.deletedForEveryone else { return .notNotes }
-        let (message, refused) = await decode(dto)
-        guard !refused else { return .notNotes }
+        let message: MessagingController.ChatMessage
+        switch await decode(dto) {
+        case .refused:
+            return .notNotes
+        case let .unopened(standIn):
+            // Certainly a note only in the self conversation already known; never learned here.
+            guard let known = tracker.known, known == dto.conversationId else { return .notNotes }
+            if deletedHere(dto) { return .removed(dto.id) }
+            return .note(NoteCodec.fromServer(standIn))
+        case let .opened(opened):
+            message = opened
+        }
         // Deleted while it was decoding: the caller purges what decoding cached.
         if deletedHere(dto) { return .removed(dto.id) }
         tracker.remember(dto.conversationId)

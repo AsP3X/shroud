@@ -68,6 +68,71 @@ final class NotesIngestTests: XCTestCase {
         XCTAssertTrue(host.persisted.isEmpty)
     }
 
+    /// A candidate without ciphertext in a conversation not listed yet may be my message to a
+    /// brand-new peer: not a note, the tracker learns nothing, Notes is unchanged.
+    func testMissingCiphertextInUnlistedChatIsNotANote() async throws {
+        let (ingest, tracker, _, host) = makeIngest()
+        let kept = note(at: 1_000)
+        host.threads[notes] = [kept]
+        let repository = unlocked()
+        let id = UUID()
+        messageIDs.append(id)
+        let dto = try dto(id: id, sender: me, conversation: UUID(), ciphertext: nil)
+
+        let route = await ingest.routeNew(dto, me: me, listed: []) { candidate in
+            await self.decode(candidate, repository: repository)
+        }
+
+        XCTAssertEqual(route, .notNotes)
+        XCTAssertNil(tracker.known)
+        XCTAssertEqual(host.threads[notes], [kept])
+        XCTAssertTrue(host.persisted.isEmpty)
+        XCTAssertNil(repository.sealedPlaintext(for: id, senderUserID: me))
+    }
+
+    /// An envelope my self box cannot open (sealed by another identity), in a conversation not
+    /// listed yet: not a note, nothing cached, the tracker learns nothing.
+    func testUnopenableCiphertextInUnlistedChatIsNotANote() async throws {
+        let (ingest, tracker, _, host) = makeIngest()
+        let kept = note(at: 1_000)
+        host.threads[notes] = [kept]
+        let repository = unlocked()
+        let id = UUID()
+        messageIDs.append(id)
+        let dto = try dto(id: id, sender: me, conversation: UUID(), ciphertext: try unopenable())
+
+        let route = await ingest.routeNew(dto, me: me, listed: []) { candidate in
+            await self.decode(candidate, repository: repository)
+        }
+
+        XCTAssertEqual(route, .notNotes)
+        XCTAssertNil(tracker.known)
+        XCTAssertEqual(host.threads[notes], [kept])
+        XCTAssertNil(repository.sealedPlaintext(for: id, senderUserID: me))
+    }
+
+    /// In the self conversation already remembered, a note that does not open is still a note:
+    /// it shows as a failed bubble, and the tracker stays as it was.
+    func testUnopenableCiphertextInKnownSelfChatIsAFailedNote() async throws {
+        let (ingest, tracker, _, _) = makeIngest()
+        tracker.remember(selfChat)
+        let repository = unlocked()
+        let id = UUID()
+        messageIDs.append(id)
+        let dto = try dto(id: id, sender: me, conversation: selfChat, ciphertext: try unopenable())
+
+        let route = await ingest.routeNew(dto, me: me, listed: []) { candidate in
+            await self.decode(candidate, repository: repository)
+        }
+
+        guard case let .note(note) = route else { return XCTFail("expected a note, got \(route)") }
+        XCTAssertEqual(note.id, id)
+        XCTAssertEqual(note.peerUserID, notes)
+        XCTAssertTrue(ThreadMessageMerge.isFailedDecryptText(note.text))
+        XCTAssertEqual(tracker.known, selfChat)
+        XCTAssertNil(repository.sealedPlaintext(for: id, senderUserID: me))
+    }
+
     /// Not mine, or mine in a listed peer chat: not a candidate, so nothing is decoded for Notes.
     func testOnlyMyMessagesOutsideListedChatsAreCandidates() async throws {
         let (ingest, _, _, _) = makeIngest()
@@ -79,7 +144,7 @@ final class NotesIngestTests: XCTestCase {
         for candidate in [theirs, mineListed] {
             let route = await ingest.routeNew(candidate, me: me, listed: [listedChat]) { dto in
                 decodes += 1
-                return (self.note(id: dto.id, at: 1), refused: false)
+                return .opened(self.note(id: dto.id, at: 1))
             }
             XCTAssertEqual(route, .notNotes)
         }
@@ -104,7 +169,7 @@ final class NotesIngestTests: XCTestCase {
         for candidate in [late, echo] {
             let route = await ingest.routeNew(candidate, me: me, listed: []) { dto in
                 decodes += 1
-                return (self.note(id: dto.id, at: 1), refused: false)
+                return .opened(self.note(id: dto.id, at: 1))
             }
             XCTAssertEqual(route, .removed(candidate.id))
         }
@@ -119,7 +184,7 @@ final class NotesIngestTests: XCTestCase {
         let fromOther = try dto(id: UUID(), sender: me, conversation: selfChat, ciphertext: nil)
         for _ in 0 ..< 2 {
             let route = await ingest.routeNew(fromOther, me: me, listed: []) { dto in
-                (self.note(id: dto.id, peer: self.me, at: 1_000), refused: false)
+                .opened(self.note(id: dto.id, peer: self.me, at: 1_000))
             }
             guard case let .note(note) = route else { return XCTFail("expected a note, got \(route)") }
             sync.absorbLive(note, clientMessageID: fromOther.clientMessageId)
@@ -133,7 +198,7 @@ final class NotesIngestTests: XCTestCase {
         let serverID = UUID()
         let echo = try dto(id: serverID, sender: me, conversation: selfChat, ciphertext: nil, clientMessageID: optimistic.id)
         let route = await ingest.routeNew(echo, me: me, listed: []) { dto in
-            (self.note(id: dto.id, peer: self.me, at: 2_001), refused: false)
+            .opened(self.note(id: dto.id, peer: self.me, at: 2_001))
         }
         guard case let .note(echoed) = route else { return XCTFail("expected a note, got \(route)") }
         XCTAssertFalse(sync.absorbLive(echoed, clientMessageID: echo.clientMessageId))
@@ -221,6 +286,7 @@ final class NotesIngestTests: XCTestCase {
         XCTAssertFalse(policy.allowsReactions)
         XCTAssertFalse(policy.allowsDeleteForEveryone)
         XCTAssertFalse(policy.countsUnread)
+        XCTAssertFalse(policy.prunedByRetention)
         XCTAssertEqual(NotesPolicy.policy(for: bob), .peer)
         // An empty Notes row reads the Notes empty line; a peer chat does not.
         XCTAssertEqual(ChatListFormatting.preview(forPeer: notes, threads: [:], isNotes: true), NotesPresentation.emptyLine)
@@ -293,7 +359,7 @@ final class NotesIngestTests: XCTestCase {
     private func decode(
         _ dto: MessageDTO,
         repository: MessagingLocalRepository
-    ) async -> (MessagingController.ChatMessage, refused: Bool) {
+    ) async -> NotesCandidateDecode {
         var context = MessageDecoder.Context(
             me: me,
             material: material,
@@ -306,7 +372,8 @@ final class NotesIngestTests: XCTestCase {
         )
         context.chatPeerUserID = me
         let outcome = await MessageDecoder.decodeChecked(dto, context: context)
-        return (outcome.message, refused: outcome.refused)
+        if outcome.refused { return .refused }
+        return outcome.unopened ? .unopened(outcome.message) : .opened(outcome.message)
     }
 
     private func unlocked() -> MessagingLocalRepository {
@@ -335,6 +402,17 @@ final class NotesIngestTests: XCTestCase {
             toPeerIdentityPublicKey: peerPublic,
             ourPrivateKey: material.agreementPrivateKey,
             ourIdentityPublicKey: material.identityPublicKeyData
+        ).base64EncodedString()
+    }
+
+    /// A v2 envelope sealed by another identity: my self box cannot open it.
+    private func unopenable() throws -> String {
+        let stranger = Curve25519.KeyAgreement.PrivateKey()
+        return try MessageCrypto.seal(
+            plaintext: Data(MessageTextPayload.wire(body: "hi Bob", replyTo: nil, to: bob).utf8),
+            toPeerIdentityPublicKey: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation,
+            ourPrivateKey: stranger,
+            ourIdentityPublicKey: stranger.publicKey.rawRepresentation
         ).base64EncodedString()
     }
 

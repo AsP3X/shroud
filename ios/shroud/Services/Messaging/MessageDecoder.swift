@@ -34,9 +34,12 @@ enum MessageDecoder {
 
     /// A decoded bubble, and whether it was refused: from outside the chat, or naming another
     /// recipient (security audit M7). Neither was delivered to this chat, so neither is acked.
+    /// `unopened`: nothing readable was found for it (no ciphertext, or the envelope did not open
+    /// and nothing was cached or held), so the bubble is a stand-in and its recipient unknown.
     struct Outcome {
         var message: MessagingController.ChatMessage
         var refused: Bool
+        var unopened: Bool = false
     }
 
     static func decode(
@@ -51,8 +54,9 @@ enum MessageDecoder {
         context: Context
     ) async -> Outcome {
         var refused = false
-        let message = await decode(dto, context: context, refused: &refused)
-        return Outcome(message: message, refused: refused)
+        var unopened = false
+        let message = await decode(dto, context: context, refused: &refused, unopened: &unopened)
+        return Outcome(message: message, refused: refused, unopened: unopened)
     }
 
     /// Whether our own copy held under `threadKey` is in the chat of `recipient`: that peer's
@@ -65,7 +69,8 @@ enum MessageDecoder {
     private static func decode(
         _ dto: MessageDTO,
         context: Context,
-        refused: inout Bool
+        refused: inout Bool,
+        unopened: inout Bool
     ) async -> MessagingController.ChatMessage {
         let me = context.me
         let isMine = dto.senderUserId == me
@@ -270,6 +275,8 @@ enum MessageDecoder {
         guard let ciphertextB64 = dto.ciphertext,
               let envelopeData = Data(base64Encoded: ciphertextB64)
         else {
+            // Nothing to open and nothing held: whom it was for is unknown.
+            unopened = true
             return MessagingController.ChatMessage(
                 id: dto.id,
                 peerUserID: peerUserID,
@@ -387,6 +394,8 @@ enum MessageDecoder {
             {
                 return existing
             }
+            // Did not open, nothing cached or held: whom it was for is unknown.
+            unopened = true
             return MessagingController.ChatMessage(
                 id: dto.id,
                 peerUserID: peerUserID,

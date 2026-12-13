@@ -2002,8 +2002,8 @@ final class MessagingController {
 
     /// Deletes an entire chat here and on the server.
     ///
-    /// Human: The contact stays, whichever scope is used. Saved Messages have no second
-    /// party, so they only accept `.me`.
+    /// Human: The contact stays, whichever scope is used. Notes have no second party, so they
+    /// only accept `.me` (`NotesPolicy.allowsDeleteForEveryone`).
     /// Agent: CALLS MessagesService.deleteConversation; WRITES threads/conversations;
     /// purges the sealed plaintext + media caches of every message it drops.
     func deleteConversation(
@@ -2012,7 +2012,7 @@ final class MessagingController {
     ) async -> ChatDeleteOutcome {
         let isNotes = NotesIdentity.isNotes(peerUserID)
         if !NotesPolicy.policy(for: peerUserID).allowsDeleteForEveryone, scope == .everyone {
-            return .failed("Saved Messages can only be deleted for you.")
+            return .failed("Notes can only be deleted for you.")
         }
         guard let token = sessionController?.bearerToken, let me = sessionController?.userID else {
             return .failed("Sign in to delete chats.")
@@ -5211,7 +5211,7 @@ final class MessagingController {
         // Notes first: a note of mine from another device (or the echo of a send from here)
         // files under Notes, never under `me`. A candidate sealed to someone else (my message
         // to a brand-new peer) is refused by the decoder, which then caches nothing, and goes on
-        // to the peer path below.
+        // to the peer path below; so does one that does not open outside the self conversation.
         let route = await notesIngest.routeNew(
             dto,
             me: me,
@@ -5224,7 +5224,8 @@ final class MessagingController {
                 token: token,
                 chatPeerUserID: me
             )
-            return (outcome.message, refused: outcome.refused)
+            if outcome.refused { return .refused }
+            return outcome.unopened ? .unopened(outcome.message) : .opened(outcome.message)
         }
         switch route {
         case let .note(note):
@@ -5417,7 +5418,7 @@ final class MessagingController {
                 voiceTake: message.voiceTake
             )
         }
-        return MessageDecoder.Outcome(message: message, refused: outcome.refused)
+        return MessageDecoder.Outcome(message: message, refused: outcome.refused, unopened: outcome.unopened)
     }
 
     /// Cached (TOFU) key for decrypt. Fetches in the background to detect identity rotation.
@@ -6060,7 +6061,7 @@ extension MessagingController {
     }
 
     /// A message has a server id and can carry reactions: not deleted, not still sending, and
-    /// not in Saved Messages, where much of what shows exists only on this device.
+    /// not in Notes, which take no reactions (`NotesPolicy.allowsReactions`).
     func canReact(to message: ChatMessage) -> Bool {
         !message.deleted
             && NotesPolicy.policy(for: message.peerUserID).allowsReactions
