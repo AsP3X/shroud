@@ -691,6 +691,34 @@ export async function decodeIncoming(
 }
 
 /**
+ * Whether `dto`, a message I sent, is sealed for Notes: its plaintext (cached, or opened from my
+ * `self` box) names me, or nobody (builds before M7). Unlike `decodeIncoming` it changes nothing:
+ * no preview, no cached body, no `misaddressed` mark, so a message that turns out to be for
+ * someone else leaves no trace in Notes. False when it is not mine, deleted, or does not open.
+ */
+export async function sealedForNotes(dto: WireMessage, me: string, material: IdentityMaterial): Promise<boolean> {
+  if (dto.sender_user_id.toLowerCase() !== me.toLowerCase() || dto.deleted_for_everyone) return false;
+  const cached = loadPlaintext(dto.id, dto.sender_user_id);
+  if (cached != null && cached !== "[media]") return recipientAccepted(cached, dto.content_type, me);
+  if (!dto.ciphertext) return false;
+  try {
+    // My own `self` box: opening it reads no ratchet state and writes none.
+    const plain = await openMessage({
+      envelopeData: wireB64ToEnvelope(dto.ciphertext),
+      peerUserId: me,
+      ourUserId: me,
+      ourPrivate: material.agreementPrivate,
+      ourIdentityPublic: material.agreementPublic,
+      senderIdentityPublic: material.agreementPublic,
+      asSender: true,
+    });
+    return recipientAccepted(utf8decode(plain), dto.content_type, me);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Folds annotations into the messages they point at and drops them from the list.
  * `list` is the thread of the chat with `peerUserId`, and only transcripts shared
  * in that chat fold in. A shared transcript only fills a gap: one sealed by the
