@@ -2,7 +2,7 @@ import type { WireMessage } from "../api/client";
 import type { IdentityMaterial } from "../crypto/identity";
 import { ingestIncoming, sealedForNotes, type ChatMessage } from "../messaging";
 import { fromServer } from "./codec";
-import { maybeSelfConversation, rememberSelfConversation } from "./identity";
+import { maybeSelfConversation, rememberSelfConversation, wasNoteDeleted } from "./identity";
 
 /** What a live socket event means for Notes. */
 export type NotesEvent =
@@ -18,7 +18,7 @@ const NOT_NOTES: NotesEvent = { kind: "notNotes" };
  * conversation or one not listed yet) is a note only when its sealed recipient is me: my message
  * to a brand-new peer from another device is checked before anything is decoded into Notes, so it
  * leaves no preview or cached body there (Review Focus 1). The same dto routed twice gives the same
- * message id; the thread merge dedupes by id.
+ * message id; the thread merge dedupes by id. A note this browser deleted is `removed`, undecoded.
  */
 export async function routeNewMessage(
   dto: WireMessage,
@@ -28,6 +28,8 @@ export async function routeNewMessage(
   material: IdentityMaterial,
 ): Promise<NotesEvent> {
   if (!maybeSelfConversation(dto, me, listedConversationIds)) return NOT_NOTES;
+  // Deleted here already (Review Focus 3): never decoded, so nothing of it is cached again.
+  if (wasNoteDeleted(dto.id)) return { kind: "removed", messageId: dto.id };
   if (!(await sealedForNotes(dto, me, material))) return NOT_NOTES;
   const message = await ingestIncoming(dto, me, me, token, material);
   rememberSelfConversation(dto.conversation_id);

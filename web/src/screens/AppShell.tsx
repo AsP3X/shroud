@@ -98,7 +98,9 @@ import {
   latestNotes,
   loadNotesPage,
   markDeletedWhileSending,
+  markNoteDeleted,
   refreshNotesPreview,
+  unmarkNoteDeleted,
   wasDeletedWhileSending,
 } from "../notes/sync";
 import { chatListWithNotes, notesEntry } from "../notes/ui";
@@ -422,6 +424,18 @@ export function AppShell({ session }: { session: Session }) {
     return serverPeer(chatKey, session.user.id);
   }
 
+  /**
+   * A Notes page or poll dropped a note deleted here whose line it had just written
+   * (`withoutDeletedNotes`): the line comes from the thread on screen instead. True when it did.
+   */
+  function healNotesPreview(chatKey: string, thread: () => ChatMessage[]): boolean {
+    if (!isNotes(chatKey) || loadPreview(session.user.id, wirePeer(chatKey))) return false;
+    const shown = thread();
+    if (shown.length === 0) return false;
+    rewritePreview(session.user.id, wirePeer(chatKey), shown);
+    return true;
+  }
+
   /** A message a send returned, as its chat shows it: a note goes through `adoptSent`. */
   function shownSent(chatKey: string, msg: ChatMessage): ChatMessage {
     return isNotes(chatKey) ? adoptSent(msg, null) : msg;
@@ -502,9 +516,12 @@ export function AppShell({ session }: { session: Session }) {
     droppedSends.current.delete(localId);
     discardMessage(localId);
     const still = () => selectedRef.current != null && isNotes(selectedRef.current.id);
+    // Before the request: a poll read before the delete commits must not bring it back.
+    markNoteDeleted(msg.id);
     try {
       await deleteNote(session.token, msg.id, { pending: false });
     } catch (err) {
+      unmarkNoteDeleted(msg.id);
       if (still()) {
         setThread((prev) => mergeMessages(prev.filter((m) => m.id !== localId), [msg], wirePeer(NOTES_KEY)));
         setThreadError(err instanceof ApiError ? err.message : "Could not delete the message.");
@@ -1403,6 +1420,7 @@ export function AppShell({ session }: { session: Session }) {
             : page.reactionSeq;
         // A message that arrived over the socket while the page was in flight stays.
         setThread((prev) => mergeMessages(page.messages, prev, wirePeer(peerId)));
+        healNotesPreview(peerId, () => mergeMessages(page.messages, threadRef.current, wirePeer(peerId)));
         setPreviewRev((n) => n + 1);
         prefetch();
       })
@@ -1679,6 +1697,8 @@ export function AppShell({ session }: { session: Session }) {
                 }
                 return;
               }
+              // A note deleted here, arriving late: nothing to show.
+              if (routed.kind !== "notNotes") return;
               const peer = peerIdForMessage(dto, session.user.id, convs);
               const started = clearedAt.get(peer.toLowerCase()) ?? 0;
               // Cleared while the roster was loading. Decoding would cache the body.
@@ -1920,7 +1940,11 @@ export function AppShell({ session }: { session: Session }) {
           }
           // Costs a request only when a reaction changed since the last one we applied.
           if (policyFor(peerId).allowsReactions) syncReactions(peerId, reactionSeq);
-          if (extra.length === 0) return;
+          const healed = healNotesPreview(peerId, () => mergeMessages(threadRef.current, extra, wirePeer(peerId)));
+          if (extra.length === 0) {
+            if (healed) setPreviewRev((n) => n + 1);
+            return;
+          }
           setThread((prev) => mergeMessages(prev, extra, wirePeer(peerId)));
           // A shared transcript may have filled in the chat preview.
           setPreviewRev((n) => n + 1);
@@ -2829,9 +2853,11 @@ export function AppShell({ session }: { session: Session }) {
       droppedSends.current.add(message.id);
       markDeletedWhileSending(message.id);
     }
+    if (!pending) markNoteDeleted(serverId ?? message.id);
     try {
       await deleteNote(session.token, serverId ?? message.id, { pending });
     } catch (err) {
+      if (!pending) unmarkNoteDeleted(serverId ?? message.id);
       if (stillHere()) setThreadError(err instanceof ApiError ? err.message : "Could not delete the message.");
       return;
     }

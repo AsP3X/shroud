@@ -79,7 +79,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 
 const { createVault, derivePinSecrets } = await import("../crypto/vault");
 const { loadPlaintext, loadPreview, replacePreview, savePlaintext } = await import("../crypto/plaintextCache");
-const { forgetSelfConversation, knownSelfConversation } = await import("./identity");
+const { forgetSelfConversation, knownSelfConversation, markNoteDeleted, unmarkNoteDeleted, wasNoteDeleted } = await import(
+  "./identity"
+);
+const { forgetDecryptedState } = await import("../messaging");
 const {
   adoptSent,
   deleteAllNotes,
@@ -166,3 +169,27 @@ markDeletedWhileSending(OPT);
 check(wasDeletedWhileSending(OPT), "marked after delete");
 forgetSelfConversation();
 check(!wasDeletedWhileSending(OPT), "an account switch clears the marks");
+
+// Review Focus 3: a note deleted here stays gone from pages and the poll, even when a response
+// read before the server's delete lands afterwards; what such a page cached goes with it.
+savePlaintext(NOTE_ID, ME, "[todo:0]x");
+markNoteDeleted(NOTE_ID.toUpperCase());
+check(wasNoteDeleted(NOTE_ID), "marked deleted, case-insensitive");
+const pageAfter = await loadNotesPage(TOKEN, ME, material);
+check(pageAfter.messages.length === 0, "a note deleted here is filtered out of a history page");
+check(loadPlaintext(NOTE_ID, ME) === null, "the body the page cached is forgotten");
+check(loadPreview(ME, ME)?.id !== NOTE_ID, "the Notes preview does not quote it");
+savePlaintext(NOTE_ID, ME, "[todo:0]x");
+const polledAfter = await latestNotes(TOKEN, ME, material, new Set());
+check(polledAfter.messages.length === 0, "a note deleted here is filtered out of the poll");
+check(loadPlaintext(NOTE_ID, ME) === null, "the body the poll cached is forgotten");
+
+// A failed delete un-marks it: the note still exists and shows again.
+unmarkNoteDeleted(NOTE_ID);
+savePlaintext(NOTE_ID, ME, "[todo:0]x");
+check((await loadNotesPage(TOKEN, ME, material)).messages.length === 1, "an un-marked note shows again");
+
+// The marks are per unlocked session: locking or switching accounts clears them.
+markNoteDeleted(NOTE_ID);
+forgetDecryptedState();
+check(!wasNoteDeleted(NOTE_ID), "forgetDecryptedState clears the deleted-note marks");

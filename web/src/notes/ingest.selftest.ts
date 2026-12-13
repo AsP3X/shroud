@@ -77,7 +77,9 @@ const { sealMessage } = await import("../crypto/messageCrypto");
 const { loadPlaintext } = await import("../crypto/plaintextCache");
 const { deliveryAcksSettled, previewLine } = await import("../messaging");
 const { textPayload } = await import("../reply");
-const { forgetSelfConversation, knownSelfConversation, rememberSelfConversation } = await import("./identity");
+const { forgetSelfConversation, knownSelfConversation, markNoteDeleted, rememberSelfConversation } = await import(
+  "./identity"
+);
 const { routeConversationDeleted, routeDeleted, routeNewMessage } = await import("./ingest");
 
 const secrets = await derivePinSecrets("123456", new Uint8Array(16), 1);
@@ -197,5 +199,13 @@ check(
 check(routeConversationDeleted({ user_id: ME, peer_user_id: BOB }, ME).kind === "notNotes", "deleting Bob's chat is not Notes");
 check(routeConversationDeleted({ user_id: BOB, peer_user_id: ME }, ME).kind === "notNotes", "Bob deleting our chat is not Notes");
 check(routeConversationDeleted({}, ME).kind === "notNotes", "a malformed event is not Notes");
+
+/* Review Focus 3: a note deleted here never comes back in live, and its body is not cached again. */
+rememberSelfConversation(SELF_CONVERSATION);
+const gone = wire(ME, SELF_CONVERSATION, await sealed(textPayload("deleted here", null, null, ME), MINE, ME_PEER));
+markNoteDeleted(gone.id.toUpperCase());
+const goneRouted = await routeNewMessage(gone, ME, LISTED, TOKEN, material);
+check(goneRouted.kind === "removed" && goneRouted.messageId === gone.id, "a note deleted here is not routed back in");
+check(loadPlaintext(gone.id, ME) === null, "its body is not cached again");
 
 console.log("notes ingest selftest ok");

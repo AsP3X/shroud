@@ -10,9 +10,29 @@ import {
   type HistoryPage,
 } from "../messaging";
 import { fromServer } from "./codec";
-import { rememberSelfConversation, serverPeer, NOTES_KEY } from "./identity";
+import { loadPreview, replacePreview } from "../crypto/plaintextCache";
+import { rememberSelfConversation, serverPeer, wasNoteDeleted, NOTES_KEY } from "./identity";
 
-export { markDeletedWhileSending, wasDeletedWhileSending } from "./identity";
+export { markDeletedWhileSending, markNoteDeleted, unmarkNoteDeleted, wasDeletedWhileSending } from "./identity";
+
+/**
+ * Notes as the server listed them, minus those deleted here (`markNoteDeleted`): a response read
+ * before the server's delete committed must not bring one back. Decoding already cached the body
+ * (and maybe the Notes preview line), so that goes too; the caller rewrites the line from the
+ * thread it shows.
+ */
+export function withoutDeletedNotes(me: string, messages: ChatMessage[]): ChatMessage[] {
+  const kept = messages.filter((m) => !wasNoteDeleted(m.id));
+  if (kept.length === messages.length) return messages;
+  const peer = serverPeer(NOTES_KEY, me);
+  const quoted = loadPreview(me, peer)?.id;
+  for (const m of messages) {
+    if (!wasNoteDeleted(m.id)) continue;
+    forgetMessageLocally(m.id);
+    if (quoted && quoted.toLowerCase() === m.id.toLowerCase()) replacePreview(me, peer, null);
+  }
+  return kept;
+}
 
 /** A page of Notes: the self conversation's history, legacy to-dos shown as text, its id remembered. */
 export async function loadNotesPage(
@@ -23,7 +43,7 @@ export async function loadNotesPage(
 ): Promise<HistoryPage> {
   const page = await loadHistoryPage(token, me, serverPeer(NOTES_KEY, me), material, before);
   if (page.conversationId) rememberSelfConversation(page.conversationId);
-  return { ...page, messages: page.messages.map(fromServer) };
+  return { ...page, messages: withoutDeletedNotes(me, page.messages).map(fromServer) };
 }
 
 /** The open Notes thread's poll: notes not in `knownIds` yet, legacy to-dos shown as text. */
@@ -34,7 +54,7 @@ export async function latestNotes(
   knownIds: Set<string>,
 ): Promise<Awaited<ReturnType<typeof fetchLatest>>> {
   const latest = await fetchLatest(token, me, serverPeer(NOTES_KEY, me), material, knownIds);
-  return { ...latest, messages: latest.messages.map(fromServer) };
+  return { ...latest, messages: withoutDeletedNotes(me, latest.messages).map(fromServer) };
 }
 
 /**

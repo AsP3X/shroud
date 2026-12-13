@@ -45,12 +45,34 @@ export function wasDeletedWhileSending(optimisticId: string): boolean {
 }
 
 /**
- * Drops the remembered id and the deleted-while-sending marks; called on lock, logout and account
- * switch so neither crosses accounts.
+ * Server ids of notes this browser deleted this session. A page or live event read before the
+ * server's delete committed can still carry one; it is dropped, never shown again.
+ */
+const deletedNotes = new Set<string>();
+
+/** Marks a note as deleted here, before its server delete is sent. */
+export function markNoteDeleted(messageId: string): void {
+  deletedNotes.add(messageId.toLowerCase());
+}
+
+/** The server delete failed: the note still exists, so it may show again. */
+export function unmarkNoteDeleted(messageId: string): void {
+  deletedNotes.delete(messageId.toLowerCase());
+}
+
+/** True when this browser deleted the note this session. */
+export function wasNoteDeleted(messageId: string): boolean {
+  return deletedNotes.has(messageId.toLowerCase());
+}
+
+/**
+ * Drops the remembered id, the deleted-while-sending marks and the deleted-note marks; called on
+ * lock, logout and account switch so none crosses accounts.
  */
 export function forgetSelfConversation(): void {
   selfConversationId = null;
   deletedWhileSending.clear();
+  deletedNotes.clear();
 }
 
 /**
