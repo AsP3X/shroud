@@ -538,3 +538,23 @@ async fn delete_saved_messages_for_me_clears_notes() {
     assert_eq!(body["cleared_for_me"], true);
     assert!(history(&app, &token, &user).await.is_empty());
 }
+
+/// Human: Notes (the self conversation) are their own screen on every client; the chat list
+/// must never carry them as a chat with oneself.
+#[tokio::test]
+async fn notes_are_never_listed_as_a_chat() {
+    let Some(app) = test_app().await else {
+        eprintln!("skipping notes_are_never_listed_as_a_chat: no DATABASE_URL");
+        return;
+    };
+    let (token, user) = register(&app).await;
+    assert_eq!(
+        send_text(&app, &token, &user, "note").await,
+        StatusCode::CREATED
+    );
+    let chats = conversations(&app, &token).await;
+    assert!(
+        chats.iter().all(|chat| chat["peer"]["id"] != user.as_str()),
+        "a note showed up as a chat: {chats:?}"
+    );
+}

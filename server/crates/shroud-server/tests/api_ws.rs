@@ -1782,3 +1782,148 @@ async fn chat_delete_for_everyone_never_crosses_a_block() {
     let _ = shutdown_tx.send(());
     let _ = server.await;
 }
+
+// MARK: notes
+
+/// Posts a text message from `token` to `peer_user_id`; returns the created message.
+async fn post_message(
+    client: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    token: &str,
+    peer_user_id: &str,
+) -> Value {
+    let response = client
+        .post(format!("http://{addr}/api/v1/messages"))
+        .bearer_auth(token)
+        .json(&json!({
+            "peer_user_id": peer_user_id,
+            "client_message_id": Uuid::new_v4(),
+            "content_type": "text",
+            "ciphertext": "c2VhbGVk",
+        }))
+        .send()
+        .await
+        .expect("send message");
+    assert_eq!(response.status(), reqwest::StatusCode::CREATED);
+    response.json().await.expect("json")
+}
+
+/// `DELETE /messages/:id?scope=me` as `token`.
+async fn delete_for_me(
+    client: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    token: &str,
+    message_id: &str,
+) {
+    let response = client
+        .delete(format!(
+            "http://{addr}/api/v1/messages/{message_id}?scope=me"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("delete message");
+    assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
+}
+
+/// Human: Deleting a note erases it for good, so the user's other devices must drop it
+/// too; the device that deleted it already knows.
+#[tokio::test]
+async fn deleting_a_note_tells_only_my_other_devices() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping deleting_a_note_tells_only_my_other_devices: DATABASE_URL unavailable");
+        return;
+    };
+    let (addr, shutdown_tx, server) = spawn_app(pool).await;
+    let client = reqwest::Client::new();
+    let mut two = alice_on_two_devices(&client, addr, addr).await;
+
+    let note = post_message(&client, addr, &two.phone_token, &two.alice_id).await;
+    let note_id = note["id"].as_str().unwrap().to_string();
+    let conversation_id = note["conversation_id"].as_str().unwrap().to_string();
+    delete_for_me(&client, addr, &two.phone_token, &note_id).await;
+
+    let event = next_of_type(&mut two.laptop, "message.deleted", Duration::from_secs(5))
+        .await
+        .expect("the other device hears of the delete");
+    assert_eq!(event["message_id"], note_id.as_str());
+    assert_eq!(event["conversation_id"], conversation_id.as_str());
+    assert_eq!(event["scope"], "me");
+    assert!(
+        next_of_type(&mut two.phone, "message.deleted", Duration::from_secs(1))
+            .await
+            .is_none(),
+        "the deleting device got its own event"
+    );
+
+    for mut socket in [two.phone, two.laptop] {
+        let _ = socket.close(None).await;
+    }
+    let _ = shutdown_tx.send(());
+    let _ = server.await;
+}
+
+/// Human: Hiding a peer's message for me is private to this account's view; it sends no
+/// event today and must keep sending none.
+#[tokio::test]
+async fn deleting_a_peer_message_for_me_sends_no_event() {
+    let Some(pool) = test_pool().await else {
+        eprintln!(
+            "skipping deleting_a_peer_message_for_me_sends_no_event: DATABASE_URL unavailable"
+        );
+        return;
+    };
+    let (addr, shutdown_tx, server) = spawn_app(pool).await;
+    let client = reqwest::Client::new();
+    let mut two = alice_on_two_devices(&client, addr, addr).await;
+    let mut bob = connect_authed(addr, &two.bob_token).await;
+
+    let message = post_message(&client, addr, &two.bob_token, &two.alice_id).await;
+    let message_id = message["id"].as_str().unwrap().to_string();
+    delete_for_me(&client, addr, &two.phone_token, &message_id).await;
+
+    for socket in [&mut two.phone, &mut two.laptop, &mut bob] {
+        assert!(
+            next_of_type(socket, "message.deleted", Duration::from_secs(1))
+                .await
+                .is_none(),
+            "a hide for me sent a delete event"
+        );
+    }
+
+    for mut socket in [two.phone, two.laptop, bob] {
+        let _ = socket.close(None).await;
+    }
+    let _ = shutdown_tx.send(());
+    let _ = server.await;
+}
+
+/// Human: A note sent on one device shows up on the others, but never echoes to the sender.
+#[tokio::test]
+async fn a_new_note_reaches_my_other_device() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping a_new_note_reaches_my_other_device: DATABASE_URL unavailable");
+        return;
+    };
+    let (addr, shutdown_tx, server) = spawn_app(pool).await;
+    let client = reqwest::Client::new();
+    let mut two = alice_on_two_devices(&client, addr, addr).await;
+
+    let note = post_message(&client, addr, &two.phone_token, &two.alice_id).await;
+    let event = next_of_type(&mut two.laptop, "message.new", Duration::from_secs(5))
+        .await
+        .expect("the other device gets the note");
+    assert_eq!(event["message"]["conversation_id"], note["conversation_id"]);
+    assert!(
+        next_of_type(&mut two.phone, "message.new", Duration::from_secs(1))
+            .await
+            .is_none(),
+        "the sending device got its own note back"
+    );
+
+    for mut socket in [two.phone, two.laptop] {
+        let _ = socket.close(None).await;
+    }
+    let _ = shutdown_tx.send(());
+    let _ = server.await;
+}

@@ -1275,7 +1275,7 @@ pub async fn delete_message(
 ) -> Result<StatusCode, AppError> {
     let scope = query.scope.as_deref().unwrap_or("me");
     match scope {
-        "me" => delete_for_me(&state, auth.user_id, message_id).await,
+        "me" => delete_for_me(&state, &auth, message_id).await,
         "everyone" => delete_for_everyone(&state, &auth, message_id).await,
         _ => Err(AppError::validation("scope must be 'me' or 'everyone'.")),
     }
@@ -1283,11 +1283,14 @@ pub async fn delete_message(
 
 async fn delete_for_me(
     state: &AppState,
-    user_id: Uuid,
+    auth: &AuthContext,
     message_id: Uuid,
 ) -> Result<StatusCode, AppError> {
+    let user_id = auth.user_id;
+
     #[derive(FromRow)]
     struct DeleteTarget {
+        conversation_id: Uuid,
         user_a_id: Uuid,
         user_b_id: Uuid,
         media_object_id: Option<Uuid>,
@@ -1295,7 +1298,7 @@ async fn delete_for_me(
 
     let target = sqlx::query_as::<_, DeleteTarget>(
         r#"
-        SELECT c.user_a_id, c.user_b_id, m.media_object_id
+        SELECT m.conversation_id, c.user_a_id, c.user_b_id, m.media_object_id
         FROM messages m
         INNER JOIN conversations c ON c.id = m.conversation_id
         WHERE m.id = $1
@@ -1313,7 +1316,14 @@ async fn delete_for_me(
     // its media so nothing can resurface on another device or via orphaned blobs.
     let is_notes = target.user_a_id == target.user_b_id && target.user_a_id == user_id;
     if is_notes {
-        return hard_delete_notes_message(state, message_id, target.media_object_id).await;
+        return hard_delete_notes_message(
+            state,
+            auth,
+            message_id,
+            target.conversation_id,
+            target.media_object_id,
+        )
+        .await;
     }
 
     sqlx::query(
@@ -1333,9 +1343,19 @@ async fn delete_for_me(
 }
 
 /// Fully erases a Saved Messages row + linked media (DB + blob). No hide tombstone left.
+///
+/// After the commit, publishes `message.deleted` with `scope: "me"` to the deleting user's
+/// other devices so they drop the note too. The deleting device is excluded (it already
+/// knows) and nobody else is told: a note has no other participant. A failed delete (404,
+/// database error) returns early and publishes nothing.
+// Human: Without this event a note deleted on one device stays visible on the others until
+// they next reload the thread.
+// Agent: DB tx delete, then CALLS realtime.publish_to_users([auth.user_id], except auth.device_id).
 async fn hard_delete_notes_message(
     state: &AppState,
+    auth: &AuthContext,
     message_id: Uuid,
+    conversation_id: Uuid,
     media_object_id: Option<Uuid>,
 ) -> Result<StatusCode, AppError> {
     let mut tx = state
@@ -1397,6 +1417,21 @@ async fn hard_delete_notes_message(
     tx.commit()
         .await
         .map_err(|err| AppError::Internal(format!("commit notes delete failed: {err}")))?;
+
+    // The row is gone for good; tell the user's other devices before the blob purge so a
+    // purge error cannot hide the delete from them.
+    let event = serde_json::json!({
+        "type": "message.deleted",
+        "message_id": message_id,
+        "conversation_id": conversation_id,
+        "scope": "me",
+    });
+    if let Ok(payload) = serde_json::to_string(&event) {
+        state
+            .realtime
+            .publish_to_users([auth.user_id], Some(auth.device_id), &payload)
+            .await;
+    }
 
     let purged = crate::routes::media::purge_media_ids(state, &media_ids).await?;
     tracing::debug!(
