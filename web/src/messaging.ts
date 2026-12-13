@@ -894,6 +894,8 @@ export type HistoryPage = {
   reactionSeq: number | null;
   /** The lowest seq of a reaction on the page left unopened (see `decodeWithReactions`). */
   reactionUnopened: number | null;
+  /** The conversation the server listed (lower-case), or null when the chat has none yet. */
+  conversationId: string | null;
 };
 
 /** Newest page on open: small, so a chat shows up after one short decrypt. */
@@ -939,6 +941,7 @@ export async function loadHistoryPage(
       older: more ? { createdAt: oldest.created_at, id: oldest.id } : null,
       reactionSeq: res.reaction_seq ?? null,
       reactionUnopened: unopened.seq,
+      conversationId: res.conversation_id?.toLowerCase() ?? null,
     };
   });
 }

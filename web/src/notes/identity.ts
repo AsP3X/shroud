@@ -31,9 +31,26 @@ export function knownSelfConversation(): string | null {
   return selfConversationId;
 }
 
-/** Drops the remembered id; called on lock, logout and account switch so it never crosses accounts. */
+/** Optimistic ids of notes deleted while their send was still in flight; memory only. */
+const deletedWhileSending = new Set<string>();
+
+/** Marks an optimistic note as deleted before its send finished, so a late success never shows it. */
+export function markDeletedWhileSending(optimisticId: string): void {
+  deletedWhileSending.add(optimisticId.toLowerCase());
+}
+
+/** True when the optimistic note was deleted while its send was in flight. */
+export function wasDeletedWhileSending(optimisticId: string): boolean {
+  return deletedWhileSending.has(optimisticId.toLowerCase());
+}
+
+/**
+ * Drops the remembered id and the deleted-while-sending marks; called on lock, logout and account
+ * switch so neither crosses accounts.
+ */
 export function forgetSelfConversation(): void {
   selfConversationId = null;
+  deletedWhileSending.clear();
 }
 
 /**

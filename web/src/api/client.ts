@@ -533,6 +533,15 @@ export const api = {
       method: "DELETE",
       token,
     }),
+  /**
+   * Deletes a whole chat. `everyone` is refused for Notes (the self conversation); the answer
+   * is the server's `DeleteConversationResponse` (`cleared_for_me`, `cleared_for_peer`, ...).
+   */
+  deleteConversation: (token: string, peerUserId: string, scope: "me" | "everyone") =>
+    request<unknown>(`/conversations/${encodeURIComponent(peerUserId.toLowerCase())}?scope=${scope}`, {
+      method: "DELETE",
+      token,
+    }),
   /** Delivery ack for a peer's message: lower-case id, no body (iOS `MessagesService.swift:157-162`). */
   markDelivered: (token: string, messageId: string) =>
     request<void>(`/messages/${encodeURIComponent(messageId.toLowerCase())}/delivered`, {
