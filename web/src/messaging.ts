@@ -23,6 +23,7 @@ import {
   type MediaPayload,
   type TakeRef,
 } from "./crypto/mediaPayload";
+import { forgetSelfConversation } from "./notes/identity";
 import { clampSnippet, parseTextPayload, textWire, type ReplyRef } from "./reply";
 import { RECIPIENT_KEY, recipientAccepted, recipientWire } from "./sealedRecipient";
 import { fileTypeOf, sanitizeFileName, unsupportedRefusal } from "./files";
@@ -168,6 +169,7 @@ export function forgetDecryptedState(): void {
   sharedTranscripts.clear();
   seenAnnotations.clear();
   misaddressed.clear();
+  forgetSelfConversation();
 }
 
 /**
