@@ -110,6 +110,8 @@ final class MessagingController {
     private let peerKeys = PeerIdentityStore()
     /// Encrypted offline history + decrypt/media caches (not the network layer).
     private let local = MessagingLocalRepository()
+    /// Notes sync state: history pages, sent notes and deletes (`NotesSync`). Session memory only.
+    @ObservationIgnored private(set) lazy var notesSync = NotesSync(host: self, tracker: SelfConversationTracker())
     /// `prepareCachedState()` already loaded the sealed cache; the next `start()` skips it.
     private var hydratedAheadOfStart = false
     private let connectivity = ConnectivityMonitor()
@@ -605,6 +607,8 @@ final class MessagingController {
         lastError = nil
         offlineStatus = OfflineStatus()
         lastPresenceSweep = nil
+        // Notes deleted this session and the self conversation must not cross accounts.
+        notesSync.reset()
         local.setHistoryKey(nil)
     }
 
@@ -733,6 +737,8 @@ final class MessagingController {
         hydratedAheadOfStart = false
         // Drop message bodies; keep conversation list shells for a less jarring re-unlock.
         threads = [:]
+        // The self conversation id is memory-only per unlocked session (`SelfConversationTracker`).
+        notesSync.tracker.forget()
         clearAllTyping()
         unreadCountByPeer = [:]
         reactionCursorCache = nil
@@ -1156,10 +1162,10 @@ final class MessagingController {
             if !isNotesChat(peerUserID) { didReadChat(peerUserID) }
         }
 
-        // Notes UI peer is a sentinel; API peer is the signed-in user (Saved Messages).
-        let apiPeer = isNotesChat(peerUserID)
-            ? (sessionController?.userID ?? peerUserID)
-            : peerUserID
+        // Notes UI peer is a sentinel; API peer is the signed-in user (the self conversation).
+        let apiPeer = sessionController?.userID.map {
+            NotesIdentity.serverPeer(forStoreKey: peerUserID, me: $0)
+        } ?? peerUserID
         let storePeer = peerUserID
         let taskKey = storePeer
 
@@ -1211,6 +1217,8 @@ final class MessagingController {
         /// Lowest `seq` of a record left out because its sender's key was out of reach: catch-up
         /// comes back for it (`publishHistoryPage`).
         var reactionUnopened: Int64?
+        /// The server conversation the page came from (Notes remembers its self conversation).
+        var conversationID: UUID?
     }
 
     private struct HistoryCursor {
@@ -1264,7 +1272,7 @@ final class MessagingController {
                 chatPeerUserID: apiPeerID,
                 forcePeerUserID: isNotes ? storePeerID : nil
             )
-            var message = decoded.message
+            let message = decoded.message
             // Delivery acks only for the peer's messages: one the server lists here under anyone
             // else's name, or whose sealed recipient is someone else, was not delivered to this
             // chat (security audit M7).
@@ -1279,9 +1287,7 @@ final class MessagingController {
                 }
                 continue
             }
-            if isNotes {
-                message = NoteCodec.fromServer(message)
-            }
+            // Notes are re-keyed when the page is published (`NotesSync.absorbHistoryPage`).
             // Drop over-retention early so we don't publish then strip.
             if !isNotes, message.createdAt < cutoff, !message.pendingSync {
                 continue
@@ -1316,6 +1322,7 @@ final class MessagingController {
             }
         }
         page.reactionSnapshot = response.reactionSeq
+        page.conversationID = response.conversationId
 
         let oldest = response.messages.last // newest-first from server → oldest of page
         let mayHaveMore = response.hasMore == true || response.messages.count >= limit
@@ -1331,10 +1338,15 @@ final class MessagingController {
 
     /// Merges a decoded page into the live thread (re-read, so sends made meanwhile stay).
     private func publishHistoryPage(_ page: HistoryPage, storePeerID: UUID) {
+        // Notes: re-keyed now, after every await, so a note deleted while the page was in
+        // flight is left out rather than brought back (`NotesSync.absorbHistoryPage`).
+        let decoded = isNotesChat(storePeerID)
+            ? notesSync.absorbHistoryPage(page.messages, conversationID: page.conversationID)
+            : page.messages
         let currentThread = threads[storePeerID] ?? []
         var merged = pendingSharedTranscripts.fold(
             into: ThreadMessageMerge.mergeThread(
-                decoded: page.messages,
+                decoded: decoded,
                 previous: currentThread,
                 pendingLocal: currentThread.filter(\.pendingSync)
             ),
@@ -1378,7 +1390,7 @@ final class MessagingController {
         }
         // A delete whose event this device missed (one message, a chat deleted for both, a
         // deleted account) arrives here as a tombstone: purge and save as `tombstoneMessage` does.
-        let deleted = ThreadMessageMerge.tombstonesToPurge(decoded: page.messages, previous: currentThread)
+        let deleted = ThreadMessageMerge.tombstonesToPurge(decoded: decoded, previous: currentThread)
         if !deleted.isEmpty {
             purgeLocalMessageArtifacts(messageIDs: deleted)
             persistThread(storePeerID)
@@ -1534,7 +1546,7 @@ final class MessagingController {
               let thread = threads[storePeerID],
               let oldest = thread.first(where: { !$0.pendingSync })
         else { return }
-        let apiPeer = isNotesChat(storePeerID) ? me : storePeerID
+        let apiPeer = NotesIdentity.serverPeer(forStoreKey: storePeerID, me: me)
         let known = Set(thread.lazy.map(\.id))
 
         do {
@@ -1835,28 +1847,6 @@ final class MessagingController {
         persistSnapshot()
     }
 
-    /// Deletes a local Notes message and **all** related local artifacts (media, plaintext,
-    /// decode cache, in-flight transfer). Nothing may remain on disk for that note.
-    func deleteLocalNote(messageID: UUID) {
-        let peer = Self.notesPeerID
-        guard let list = threads[peer] else {
-            // Thread already empty — still scrub caches in case of a half-deleted media note.
-            purgeLocalMessageArtifacts(messageIDs: [messageID])
-            return
-        }
-        var remaining = list
-        remaining.removeAll { $0.id == messageID }
-        let result = (messages: remaining, removed: remaining.count != list.count)
-        // Always purge artifacts even if the row was already gone (stale media after re-key).
-        purgeLocalMessageArtifacts(messageIDs: [messageID])
-        guard result.removed else {
-            persistThread(peer)
-            return
-        }
-        threads[peer] = result.messages
-        persistThread(peer)
-    }
-
     /// Deletes a message here and on the server. Returns a user-facing error, or nil on success.
     ///
     /// The server call goes first: `.me` is durable as a hide row, so applying it locally
@@ -1901,14 +1891,19 @@ final class MessagingController {
 
     /// Deletes a note locally and hard-deletes it on the server (including media blobs).
     ///
-    /// Notes are Saved Messages (`peer_user_id = self`). The server permanently removes the
-    /// row and linked media so multi-device sync cannot resurrect it. Locally we purge sealed
-    /// media, plaintext, decode cache, and transfer state — no bytes may remain.
-    /// A note that never reached the server answers 404, which is nothing left to delete.
+    /// Human: Notes are the self conversation (`peer_user_id = self`); the server permanently
+    /// removes the row and its media, and tells our other devices. A note still sending has no
+    /// server copy yet: it disappears at once, and its send deletes the server copy when it
+    /// lands (`adoptSentNote`). A sent note goes from the server first, so a failed delete
+    /// leaves it readable here. A note that never reached the server answers 404.
+    /// Agent: HTTP DELETE /messages/:id?scope=me (skipped while sending or offline); then
+    /// CALLS notesSync.removeLocally, which purges media, plaintext, decode cache and transfers.
     private func deleteNote(_ message: ChatMessage) async -> String? {
-        // Capture ids before local removal so we scrub every alias we know about.
-        let idsToPurge = [message.id]
-        if let token = sessionController?.bearerToken, connectivity.isOnline {
+        let pending = message.pendingSync
+            || message.receipt == .sending
+            || message.receipt == .failed
+            || notesSync.isSending(message.id)
+        if !pending, let token = sessionController?.bearerToken, connectivity.isOnline {
             do {
                 try await messagesService.delete(messageID: message.id, scope: .me, token: token)
             } catch let APIError.server(_, _, statusCode, _) where statusCode == 404 {
@@ -1919,28 +1914,7 @@ final class MessagingController {
                 return text
             }
         }
-        // Drop from the notes thread + self-API thread if a half-send parked a copy there.
-        var peers: [UUID] = [Self.notesPeerID]
-        if let me = sessionController?.userID, me != Self.notesPeerID {
-            peers.append(me)
-        }
-        for peer in peers {
-            guard var list = threads[peer], list.contains(where: { $0.id == message.id }) else {
-                continue
-            }
-            list.removeAll { $0.id == message.id }
-            if peer == Self.notesPeerID {
-                threads[peer] = list
-            } else {
-                // Stray under real user id must not leave an empty ghost thread.
-                threads[peer] = list.isEmpty ? nil : list
-            }
-        }
-        purgeLocalMessageArtifacts(messageIDs: idsToPurge)
-        persistThread(Self.notesPeerID)
-        if let me = sessionController?.userID, me != Self.notesPeerID, threads[me] != nil {
-            persistThread(me)
-        }
+        notesSync.removeLocally(messageID: message.id)
         // Clear list preview residue for Notes.
         await refreshConversations(force: true)
         return nil
@@ -2079,19 +2053,15 @@ final class MessagingController {
         threadLoadTasks[peerUserID] = nil
         threadLoadReconciles[peerUserID] = nil
 
-        let messageIDs = (threads[peerUserID] ?? []).map(\.id)
-        threads[peerUserID] = []
-        if !messageIDs.isEmpty {
-            purgeLocalMessageArtifacts(messageIDs: messageIDs)
-        }
-        // Notes may also have been mirrored under the real user id during send.
-        if isNotesChat(peerUserID), let me = sessionController?.userID, me != peerUserID {
-            let stray = (threads[me] ?? []).map(\.id)
-            threads[me] = nil
-            if !stray.isEmpty {
-                purgeLocalMessageArtifacts(messageIDs: stray)
+        if isNotesChat(peerUserID) {
+            // Strays under my own id included; notes still sending stay deleted when they land.
+            notesSync.clearLocally()
+        } else {
+            let messageIDs = (threads[peerUserID] ?? []).map(\.id)
+            threads[peerUserID] = []
+            if !messageIDs.isEmpty {
+                purgeLocalMessageArtifacts(messageIDs: messageIDs)
             }
-            persistThread(me)
         }
         if unreadCountByPeer[peerUserID] != nil {
             unreadCountByPeer[peerUserID] = nil
@@ -2468,14 +2438,14 @@ final class MessagingController {
                let realMe = sessionController?.userID,
                let material = cryptoController?.material
             {
+                notesSync.beginSend(optimisticID: optimisticID)
                 do {
-                    // Re-key the Notes bubble to the server's id. `finishImageSend` can only
-                    // swap it in place under the API peer, and this photo lives under the
-                    // Notes sentinel — so without this the note keeps its client id and the
-                    // next reload shows the server copy *next to* it as a duplicate.
-                    let sent = try await finishImageSend(
+                    // Re-key the Notes bubble to the server's id (`NotesSync.adoptSent`):
+                    // `finishImageSend` can only swap it in place under the API peer, and this
+                    // photo lives under the Notes sentinel.
+                    var sent = try await finishImageSend(
                         optimisticID: optimisticID,
-                        peerUserID: realMe,
+                        peerUserID: NotesIdentity.serverPeer(forStoreKey: peerUserID, me: realMe),
                         me: realMe,
                         material: material,
                         token: token,
@@ -2483,36 +2453,11 @@ final class MessagingController {
                         caption: trimmedCaption,
                         replyTo: replyTo
                     )
-                    if var notes = threads[peerUserID] {
-                        notes.removeAll { $0.id == optimisticID || $0.id == sent.id }
-                        notes.append(
-                            ChatMessage(
-                                id: sent.id,
-                                peerUserID: peerUserID,
-                                senderUserID: realMe,
-                                text: sent.text,
-                                createdAt: sent.createdAt,
-                                createdAtWire: sent.createdAtWire,
-                                isMine: true,
-                                deleted: false,
-                                receipt: .sent,
-                                kind: .image,
-                                mediaObjectId: sent.mediaObjectId,
-                                imageWidth: sent.imageWidth,
-                                imageHeight: sent.imageHeight,
-                                imageData: sent.imageData ?? encoded.data,
-                                replyTo: replyTo
-                            )
-                        )
-                        notes.sort { $0.createdAt < $1.createdAt }
-                        threads[peerUserID] = notes
-                        // finishImageSend may have parked a copy under the API peer; Notes owns
-                        // this bubble, so that thread must not linger as a second chat.
-                        threads[realMe] = nil
-                        persistThread(peerUserID)
-                    }
+                    if sent.imageData == nil { sent.imageData = encoded.data }
+                    await adoptSentNote(sent, optimisticID: optimisticID, conversationID: nil)
                 } catch {
                     // Keep local-only photo.
+                    notesSync.endSend(optimisticID: optimisticID)
                 }
             }
             return nil
@@ -2671,10 +2616,11 @@ final class MessagingController {
                let realMe = sessionController?.userID,
                let material = cryptoController?.material
             {
+                notesSync.beginSend(optimisticID: optimisticID)
                 do {
-                    let sent = try await finishVideoSend(
+                    var sent = try await finishVideoSend(
                         optimisticID: optimisticID,
-                        peerUserID: realMe,
+                        peerUserID: NotesIdentity.serverPeer(forStoreKey: peerUserID, me: realMe),
                         me: realMe,
                         material: material,
                         token: token,
@@ -2682,36 +2628,13 @@ final class MessagingController {
                         caption: trimmedCaption,
                         replyTo: replyTo
                     )
-                    if var notes = threads[peerUserID] {
-                        notes.removeAll { $0.id == optimisticID || $0.id == sent.id }
-                        notes.append(
-                            ChatMessage(
-                                id: sent.id,
-                                peerUserID: peerUserID,
-                                senderUserID: realMe,
-                                text: sent.text,
-                                createdAt: sent.createdAt,
-                                createdAtWire: sent.createdAtWire,
-                                isMine: true,
-                                deleted: false,
-                                receipt: .sent,
-                                kind: .video,
-                                mediaObjectId: sent.mediaObjectId,
-                                imageWidth: sent.imageWidth,
-                                imageHeight: sent.imageHeight,
-                                imageData: sent.imageData ?? encoded.thumbnailJPEG,
-                                videoData: sent.videoData ?? encoded.data,
-                                voiceDurationMs: sent.voiceDurationMs ?? encoded.durationMs,
-                                replyTo: replyTo
-                            )
-                        )
-                        notes.sort { $0.createdAt < $1.createdAt }
-                        threads[peerUserID] = notes
-                        threads[realMe] = nil
-                        persistThread(peerUserID)
-                    }
+                    if sent.imageData == nil { sent.imageData = encoded.thumbnailJPEG }
+                    if sent.videoData == nil { sent.videoData = encoded.data }
+                    if sent.voiceDurationMs == nil { sent.voiceDurationMs = encoded.durationMs }
+                    await adoptSentNote(sent, optimisticID: optimisticID, conversationID: nil)
                 } catch {
                     // Keep local-only video.
+                    notesSync.endSend(optimisticID: optimisticID)
                 }
             }
             endTransfer(optimisticID)
@@ -3506,8 +3429,6 @@ final class MessagingController {
         let displayText: String
         let replyTo: MessageReplyReference?
         let take: VoiceTakePlace?
-        /// Notes to self: stored by `stageVoice`, nothing to send.
-        let isDone: Bool
     }
 
     /// Puts a voice note's bubble into the thread, keeps its audio and starts its transcript.
@@ -3539,7 +3460,8 @@ final class MessagingController {
             voiceDurationMs: durationMs,
             voiceWaveform: waveform,
             transcript: nil,
-            pendingSync: !isNotesChat(peerUserID),
+            // Notes too: a voice note recorded in Notes syncs like any other media.
+            pendingSync: true,
             replyTo: replyTo,
             voiceTake: take
         )
@@ -3570,32 +3492,6 @@ final class MessagingController {
             threads[peerUserID] = thread
         }
 
-        if isNotesChat(peerUserID) {
-            if var thread = threads[peerUserID],
-               let idx = thread.firstIndex(where: { $0.id == optimisticID })
-            {
-                thread[idx] = ChatMessage(
-                    id: optimisticID,
-                    peerUserID: peerUserID,
-                    senderUserID: me,
-                    text: displayText,
-                    createdAt: optimistic.createdAt,
-                    createdAtWire: optimistic.createdAtWire,
-                    isMine: true,
-                    deleted: false,
-                    receipt: .sent,
-                    kind: .voice,
-                    voiceData: audioData,
-                    voiceDurationMs: durationMs,
-                    voiceWaveform: waveform,
-                    transcript: thread[idx].transcript ?? trimmedTranscript,
-                    replyTo: replyTo,
-                    voiceTake: take
-                )
-                threads[peerUserID] = thread
-            }
-            persistSnapshot()
-        }
         return StagedVoice(
             optimisticID: optimisticID,
             peerUserID: peerUserID,
@@ -3605,14 +3501,15 @@ final class MessagingController {
             transcript: trimmedTranscript,
             displayText: displayText,
             replyTo: replyTo,
-            take: take,
-            isDone: isNotesChat(peerUserID)
+            take: take
         )
     }
 
     /// Seals, uploads and sends a staged voice note; a failure leaves its bubble for a retry.
+    ///
+    /// Human: In Notes it is sealed to my own identity and sent to the self conversation; the
+    /// bubble stays under the Notes key and is re-keyed by `NotesSync.adoptSent`.
     private func deliverVoice(_ staged: StagedVoice) async -> String? {
-        guard !staged.isDone else { return nil }
         let optimisticID = staged.optimisticID
         let peerUserID = staged.peerUserID
         let audioData = staged.audioData
@@ -3669,7 +3566,8 @@ final class MessagingController {
         do {
             try await finishVoiceSend(
                 optimisticID: optimisticID,
-                peerUserID: peerUserID,
+                peerUserID: NotesIdentity.serverPeer(forStoreKey: peerUserID, me: realMe),
+                storePeerID: peerUserID,
                 me: realMe,
                 material: material,
                 token: token,
@@ -3723,8 +3621,10 @@ final class MessagingController {
     /// transcribing again.
     ///
     /// Human: Best effort by design. The transcript is already visible here; a failed share only
-    /// means the other side can transcribe for themselves. Nothing is shared for Notes or for a
-    /// note the server hasn't keyed yet (its id would mean nothing to the other side).
+    /// means the other side can transcribe for themselves. In Notes it goes to the self
+    /// conversation, for our other devices. Nothing is shared for a note the server hasn't keyed
+    /// yet (its id would mean nothing to the other side), nor for a Notes voice note that only
+    /// ever lived on this device.
     func shareTranscript(_ transcript: String, forVoiceMessage messageID: UUID, peerUserID: UUID) async {
         let text = MessageAnnotation.clampTranscript(transcript)
         guard !text.isEmpty,
@@ -3767,9 +3667,14 @@ final class MessagingController {
 
     /// Seals `text` as a transcript annotation for a sent voice note. Best effort; see
     /// `shareTranscript`.
-    private func sendTranscriptAnnotation(_ text: String, forVoiceMessage messageID: UUID, peerUserID: UUID) async {
-        guard !isNotesChat(peerUserID),
-              let note = threads[peerUserID]?.first(where: { $0.id == messageID }),
+    ///
+    /// - Parameter peerUserID: The thread key (the Notes key in Notes); the annotation is sealed
+    ///   to and sent to its server peer (me in Notes).
+    /// Agent: A Notes voice note without a server media id was recorded before Notes synced
+    /// voice: it stays local, so nothing is sent for it.
+    private func sendTranscriptAnnotation(_ text: String, forVoiceMessage messageID: UUID, peerUserID storePeerID: UUID) async {
+        guard let note = threads[storePeerID]?.first(where: { $0.id == messageID }),
+              !isNotesChat(storePeerID) || note.mediaObjectId != nil,
               !note.deleted,
               !note.pendingSync,
               note.receipt != .sending,
@@ -3779,6 +3684,7 @@ final class MessagingController {
               let me = sessionController?.userID,
               let material = cryptoController?.material
         else { return }
+        let peerUserID = NotesIdentity.serverPeer(forStoreKey: storePeerID, me: me)
 
         do {
             // Names its recipient inside (security audit M7).
@@ -3808,10 +3714,20 @@ final class MessagingController {
         }
     }
 
+    /// Seals, uploads and sends a voice note, then swaps its bubble for the sent copy.
+    ///
+    /// - Parameters:
+    ///   - peerUserID: The API peer the note is sealed to and sent to (me in Notes).
+    ///   - storePeerID: The thread key holding the bubble when it differs from `peerUserID`
+    ///     (the Notes key); nil for a peer chat.
+    /// Agent: HTTP media upload + POST /messages; WRITES threads[storePeerID ?? peerUserID].
+    /// In Notes the bubble is handed to `adoptSentNote`; one deleted while sending has its
+    /// server copy deleted and shares no transcript.
     @discardableResult
     private func finishVoiceSend(
         optimisticID: UUID,
         peerUserID: UUID,
+        storePeerID: UUID? = nil,
         me: UUID,
         material: IdentityKeyMaterial,
         token: String,
@@ -3919,8 +3835,26 @@ final class MessagingController {
             replyTo: replyTo,
             voiceTake: take
         )
-        if var thread = threads[peerUserID],
-           let idx = thread.firstIndex(where: { $0.id == optimisticID })
+        let storePeer = storePeerID ?? peerUserID
+        if isNotesChat(storePeer) {
+            // Notes: `NotesSync` re-keys the bubble (keeping a transcript made meanwhile).
+            let kept = threads[storePeer]?.contains { $0.id == optimisticID } == true
+            if kept {
+                VoiceTranscriptDisclosure.shared.handOff(from: optimisticID, to: dto.id)
+                TranscriptionModelInstall.shared.handOff(from: optimisticID, to: dto.id)
+            }
+            guard await adoptSentNote(sent, optimisticID: optimisticID, conversationID: dto.conversationId) else {
+                // Deleted while sending: nothing to annotate or show.
+                transcriptsAwaitingSend[optimisticID] = nil
+                await refreshConversations(force: true)
+                return sent
+            }
+            if let thread = threads[storePeer] {
+                let folded = pendingSharedTranscripts.fold(into: thread, chat: storePeer)
+                if folded != thread { threads[storePeer] = folded }
+            }
+        } else if var thread = threads[peerUserID],
+                  let idx = thread.firstIndex(where: { $0.id == optimisticID })
         {
             // Same note, new id: its bubble carries on instead of landing again.
             VoiceTranscriptDisclosure.shared.handOff(from: optimisticID, to: dto.id)
@@ -3936,7 +3870,7 @@ final class MessagingController {
         }
         if let late = transcriptsAwaitingSend.removeValue(forKey: optimisticID), payload.c == nil {
             // Sent without it: follow up with the annotation instead.
-            Task { await sendTranscriptAnnotation(late, forVoiceMessage: dto.id, peerUserID: peerUserID) }
+            Task { await sendTranscriptAnnotation(late, forVoiceMessage: dto.id, peerUserID: storePeer) }
         }
         await refreshConversations(force: true)
         persistSnapshot()
@@ -3971,7 +3905,8 @@ final class MessagingController {
         do {
             try await finishVoiceSend(
                 optimisticID: attempt.clientMessageID,
-                peerUserID: peerUserID,
+                peerUserID: NotesIdentity.serverPeer(forStoreKey: peerUserID, me: me),
+                storePeerID: peerUserID,
                 me: me,
                 material: material,
                 token: token,
@@ -4388,49 +4323,20 @@ final class MessagingController {
                let realMe = sessionController?.userID,
                let material = cryptoController?.material
             {
+                notesSync.beginSend(optimisticID: optimisticID)
                 do {
-                    // Re-key the note to the server's id (see `sendImage`'s Notes branch).
+                    // Re-key the note to the server's id (`NotesSync.adoptSent`).
                     let sent = try await finishFileSend(
                         optimisticID: optimisticID,
-                        peerUserID: realMe,
+                        peerUserID: NotesIdentity.serverPeer(forStoreKey: peerUserID, me: realMe),
                         me: realMe,
                         material: material,
                         token: token
                     )
-                    if var notesThread = threads[peerUserID] {
-                        notesThread.removeAll { $0.id == optimisticID || $0.id == sent.id }
-                        let note = ChatMessage(
-                            id: sent.id,
-                            peerUserID: peerUserID,
-                            senderUserID: realMe,
-                            text: sent.text,
-                            createdAt: sent.createdAt,
-                            createdAtWire: sent.createdAtWire,
-                            isMine: true,
-                            deleted: false,
-                            receipt: .sent,
-                            kind: .file,
-                            mediaObjectId: sent.mediaObjectId,
-                            imageWidth: sent.imageWidth,
-                            imageHeight: sent.imageHeight,
-                            previewData: sent.previewData,
-                            mediaByteCount: sent.mediaByteCount,
-                            voiceDurationMs: sent.voiceDurationMs,
-                            replyTo: sent.replyTo,
-                            fileName: sent.fileName,
-                            fileStored: sent.fileStored,
-                            filePageCount: sent.filePageCount,
-                            fileTitle: sent.fileTitle,
-                            fileArtist: sent.fileArtist
-                        )
-                        notesThread.append(note)
-                        notesThread.sort { $0.createdAt < $1.createdAt }
-                        threads[peerUserID] = notesThread
-                        threads[realMe] = nil
-                        persistThread(peerUserID)
-                    }
+                    await adoptSentNote(sent, optimisticID: optimisticID, conversationID: nil)
                 } catch {
                     // Keep the local-only file.
+                    notesSync.endSend(optimisticID: optimisticID)
                 }
             }
             endTransfer(optimisticID)
@@ -5671,7 +5577,8 @@ final class MessagingController {
     }
 
     /// Persist a single peer after send/load without rewriting every thread file.
-    private func persistThread(_ peerID: UUID) {
+    /// Internal for `NotesThreadHost`; a thread that is gone saves the whole snapshot instead.
+    func persistThread(_ peerID: UUID) {
         guard let messages = threads[peerID] else {
             persistSnapshot()
             return
@@ -5687,6 +5594,11 @@ final class MessagingController {
         )
     }
 
+    /// Writes a text note to the Notes thread at once, then sends it to the self conversation.
+    ///
+    /// Human: Offline the note stays on this device only, as before. Online it is sealed to my
+    /// own identity and replaces its bubble with the server copy (`NotesSync.adoptSent`).
+    /// Agent: WRITES threads + sealed plaintext; HTTP via `deliverPendingText` (peer = me).
     private func appendAndSyncNote(
         text: String,
         replyTo: MessageReplyReference? = nil,
@@ -5719,58 +5631,30 @@ final class MessagingController {
         local.saveSealedPlaintext(messageID: message.id, senderUserID: me, text: wireText)
         persistThread(peerUserID)
 
-        // Multi-device: dual-seal to self when online.
+        // Multi-device: sealed to my own identity and sent to the self conversation.
         guard connectivity.isOnline,
               let token = sessionController?.bearerToken,
               let realMe = sessionController?.userID,
               let material = cryptoController?.material
         else { return }
 
+        notesSync.beginSend(optimisticID: message.id)
         do {
             let sent = try await deliverPendingText(
                 messageID: message.id,
                 text: wireText,
-                peerUserID: realMe,
+                peerUserID: NotesIdentity.serverPeer(forStoreKey: peerUserID, me: realMe),
                 me: realMe,
                 material: material,
                 token: token
             )
-            // deliverPendingText stores under api peer (me); re-map bubble into Notes thread.
-            //
-            // Re-key to the server's id while doing it: the sealed plaintext is already
-            // stored under that id, and both delete and the next reload match on it. Keeping
-            // the client id here is what let a synced note come back after it was deleted.
-            if var notes = threads[peerUserID],
-               let idx = notes.firstIndex(where: { $0.id == message.id })
-            {
-                notes[idx] = ChatMessage(
-                    id: sent.id,
-                    peerUserID: peerUserID,
-                    senderUserID: sent.senderUserID,
-                    text: message.text,
-                    createdAt: sent.createdAt,
-                    createdAtWire: sent.createdAtWire,
-                    isMine: true,
-                    deleted: false,
-                    receipt: .sent,
-                    kind: message.kind,
-                    replyTo: message.replyTo,
-                    linkPreview: message.linkPreview
-                )
-                threads[peerUserID] = notes
+            // Re-keyed to the server's id: the sealed plaintext is stored under it, and delete
+            // and the next reload match on it. The client id's cached copy goes.
+            if await adoptSentNote(sent, optimisticID: message.id, conversationID: nil), sent.id != message.id {
                 local.removeCaches(messageIDs: [message.id])
-                persistThread(peerUserID)
-            }
-            // Clear accidental thread keyed by realMe if deliverPendingText wrote there.
-            if var mine = threads[realMe] {
-                mine.removeAll { $0.id == message.id }
-                if mine.isEmpty {
-                    threads[realMe] = nil
-                } else {
-                    threads[realMe] = mine
-                }
             }
         } catch {
+            notesSync.endSend(optimisticID: message.id)
             if var notes = threads[peerUserID],
                let idx = notes.firstIndex(where: { $0.id == message.id })
             {
@@ -6006,9 +5890,11 @@ final class MessagingController {
                     threads[peerID] = list
                 }
                 do {
+                    // A Notes voice note goes to the self conversation (peer = me).
                     try await finishVoiceSend(
                         optimisticID: messageID,
-                        peerUserID: peerID,
+                        peerUserID: NotesIdentity.serverPeer(forStoreKey: peerID, me: me),
+                        storePeerID: peerID,
                         me: me,
                         material: material,
                         token: token,
@@ -7104,4 +6990,42 @@ extension MessagingController.ChatMessage {
     /// The bubble the thread draws. A deleted message is the text tombstone, even when
     /// `kind` still records that it was a photo, video, or voice note.
     var presentedKind: MessagingController.ChatMessageKind { deleted ? .text : kind }
+}
+
+// MARK: - Notes host
+
+extension MessagingController: NotesThreadHost {
+    var currentUserID: UUID? { sessionController?.userID }
+
+    func messages(for key: UUID) -> [ChatMessage] {
+        threads[key] ?? []
+    }
+
+    /// Writes only a real change (each write redraws the thread). An emptied thread other than
+    /// Notes is dropped, so no ghost chat stays under my own id.
+    func setMessages(_ messages: [ChatMessage], for key: UUID) {
+        let next: [ChatMessage]? = messages.isEmpty && !isNotesChat(key) ? nil : messages
+        if threads[key] != next { threads[key] = next }
+    }
+
+    func purgeLocalArtifacts(messageIDs: [UUID]) {
+        purgeLocalMessageArtifacts(messageIDs: messageIDs)
+    }
+
+    /// Hands a sent note to `NotesSync`; one deleted while it was sending has its server copy
+    /// deleted too (Notes have no one else, so `scope=me`). RETURNS whether the note was kept.
+    ///
+    /// Human: A failed delete leaves the server copy; it stays hidden for this session and a
+    /// later session shows it again, which is honest about what the server still holds.
+    /// Agent: HTTP DELETE /messages/:id?scope=me only when `adoptSent` returns false.
+    @discardableResult
+    private func adoptSentNote(_ sent: ChatMessage, optimisticID: UUID, conversationID: UUID?) async -> Bool {
+        if notesSync.adoptSent(sent, optimisticID: optimisticID, conversationID: conversationID) {
+            return true
+        }
+        if let token = sessionController?.bearerToken {
+            try? await messagesService.delete(messageID: sent.id, scope: .me, token: token)
+        }
+        return false
+    }
 }

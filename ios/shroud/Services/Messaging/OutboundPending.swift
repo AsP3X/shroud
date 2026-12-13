@@ -13,14 +13,19 @@ enum OutboundPendingItem: Equatable, Sendable {
 /// Pure extraction of offline outbound work from in-memory threads.
 enum OutboundPending {
     /// Oldest-first so multi-message threads flush in send order.
+    ///
+    /// Human: In Notes only voice notes queue: they sync like any chat's since Notes synced
+    /// voice. Other Notes rows a failed send flagged stay on this device, and voice notes
+    /// stored before that change never had `pendingSync` set, so they are not uploaded.
     static func items(
         from threads: [UUID: [MessagingController.ChatMessage]],
         notesPeerID: UUID = LocalMessageStore.notesPeerID
     ) -> [OutboundPendingItem] {
         var collected: [(Date, OutboundPendingItem)] = []
         for (peerID, messages) in threads {
-            if peerID == notesPeerID { continue }
+            let isNotes = peerID == notesPeerID
             for message in messages where message.pendingSync && message.isMine {
+                if isNotes, message.kind != .voice { continue }
                 let item: OutboundPendingItem?
                 switch message.kind {
                 case .text:
